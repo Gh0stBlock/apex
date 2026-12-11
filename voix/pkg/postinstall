@@ -1,0 +1,79 @@
+#!/bin/bash
+# Voix installer, post-install step (runs as root once Voix.app is in /Applications).
+#
+# 1. Moves the bundled speech models (Parakeet Ultra + Silero VAD) from the
+#    staging folder into the logged-in user's
+#    ~/Library/Application Support/FluidAudio/Models, where Voix looks for them.
+#    Voix then sees the model as already downloaded: nothing to fetch.
+# 2. Selects Parakeet Ultra as the transcription model (only if the user has
+#    not picked one yet), turns off update checks (this build has no update
+#    feed) and sets the recording shortcut to toggle mode (press once to
+#    start, once to stop).
+# 3. Opens Voix so its setup assistant starts (permissions, mic, shortcut).
+#
+# Test mode: VOIX_TEST_HOME and VOIX_TEST_STAGE override the paths; user
+# switching, preferences and app launch are skipped.
+
+STAGE="${VOIX_TEST_STAGE:-/Library/Application Support/Voix/Models}"
+MODELS="parakeet-ultra silero-vad"
+DOMAIN="com.apex.voix"
+
+log() { echo "Voix postinstall: $*"; }
+
+if [ -n "${VOIX_TEST_HOME:-}" ]; then
+  user=$(/usr/bin/id -un)
+  home="$VOIX_TEST_HOME"
+  as_user() { "$@"; }
+else
+  user=$(/usr/bin/stat -f%Su /dev/console)
+  case "$user" in
+    ""|root|loginwindow|_mbsetupuser)
+      log "no user logged in at the console, models left in $STAGE"
+      exit 0 ;;
+  esac
+  uid=$(/usr/bin/id -u "$user")
+  home=$(/usr/bin/dscl . -read "/Users/$user" NFSHomeDirectory | /usr/bin/sed 's/^NFSHomeDirectory: //')
+  as_user() { /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" "$@"; }
+fi
+
+if [ -z "$home" ] || [ ! -d "$home" ]; then
+  log "home folder of $user not found, models left in $STAGE"
+  exit 0
+fi
+
+group=$(/usr/bin/id -gn "$user")
+dest="$home/Library/Application Support/FluidAudio/Models"
+as_user /bin/mkdir -p "$dest"
+
+for m in $MODELS; do
+  src="$STAGE/$m"
+  if [ ! -d "$src" ]; then
+    log "missing $src"
+    continue
+  fi
+  # The model folder is a pure cache of downloadable files: replace it so it is
+  # known to be complete and exact.
+  [ -e "$dest/$m" ] && /bin/rm -rf "$dest/$m"
+  if ! /bin/mv "$src" "$dest/$m"; then
+    /usr/bin/ditto "$src" "$dest/$m" && /bin/rm -rf "$src"
+  fi
+  /usr/sbin/chown -R "$user:$group" "$dest/$m"
+  log "installed $m in $dest"
+done
+
+/bin/rmdir "$STAGE" 2>/dev/null
+/bin/rmdir "$(/usr/bin/dirname "$STAGE")" 2>/dev/null
+
+if [ -z "${VOIX_TEST_HOME:-}" ]; then
+  if ! as_user /usr/bin/defaults read "$DOMAIN" CurrentTranscriptionModel >/dev/null 2>&1; then
+    as_user /usr/bin/defaults write "$DOMAIN" CurrentTranscriptionModel parakeet-ultra
+  fi
+  as_user /usr/bin/defaults write "$DOMAIN" SUEnableAutomaticChecks -bool false
+  as_user /usr/bin/defaults write "$DOMAIN" VoiceInkChecksForUpdatesOnLaunch -bool false
+  if ! as_user /usr/bin/defaults read "$DOMAIN" primaryRecordingShortcutMode >/dev/null 2>&1; then
+    as_user /usr/bin/defaults write "$DOMAIN" primaryRecordingShortcutMode toggle
+  fi
+  as_user /usr/bin/open -a /Applications/Voix.app
+fi
+
+exit 0

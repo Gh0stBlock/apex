@@ -1,0 +1,19 @@
+/* Pixel trail behind the empty "New conversation" view (PixelField.tsx).
+   The view becomes its own stacking context so the field can sit just above its background and
+   below the title and the composer, without touching their styles. */
+.new-session-view {
+  position: relative;
+  isolation: isolate;
+}
+.pixel-field {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+}
+/* One canvas pixel per 4 CSS px, upscaled without smoothing: crisp squares at any display scale. */
+.pixel-field canvas {
+  display: block;
+  image-rendering: pixelated;
+}

@@ -1,0 +1,6 @@
+/* French system prompts of the shared build (the base Info.plist is English). */
+"NSCameraUsageDescription" = "Pour scanner le QR code affiché par Apex sur ton Mac.";
+"NSPhotoLibraryAddUsageDescription" = "Pour enregistrer les vidéos que tu choisis dans Photos.";
+"NSFaceIDUsageDescription" = "Pour déverrouiller Apex et valider les envois et les actions sensibles.";
+"NSMicrophoneUsageDescription" = "Pour dicter tes messages, transcrits sur l’iPhone (ou sur ton Mac s’il le propose).";
+"NSSpeechRecognitionUsageDescription" = "Pour transcrire ta dictée directement sur l’iPhone.";

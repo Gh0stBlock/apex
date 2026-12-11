@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import {readFileSync} from 'node:fs'
+import {afterEach,expect,it,vi} from 'vitest'
+import type {Account,ModelOption} from '../../src/shared/types'
+import {claudeModelName,modelLabel,modelOptionLabel,previousModelValues} from '../../src/renderer/src/util'
+import {trackWindowActivity} from '../../src/renderer/src/windowActivity'
+
+vi.mock('../../src/renderer/src/store',()=>({api:{},toast:vi.fn(),getState:()=>({prefs:{language:'fr'}})}))
+vi.mock('../../src/renderer/src/i18n',()=>({translate:(text:string)=>text}))
+
+// The list a Claude account returned on 2026-11-09 (engine 2.1.281).
+const claudeModels:ModelOption[]=[
+  {value:'default',label:'Default (recommended)',resolvedModel:'claude-opus-5-5[1m]',description:'Opus 5.5 with 1M context · Best for everyday, complex tasks'},
+  {value:'opus[1m]',label:'Opus (1M context)',resolvedModel:'claude-opus-5-5[1m]'},
+  {value:'claude-fable-5-1[1m]',label:'Fable',resolvedModel:'claude-fable-5-1'},
+  {value:'sonnet',label:'Sonnet',resolvedModel:'claude-sonnet-5'},
+  {value:'haiku',label:'Haiku',resolvedModel:'claude-haiku-4-5-20251001'}
+]
+const claude={id:'c',models:claudeModels} as unknown as Account
+
+it('names the actual Claude version behind every engine alias',()=>{
+  expect(claudeModels.map(option=>modelOptionLabel(option,true))).toEqual(['Par défaut du compte · Opus 5.5 (1M)','Opus 5.5 (1M)','Fable 5.1 (1M)','Sonnet 5','Haiku 4.5'])
+  expect(claudeModelName({value:'sonnet',label:'Sonnet'})).toBeUndefined()
+  expect(modelOptionLabel({value:'sonnet',label:'Sonnet (recommended)'},true)).toBe('Sonnet')
+})
+
+it('shows the version in the composer trigger, including the account default',()=>{
+  expect(modelLabel('default',claude)).toBe('Par défaut · Opus 5.5 (1M)')
+  expect(modelLabel(undefined,claude)).toBe('Par défaut · Opus 5.5 (1M)')
+  expect(modelLabel('claude-fable-5-1[1m]',claude)).toBe('Fable 5.1 (1M)')
+  expect(modelLabel('claude-opus-5-5',claude)).toBe('Opus 5.5')
+  expect(modelLabel('default',{id:'n'} as Account)).toBe('Par défaut du compte')
+})
+
+// The list the same accounts returned with engine 2.1.321 (2026-11-10): aliases first, then pinned versions.
+const engine321:ModelOption[]=[
+  {value:'default',label:'Default (recommended)',resolvedModel:'claude-opus-5-5'},
+  {value:'opus',label:'Opus 5.5',resolvedModel:'claude-opus-5-5'},
+  {value:'fable',label:'Fable 5.2',resolvedModel:'claude-fable-5-2'},
+  {value:'sonnet',label:'Sonnet 5.5',resolvedModel:'claude-sonnet-5-5'},
+  {value:'haiku',label:'Haiku 5.5',resolvedModel:'claude-haiku-5-5'},
+  {value:'claude-fable-5-1',label:'Fable 5.1',resolvedModel:'claude-fable-5-1'},
+  {value:'claude-haiku-4-5-20251001',label:'Haiku 4.5',resolvedModel:'claude-haiku-4-5-20251001'},
+  {value:'claude-sonnet-5',label:'Sonnet 5',resolvedModel:'claude-sonnet-5'},
+  {value:'claude-opus-4-8',label:'Opus 4.8',resolvedModel:'claude-opus-4-8'}
+]
+
+it('labels the newer engine list and sets superseded pinned versions apart',()=>{
+  expect(engine321.slice(0,5).map(option=>modelOptionLabel(option,true))).toEqual(['Par défaut du compte · Opus 5.5','Opus 5.5','Fable 5.2','Sonnet 5.5','Haiku 5.5'])
+  expect([...previousModelValues(engine321)]).toEqual(['claude-fable-5-1','claude-haiku-4-5-20251001','claude-sonnet-5','claude-opus-4-8'])
+  // Without a newer alias of its family, a pinned id is the current version, not a previous one.
+  expect(previousModelValues(claudeModels).size).toBe(0)
+})
+
+it('keeps the provider’s own labels outside native Claude accounts',()=>{
+  const codex={id:'x',provider:'codex',models:[{value:'gpt-6.1-sol',label:'GPT-6.1 Sol'}]} as unknown as Account
+  expect(modelLabel('gpt-6.1-sol',codex)).toBe('GPT-6.1 Sol')
+  const routed={value:'claude-opus-5.5',label:'Claude Opus 5.5 (Experiential)'}
+  expect(modelOptionLabel(routed,false)).toBe('Claude Opus 5.5 (Experiential)')
+})
+
+afterEach(()=>{vi.restoreAllMocks()})
+
+it('marks the window inactive while another app has focus, and active again on return',()=>{
+  const root=document.createElement('div'),focus=vi.spyOn(document,'hasFocus').mockReturnValue(false)
+  const stop=trackWindowActivity(root)
+  expect(root.classList.contains('window-inactive')).toBe(true)
+  focus.mockReturnValue(true);window.dispatchEvent(new Event('focus'))
+  expect(root.classList.contains('window-inactive')).toBe(false)
+  focus.mockReturnValue(false);window.dispatchEvent(new Event('blur'))
+  expect(root.classList.contains('window-inactive')).toBe(true)
+  stop()
+  expect(root.classList.contains('window-inactive')).toBe(false)
+})
+
+it('never animates an endless indicator once per display frame, and pauses them all in the background',()=>{
+  const css=['src/renderer/src/styles.css','src/renderer/src/components/agent-activity.css'].map(file=>readFileSync(file,'utf8')).join('\n')
+  for(const rule of css.match(/animation:[^;]*\binfinite\b[^;]*;/g) ?? []) expect(rule,rule).not.toMatch(/\blinear\b/)
+  for(const selector of ['.window-inactive .agent-activity-orbit','.window-inactive .spinner','.window-inactive .msg.streaming']) expect(css).toContain(selector)
+})

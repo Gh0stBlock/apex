@@ -1,0 +1,18 @@
+/* Settings > iPhone (RemotePanel.tsx). */
+.remote-panel .field-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.remote-panel .spacer { flex: 1; }
+.remote-error { color: var(--danger); }
+.remote-pair { display: flex; gap: 18px; align-items: center; margin: 12px 0; }
+.remote-pair-text { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.remote-qr { width: 196px; height: 196px; border-radius: 8px; flex-shrink: 0; }
+.remote-qr-loading { width: 196px; height: 196px; display: grid; place-items: center; }
+.remote-confirm { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--border-strong); border-radius: 10px; }
+.remote-code { font-size: 34px; letter-spacing: 0.06em; margin: 8px 0 4px; color: var(--text); }
+.remote-devices { list-style: none; padding: 0; margin: 8px 0; }
+.remote-tailscale-card { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.remote-tailscale-card .field-row { margin: 4px 0 0; }
+.remote-setup-guide { margin: 10px 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; }
+.remote-setup-guide summary { cursor: pointer; font-weight: 500; }
+.remote-setup-steps { margin: 8px 0 2px; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.remote-cmd-row { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.remote-cmd-row code { padding: 2px 6px; border-radius: 4px; background: var(--surface-2, rgba(127, 127, 127, 0.12)); }

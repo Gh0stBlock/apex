@@ -1,0 +1,53 @@
+{
+  "name": "apex",
+  "productName": "Apex",
+  "version": "0.5.146",
+  "private": true,
+  "description": "Mac and iPhone companion for Claude Code, OpenAI Codex, and Google Antigravity with unified sessions, integrated browser, Jarvis voice control, and Tailscale iPhone remote.",
+  "author": "Apex",
+  "license": "FSL-1.1-ALv2",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "node scripts/build-voice-helper.cjs && electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.test-dom.json",
+    "typecheck:iphone": "tsc --noEmit -p iphone/mac/tsconfig.json",
+    "test": "vitest run",
+    "test:iphone": "vitest run --config iphone/mac/vitest.config.mts",
+    "test:ios": "./iphone/ios/Tests/run.sh",
+    "test:update-electron": "ELECTRON_RUN_AS_NODE=1 APEX_REQUIRE_ELECTRON=1 ./node_modules/electron/dist/Electron.app/Contents/MacOS/Electron ./node_modules/vitest/vitest.mjs run --maxWorkers=1 --silent=false --reporter=verbose test/updates.live.test.ts",
+    "check": "npm run typecheck && npm run test",
+    "check:all": "npm run check && npm run typecheck:iphone && npm run test:iphone && npm run test:ios",
+    "pack": "npm run build && electron-builder --mac dir --config electron-builder.yml",
+    "app": "./scripts/install-app.sh",
+    "prepare:update": "npm run check && npm run build && electron-builder --mac dir --config electron-builder.yml && node scripts/prepare-update.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "electron": "45.2.3",
+    "electron-builder": "26.15.3",
+    "electron-vite": "6.0.0",
+    "jsdom": "26.1.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "typescript": "5.9.3",
+    "vite": "8.3.4",
+    "vitest": "5.0.5"
+  },
+  "overrides": {
+    "global-agent": "4.1.3",
+    "fast-uri": "3.1.9",
+    "minimatch@>=7 <11": "11.0.4"
+  },
+  "dependencies": {
+    "ethers": "6.17.0",
+    "image-size": "2.0.4",
+    "sugar-high": "2.6.4"
+  }
+}

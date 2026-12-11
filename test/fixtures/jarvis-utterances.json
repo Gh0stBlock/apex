@@ -1,0 +1,2192 @@
+[
+{
+"text": "Jarvis mets sur le compte Pro, mets en Fable 5.2, high, et fais ça",
+"context": null,
+"expect": "apply:checkout|accountId=pro,model=fable,effort=high|card:Fais ça"
+},
+{
+"text": "Jarvi met sur le compte Pro met en fable 5,2 aille et fait ça.",
+"context": null,
+"expect": "apply:checkout|accountId=pro,model=fable,effort=high|card:Fait ça."
+},
+{
+"text": "Jarvis, très élevé",
+"context": null,
+"expect": "apply:checkout|effort=xhigh"
+},
+{
+"text": "Jarvis très élevé",
+"context": "draft",
+"expect": "apply:draft|effort=xhigh"
+},
+{
+"text": "Jarvis dans l'onboarding passe en plan et demande-lui de lister les écrans",
+"context": null,
+"expect": "apply:onboarding|permissionMode=plan|card:Lister les écrans"
+},
+{
+"text": "Jarvis, remonte-moi les conversations dans Operation",
+"context": null,
+"expect": "nav:showFolder:operation"
+},
+{
+"text": "Jarvi remonte-moi les conversations dans Opération.",
+"context": null,
+"expect": "nav:showFolder:operation"
+},
+{
+"text": "Jarvis remonte-moi les conversations dans opérations",
+"context": null,
+"expect": "nav:showFolder:operation"
+},
+{
+"text": "Jarvis, ouvre-moi le navigateur intégré",
+"context": null,
+"expect": "nav:browserOpen"
+},
+{
+"text": "Jarvis, vas-y, résume tous les trucs",
+"context": null,
+"expect": "nav:digest"
+},
+{
+"text": "Jarvis, retourne sur l'onboarding flow",
+"context": null,
+"expect": "nav:openConversation:onboarding"
+},
+{
+"text": "Jarvis nouvelle conversation dans web-app, compte Pro, Opus, et corrige le bug du login",
+"context": null,
+"expect": "apply:draft+new|accountId=pro,model=opus,cwd=/Users/alex/code/web-app|card:Corrige le bug du login"
+},
+{
+"text": "Jarvis mets sur le compte ChatGPT et relance les tests",
+"context": null,
+"expect": "apply:checkout|card[accountId=gpt](Nouveau fil, contexte résumé):Relance les tests"
+},
+{
+"text": "Jarvis mets sur le compte Pro et supprime-la",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "moyen",
+"context": "followUp",
+"expect": "ignore"
+},
+{
+"text": "Jarvis, moyen",
+"context": null,
+"expect": "apply:checkout|effort=medium"
+},
+{
+"text": "max",
+"context": "followUp",
+"expect": "ignore"
+},
+{
+"text": "Fable",
+"context": "followUp",
+"expect": "ignore"
+},
+{
+"text": "Jarvis",
+"context": null,
+"expect": "control:wake"
+},
+{
+"text": "Jarvis, ouvre le navigateur",
+"context": null,
+"expect": "nav:browserOpen"
+},
+{
+"text": "Jarvis, ferme le navigateur",
+"context": null,
+"expect": "nav:browserClose"
+},
+{
+"text": "ferme le navigateur",
+"context": "followUp",
+"expect": "nav:browserClose"
+},
+{
+"text": "ouvre le navigateur",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "salut, à demain",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "j'en ai parlé à Jarvis hier",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "Jarvissien ouvre le navigateur",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "Jarry, ouvre le navigateur",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "Jarvis, dans le checkout, dis-lui de relancer les tests puis de merger la PR",
+"context": null,
+"expect": "apply:checkout|card:Relancer les tests puis de merger la PR"
+},
+{
+"text": "Jarvis, passe en Opus 1M",
+"context": null,
+"expect": "apply:checkout|model=opus[1m]"
+},
+{
+"text": "Jarvis, passe en Opus un million",
+"context": null,
+"expect": "apply:checkout|model=opus[1m]"
+},
+{
+"text": "Jarvis, mode plan",
+"context": null,
+"expect": "apply:checkout|permissionMode=plan"
+},
+{
+"text": "Jarvis, passe en manuel",
+"context": null,
+"expect": "apply:checkout"
+},
+{
+"text": "Jarvis, accepte les modifs",
+"context": null,
+"expect": "apply:checkout|card[permissionMode=acceptEdits](Moins de garde-fous):"
+},
+{
+"text": "Jarvis, mode auto",
+"context": null,
+"expect": "apply:checkout|card[permissionMode=auto](Moins de garde-fous):"
+},
+{
+"text": "Jarvis, sans permission",
+"context": null,
+"expect": "apply:checkout|card[permissionMode=bypassPermissions](Moins de garde-fous):"
+},
+{
+"text": "Jarvis, active le mode rapide",
+"context": null,
+"expect": "apply:checkout|card[fastMode=true](Mode rapide payant):"
+},
+{
+"text": "Jarvis, coupe le mode rapide",
+"context": null,
+"expect": "apply:checkout"
+},
+{
+"text": "Jarvis, fable cinq virgule deux",
+"context": null,
+"expect": "apply:checkout|model=fable"
+},
+{
+"text": "Jarvis, fable cinq point deux",
+"context": null,
+"expect": "apply:checkout|model=fable"
+},
+{
+"text": "Jarvis, mets en Fable",
+"context": null,
+"expect": "apply:checkout|model=fable"
+},
+{
+"text": "Jarvis, mets en Fable 5.1",
+"context": null,
+"expect": "apply:checkout|model=claude-fable-5-1"
+},
+{
+"text": "Jarvis, mets en Sonnet",
+"context": null,
+"expect": "apply:checkout|model=sonnet"
+},
+{
+"text": "Jarvis, mets en Haiku, faible",
+"context": null,
+"expect": "apply:checkout|model=haiku,effort=low"
+},
+{
+"text": "Jarvis, effort maximum",
+"context": null,
+"expect": "apply:checkout|effort=max"
+},
+{
+"text": "Jarvis, effort ultra",
+"context": null,
+"expect": "say:Effort indisponible pour ce modèle."
+},
+{
+"text": "Jarvis, mets sur le compte Perso",
+"context": null,
+"expect": "say:Compte Perso déconnecté."
+},
+{
+"text": "Jarvis, mets sur le compte Alex",
+"context": null,
+"expect": "apply:checkout"
+},
+{
+"text": "Jarvis, compte Pro",
+"context": null,
+"expect": "apply:checkout|accountId=pro"
+},
+{
+"text": "Jarvis, passe sur Pro",
+"context": null,
+"expect": "apply:checkout|accountId=pro"
+},
+{
+"text": "Jarvis, utilise le compte N",
+"context": null,
+"expect": "apply:checkout|accountId=pro"
+},
+{
+"text": "Jarvis, mets sur le compte Abliteration",
+"context": null,
+"expect": "apply:checkout|card[accountId=abli](Nouveau fil, contexte résumé; Facturé sur crédits API):"
+},
+{
+"text": "Jarvis, mets en GPT 5.5",
+"context": null,
+"expect": "say:GPT 5.5 n'est pas sur ce compte."
+},
+{
+"text": "Jarvis, ouvre le dossier Dev",
+"context": null,
+"expect": "nav:showFolder:dev"
+},
+{
+"text": "Jarvis, montre le dossier productivité",
+"context": null,
+"expect": "nav:showFolder:productivite"
+},
+{
+"text": "Jarvis, déplie Operation",
+"context": null,
+"expect": "nav:showFolder:operation"
+},
+{
+"text": "Jarvis, replie Operation",
+"context": null,
+"expect": "nav:foldFolder:operation"
+},
+{
+"text": "Jarvis, les conversations dans Design system",
+"context": null,
+"expect": "nav:showFolder:folder:design"
+},
+{
+"text": "Jarvis, remonte-moi les conversations dans le dossier design",
+"context": null,
+"expect": "nav:showFolder:folder:design"
+},
+{
+"text": "Jarvis, ouvre Stripe",
+"context": null,
+"expect": "choice:conversation:webhook,checkout"
+},
+{
+"text": "Jarvis, ouvre Stripe checkout",
+"context": null,
+"expect": "nav:openConversation:checkout"
+},
+{
+"text": "Jarvis, va sur le daily snapshot",
+"context": null,
+"expect": "nav:openConversation:ops"
+},
+{
+"text": "Jarvis, reviens sur le refactor auth",
+"context": null,
+"expect": "nav:openConversation:codex"
+},
+{
+"text": "Jarvis, montre-moi l'onboarding",
+"context": null,
+"expect": "nav:openConversation:onboarding"
+},
+{
+"text": "Jarvis, ouvre banana",
+"context": null,
+"expect": "say:Pas trouvé."
+},
+{
+"text": "Jarvis, ouvre Operation",
+"context": null,
+"expect": "nav:showFolder:operation"
+},
+{
+"text": "Jarvis, ouvre le checkout archivé",
+"context": null,
+"expect": "choice:conversation:checkout,old"
+},
+{
+"text": "Jarvis, suivante",
+"context": null,
+"expect": "nav:next"
+},
+{
+"text": "Jarvis, précédente",
+"context": null,
+"expect": "nav:previous"
+},
+{
+"text": "Jarvis, conversation suivante",
+"context": null,
+"expect": "nav:next"
+},
+{
+"text": "Jarvis, nouvelle conversation",
+"context": null,
+"expect": "apply:draft+new"
+},
+{
+"text": "Jarvis, nouvelle conversation dans Operation",
+"context": null,
+"expect": "apply:draft+new|categoryOverride=operation"
+},
+{
+"text": "Jarvis, nouvelle conversation dans apex",
+"context": null,
+"expect": "apply:draft+new|cwd=/Users/alex/projects/apex"
+},
+{
+"text": "Jarvis, cherche webhook",
+"context": null,
+"expect": "nav:search:webhook"
+},
+{
+"text": "Jarvis, efface la recherche",
+"context": null,
+"expect": "nav:clearSearch"
+},
+{
+"text": "Jarvis, montre les archivées",
+"context": null,
+"expect": "nav:showArchived"
+},
+{
+"text": "Jarvis, cache les archivées",
+"context": null,
+"expect": "nav:hideArchived"
+},
+{
+"text": "Jarvis, ouvre les projets",
+"context": null,
+"expect": "nav:openProjects"
+},
+{
+"text": "Jarvis, ouvre le projet sample",
+"context": null,
+"expect": "nav:openProject:p1"
+},
+{
+"text": "Jarvis, retour aux conversations",
+"context": null,
+"expect": "nav:backToConversations"
+},
+{
+"text": "Jarvis, ouvre les réglages",
+"context": null,
+"expect": "nav:openSettings"
+},
+{
+"text": "Jarvis, ouvre l'activité",
+"context": null,
+"expect": "nav:openActivity"
+},
+{
+"text": "Jarvis, ouvre les artifacts",
+"context": null,
+"expect": "nav:openArtifacts"
+},
+{
+"text": "Jarvis, ouvre la palette design",
+"context": null,
+"expect": "nav:openDesign"
+},
+{
+"text": "Jarvis, ferme ça",
+"context": null,
+"expect": "nav:closePanel"
+},
+{
+"text": "Jarvis, nouvel onglet",
+"context": null,
+"expect": "nav:browserNewTab"
+},
+{
+"text": "Jarvis, retour",
+"context": null,
+"expect": "nav:browserBack"
+},
+{
+"text": "Jarvis, page suivante",
+"context": null,
+"expect": "nav:browserForward"
+},
+{
+"text": "Jarvis, recharge la page",
+"context": null,
+"expect": "nav:browserReload"
+},
+{
+"text": "Jarvis, zoome",
+"context": null,
+"expect": "nav:browserZoomIn"
+},
+{
+"text": "Jarvis, dézoome",
+"context": null,
+"expect": "nav:browserZoomOut"
+},
+{
+"text": "Jarvis, cherche prix dans la page",
+"context": null,
+"expect": "nav:browserFind:prix"
+},
+{
+"text": "Jarvis, va sur github point com",
+"context": null,
+"expect": "nav:browserNavigate:https://github.com"
+},
+{
+"text": "Jarvis, ouvre le serveur local",
+"context": null,
+"expect": "nav:openLocalServer"
+},
+{
+"text": "Jarvis, remonte en haut",
+"context": null,
+"expect": "nav:scrollTop"
+},
+{
+"text": "Jarvis, descends en bas",
+"context": null,
+"expect": "nav:scrollBottom"
+},
+{
+"text": "Jarvis, charge la suite",
+"context": null,
+"expect": "nav:loadEarlier"
+},
+{
+"text": "Jarvis, marque tout comme vu",
+"context": null,
+"expect": "nav:markAllSeen"
+},
+{
+"text": "Jarvis, marque-la comme non lue",
+"context": null,
+"expect": "nav:markUnread:checkout"
+},
+{
+"text": "Jarvis, marque l'onboarding comme lue",
+"context": null,
+"expect": "nav:markRead:onboarding"
+},
+{
+"text": "Jarvis, ouvre l'onboarding dans une fenêtre",
+"context": null,
+"expect": "nav:detach:onboarding"
+},
+{
+"text": "Jarvis, écris vérifie aussi le mobile",
+"context": null,
+"expect": "nav:write:Vérifie aussi le mobile"
+},
+{
+"text": "Jarvis, envoie",
+"context": null,
+"expect": "nav:sendDraft"
+},
+{
+"text": "envoie",
+"context": "followUp",
+"expect": "ignore"
+},
+{
+"text": "Jarvis, arrête la réponse",
+"context": null,
+"expect": "nav:stopResponse:checkout"
+},
+{
+"text": "Jarvis, stoppe le webhook",
+"context": null,
+"expect": "nav:stopResponse:webhook"
+},
+{
+"text": "Jarvis, arrête le travail local du webhook",
+"context": null,
+"expect": "nav:stopLocal:webhook"
+},
+{
+"text": "Jarvis, refuse",
+"context": null,
+"expect": "say:Pas trouvé."
+},
+{
+"text": "Jarvis, refuse",
+"context": "pending",
+"expect": "nav:deny:checkout"
+},
+{
+"text": "Jarvis, autorise",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, approuve le plan",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, toujours autoriser",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, stop",
+"context": null,
+"expect": "control:stopSpeaking"
+},
+{
+"text": "stop",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "Jarvis, chut",
+"context": null,
+"expect": "control:stopSpeaking"
+},
+{
+"text": "tais-toi",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "Jarvis, répète",
+"context": null,
+"expect": "control:repeat"
+},
+{
+"text": "Jarvis, pause",
+"context": null,
+"expect": "control:pause"
+},
+{
+"text": "Jarvis, coupe-toi",
+"context": null,
+"expect": "control:off"
+},
+{
+"text": "Jarvis, qu'est-ce qui tourne",
+"context": null,
+"expect": "nav:status"
+},
+{
+"text": "Jarvis, qui attend",
+"context": null,
+"expect": "nav:status"
+},
+{
+"text": "Jarvis, statut",
+"context": null,
+"expect": "nav:status"
+},
+{
+"text": "Jarvis, résume tout",
+"context": null,
+"expect": "nav:digest"
+},
+{
+"text": "Jarvis, fais le point",
+"context": null,
+"expect": "nav:digest"
+},
+{
+"text": "Jarvis, quoi de neuf",
+"context": null,
+"expect": "nav:digest"
+},
+{
+"text": "Jarvis, récap",
+"context": null,
+"expect": "nav:digest"
+},
+{
+"text": "Jarvis, résume l'onboarding",
+"context": null,
+"expect": "nav:summarize:onboarding"
+},
+{
+"text": "Jarvis, qu'est-ce qu'il a dit",
+"context": null,
+"expect": "nav:summarize:checkout"
+},
+{
+"text": "Jarvis, la deuxième",
+"context": null,
+"expect": "pick:1"
+},
+{
+"text": "la première",
+"context": "followUp",
+"expect": "pick:0"
+},
+{
+"text": "Jarvis, annule",
+"context": null,
+"expect": "control:cancel"
+},
+{
+"text": "non",
+"context": "followUp",
+"expect": "control:cancel"
+},
+{
+"text": "merci",
+"context": "followUp",
+"expect": "control:close"
+},
+{
+"text": "c'est bon",
+"context": "followUp",
+"expect": "control:close"
+},
+{
+"text": "oui",
+"context": "followUp",
+"expect": "control:confirm"
+},
+{
+"text": "vas-y",
+"context": "followUp",
+"expect": "control:confirm"
+},
+{
+"text": "Jarvis, clique sur Nouvelle conversation",
+"context": null,
+"expect": "nav:click:Nouvelle conversation"
+},
+{
+"text": "Jarvis, clique sur supprimer",
+"context": null,
+"expect": "nav:click:supprimer"
+},
+{
+"text": "Jarvis, épingle-la",
+"context": null,
+"expect": "nav:pin:checkout"
+},
+{
+"text": "Jarvis, désépingle-la",
+"context": null,
+"expect": "nav:unpin:checkout"
+},
+{
+"text": "Jarvis, archive-la",
+"context": null,
+"expect": "nav:archive:checkout"
+},
+{
+"text": "Jarvis, désarchive le checkout old",
+"context": null,
+"expect": "nav:unarchive:old"
+},
+{
+"text": "Jarvis, renomme-la en Refonte du paiement",
+"context": null,
+"expect": "nav:rename:checkout"
+},
+{
+"text": "Jarvis, range-la dans Operation",
+"context": null,
+"expect": "nav:placeFolder:checkout"
+},
+{
+"text": "Jarvis, classement automatique",
+"context": null,
+"expect": "nav:autoFolder:checkout"
+},
+{
+"text": "Jarvis, crée une copie",
+"context": null,
+"expect": "nav:fork:checkout"
+},
+{
+"text": "Jarvis, supprime-la",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, supprime la conversation",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, efface-la",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, déconnecte le compte Pro",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, ajoute un compte",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, retire le compte Perso",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, utilise un reset",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, installe la mise à jour",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, appaire l'iPhone",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, révoque l'iPhone",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, paie la facture",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, ouvre le wallet",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, supprime le dossier Operation",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, ouvre l'assistant de configuration",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, quitte Apex",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, mets en Fable 5.2 et supprime le dossier",
+"context": null,
+"expect": "say:Ça, je ne le fais pas à la voix."
+},
+{
+"text": "Jarvis, dis-lui de supprimer le fichier temporaire",
+"context": null,
+"expect": "apply:checkout|card:Supprimer le fichier temporaire"
+},
+{
+"text": "Jarvis, demande-lui de relancer les tests et de merger",
+"context": null,
+"expect": "apply:checkout|card:Relancer les tests et de merger"
+},
+{
+"text": "Jarvis, dis-lui que c'est bon, on merge, puis ferme la PR",
+"context": null,
+"expect": "apply:checkout|card:C'est bon, on merge, puis ferme la PR"
+},
+{
+"text": "Jarvis, écris-lui merci, et continue",
+"context": null,
+"expect": "apply:checkout|card:Merci, et continue"
+},
+{
+"text": "Jarvis, réponds-lui oui",
+"context": null,
+"expect": "apply:checkout|card:Oui"
+},
+{
+"text": "Jarvis, dans l'onboarding, relance les tests",
+"context": null,
+"expect": "apply:onboarding|card:Relance les tests"
+},
+{
+"text": "Jarvis, sur le checkout, passe en Sonnet et vérifie le webhook",
+"context": null,
+"expect": "apply:checkout|model=sonnet|card:Vérifie le webhook"
+},
+{
+"text": "Jarvis, dans le webhook passe sur le compte Alex",
+"context": null,
+"expect": "say:Pas pendant une réponse."
+},
+{
+"text": "Jarvis, dans le webhook dis-lui d'attendre",
+"context": null,
+"expect": "apply:webhook|card:Attendre"
+},
+{
+"text": "Jarvis, mets sur le compte ChatGPT",
+"context": null,
+"expect": "apply:checkout|card[accountId=gpt](Nouveau fil, contexte résumé):"
+},
+{
+"text": "Jarvis, mets en Opus API",
+"context": "freeSession",
+"expect": "say:Route gratuite : modèle payant refusé."
+},
+{
+"text": "Jarvis, mets en Mistral free",
+"context": "freeSession",
+"expect": "apply:free|model=mistral:free"
+},
+{
+"text": "Jarvis, dis-lui de continuer",
+"context": "freeSession",
+"expect": "apply:free|card:Continuer"
+},
+{
+"text": "Jarvis, mode auto",
+"context": "codexSession",
+"expect": "say:Mode auto indisponible sur ce compte."
+},
+{
+"text": "Jarvis, effort très élevé",
+"context": "codexSession",
+"expect": "say:Effort indisponible pour ce modèle."
+},
+{
+"text": "Jarvis, effort max",
+"context": "codexSession",
+"expect": "say:Effort indisponible pour ce modèle."
+},
+{
+"text": "Jarvis, mets en GPT 5.5 Codex, high",
+"context": "codexSession",
+"expect": "apply:codex|model=gpt-5.5-codex,effort=high"
+},
+{
+"text": "Jarvis, sans permission",
+"context": "pending",
+"expect": "say:Pas avec une demande en attente."
+},
+{
+"text": "Jarvis, mode plan",
+"context": "pending",
+"expect": "apply:checkout|permissionMode=plan"
+},
+{
+"text": "Jarvis, mets sur le compte Pro",
+"context": "busy",
+"expect": "say:Pas pendant une réponse."
+},
+{
+"text": "Jarvis, passe en plan",
+"context": "detached",
+"expect": "apply:onboarding|permissionMode=plan"
+},
+{
+"text": "merge-la",
+"context": "announced",
+"expect": "apply:onboarding|card:Merge-la"
+},
+{
+"text": "merge-la",
+"context": "announcedBackground",
+"expect": "apply:onboarding|card:Merge-la ?"
+},
+{
+"text": "relance les tests",
+"context": "announced",
+"expect": "apply:onboarding|card:Relance les tests"
+},
+{
+"text": "Jarvis, dis-lui de merger",
+"context": "announced",
+"expect": "apply:onboarding|card:Merger"
+},
+{
+"text": "Jarvis, corrige le bug du login",
+"context": "draft",
+"expect": "apply:draft|card:Corrige le bug du login"
+},
+{
+"text": "Jarvis, compte Pro, Opus, et lance les tests",
+"context": "draft",
+"expect": "apply:draft|accountId=pro,model=opus|card:Lance les tests"
+},
+{
+"text": "Jarvis, mets sur le compte ChatGPT et corrige le login",
+"context": "draft",
+"expect": "apply:draft|accountId=gpt|card:Corrige le login"
+},
+{
+"text": "Jarvis, nouvelle conversation dans le dossier apex et audite le build",
+"context": null,
+"expect": "apply:draft+new|cwd=/Users/alex/projects/apex|card:Audite le build"
+},
+{
+"text": "Jarvis, mets en Fable 5.2, high, et fais ça s'il te plaît",
+"context": null,
+"expect": "apply:checkout|model=fable,effort=high|card:Fais ça"
+},
+{
+"text": "Jarvis, mets en Fable 5.2 high et fais ça stp",
+"context": null,
+"expect": "apply:checkout|model=fable,effort=high|card:Fais ça"
+},
+{
+"text": "ok Jarvis, ouvre le navigateur",
+"context": null,
+"expect": "nav:browserOpen"
+},
+{
+"text": "hey Jarvis ouvre les réglages",
+"context": null,
+"expect": "nav:openSettings"
+},
+{
+"text": "dis Jarvis, statut",
+"context": null,
+"expect": "nav:status"
+},
+{
+"text": "Jarvis mets en fable cinq deux",
+"context": null,
+"expect": "apply:checkout|model=fable"
+},
+{
+"text": "Jarvis passe en opus et effort élevé puis dis-lui de reprendre",
+"context": null,
+"expect": "apply:checkout|effort=high|card:Reprendre"
+},
+{
+"text": "Jarvis, mets en",
+"context": null,
+"expect": "say:Pas compris."
+},
+{
+"text": "Jarvis, dis-lui",
+"context": null,
+"expect": "say:Pas compris."
+},
+{
+"text": "Jarvis, compte",
+"context": null,
+"expect": "say:Pas compris."
+},
+{
+"text": "Jarvis, lance la suite de tests",
+"context": null,
+"expect": "say:Pas compris."
+},
+{
+"text": "Jarvis, quelle heure est-il",
+"context": null,
+"expect": "say:Pas compris."
+},
+{
+"text": "on en reparle demain avec Jarvis",
+"context": null,
+"expect": "drop"
+},
+{
+"text": "Jarvis, archive le daily snapshot",
+"context": null,
+"expect": "nav:archive:ops"
+},
+{
+"text": "Jarvis, ouvre la conversation sur le refactor",
+"context": null,
+"expect": "nav:openConversation:codex"
+},
+{
+"text": "Jarvis, passe sur le compte Pro et mets en Sonnet",
+"context": null,
+"expect": "apply:checkout|accountId=pro,model=sonnet"
+},
+{
+"text": "Jarvis, passe sur le compte ChatGPT, effort élevé",
+"context": null,
+"expect": "apply:checkout|card[accountId=gpt,effort=high](Nouveau fil, contexte résumé):"
+},
+{
+"text": "Jarvis, mets sur le compte Abliteration et dis-lui bonjour",
+"context": null,
+"expect": "apply:checkout|card[accountId=abli](Nouveau fil, contexte résumé; Facturé sur crédits API):Bonjour"
+},
+{
+"text": "jarvis mets sur le compte pro mets en fable 5.2, high et fais ça",
+"context": null,
+"sameAs": 0
+},
+{
+"text": "jarvi met sur le compte pro met en fable 5,2 aille et fait ça",
+"context": null,
+"sameAs": 1
+},
+{
+"text": "jarvis très élevé",
+"context": null,
+"sameAs": 2
+},
+{
+"text": "jarvis très élevé",
+"context": "draft",
+"sameAs": 3
+},
+{
+"text": "jarvis dans l'onboarding passe en plan et demande-lui de lister les écrans",
+"context": null,
+"sameAs": 4
+},
+{
+"text": "jarvis dans l'onboarding passe en plan et demande lui de lister les écrans",
+"context": null,
+"sameAs": 4
+},
+{
+"text": "jarvis remonte-moi les conversations dans operation",
+"context": null,
+"sameAs": 5
+},
+{
+"text": "jarvis remonte moi les conversations dans operation",
+"context": null,
+"sameAs": 5
+},
+{
+"text": "jarvi remonte-moi les conversations dans opération",
+"context": null,
+"sameAs": 6
+},
+{
+"text": "jarvi remonte moi les conversations dans opération",
+"context": null,
+"sameAs": 6
+},
+{
+"text": "jarvis remonte-moi les conversations dans opérations",
+"context": null,
+"sameAs": 7
+},
+{
+"text": "jarvis remonte moi les conversations dans opérations",
+"context": null,
+"sameAs": 7
+},
+{
+"text": "jarvis ouvre-moi le navigateur intégré",
+"context": null,
+"sameAs": 8
+},
+{
+"text": "jarvis ouvre moi le navigateur intégré",
+"context": null,
+"sameAs": 8
+},
+{
+"text": "jarvis vas-y résume tous les trucs",
+"context": null,
+"sameAs": 9
+},
+{
+"text": "jarvis vas y résume tous les trucs",
+"context": null,
+"sameAs": 9
+},
+{
+"text": "jarvis retourne sur l'onboarding flow",
+"context": null,
+"sameAs": 10
+},
+{
+"text": "jarvis nouvelle conversation dans web-app compte pro opus et corrige le bug du login",
+"context": null,
+"sameAs": 11
+},
+{
+"text": "jarvis nouvelle conversation dans web app compte pro opus et corrige le bug du login",
+"context": null,
+"sameAs": 11
+},
+{
+"text": "jarvis mets sur le compte chatgpt et relance les tests",
+"context": null,
+"sameAs": 12
+},
+{
+"text": "jarvis mets sur le compte pro et supprime-la",
+"context": null,
+"sameAs": 13
+},
+{
+"text": "jarvis mets sur le compte pro et supprime la",
+"context": null,
+"sameAs": 13
+},
+{
+"text": "jarvis moyen",
+"context": null,
+"sameAs": 15
+},
+{
+"text": "fable",
+"context": "followUp",
+"sameAs": 17
+},
+{
+"text": "jarvis",
+"context": null,
+"sameAs": 18
+},
+{
+"text": "jarvis ouvre le navigateur",
+"context": null,
+"sameAs": 19
+},
+{
+"text": "jarvis ferme le navigateur",
+"context": null,
+"sameAs": 20
+},
+{
+"text": "salut à demain",
+"context": null,
+"sameAs": 23
+},
+{
+"text": "j'en ai parlé à jarvis hier",
+"context": null,
+"sameAs": 24
+},
+{
+"text": "jarvissien ouvre le navigateur",
+"context": null,
+"sameAs": 25
+},
+{
+"text": "jarry ouvre le navigateur",
+"context": null,
+"sameAs": 26
+},
+{
+"text": "jarvis dans le checkout dis-lui de relancer les tests puis de merger la pr",
+"context": null,
+"sameAs": 27
+},
+{
+"text": "jarvis dans le checkout dis lui de relancer les tests puis de merger la pr",
+"context": null,
+"sameAs": 27
+},
+{
+"text": "jarvis passe en opus 1m",
+"context": null,
+"sameAs": 28
+},
+{
+"text": "jarvis passe en opus un million",
+"context": null,
+"sameAs": 29
+},
+{
+"text": "jarvis mode plan",
+"context": null,
+"sameAs": 30
+},
+{
+"text": "jarvis passe en manuel",
+"context": null,
+"sameAs": 31
+},
+{
+"text": "jarvis accepte les modifs",
+"context": null,
+"sameAs": 32
+},
+{
+"text": "jarvis mode auto",
+"context": null,
+"sameAs": 33
+},
+{
+"text": "jarvis sans permission",
+"context": null,
+"sameAs": 34
+},
+{
+"text": "jarvis active le mode rapide",
+"context": null,
+"sameAs": 35
+},
+{
+"text": "jarvis coupe le mode rapide",
+"context": null,
+"sameAs": 36
+},
+{
+"text": "jarvis fable cinq virgule deux",
+"context": null,
+"sameAs": 37
+},
+{
+"text": "jarvis fable cinq point deux",
+"context": null,
+"sameAs": 38
+},
+{
+"text": "jarvis mets en fable",
+"context": null,
+"sameAs": 39
+},
+{
+"text": "jarvis mets en fable 5.1",
+"context": null,
+"sameAs": 40
+},
+{
+"text": "jarvis mets en sonnet",
+"context": null,
+"sameAs": 41
+},
+{
+"text": "jarvis mets en haiku faible",
+"context": null,
+"sameAs": 42
+},
+{
+"text": "jarvis effort maximum",
+"context": null,
+"sameAs": 43
+},
+{
+"text": "jarvis effort ultra",
+"context": null,
+"sameAs": 44
+},
+{
+"text": "jarvis mets sur le compte perso",
+"context": null,
+"sameAs": 45
+},
+{
+"text": "jarvis mets sur le compte alex",
+"context": null,
+"sameAs": 46
+},
+{
+"text": "jarvis compte pro",
+"context": null,
+"sameAs": 47
+},
+{
+"text": "jarvis passe sur pro",
+"context": null,
+"sameAs": 48
+},
+{
+"text": "jarvis utilise le compte n",
+"context": null,
+"sameAs": 49
+},
+{
+"text": "jarvis mets sur le compte abliteration",
+"context": null,
+"sameAs": 50
+},
+{
+"text": "jarvis mets en gpt 5.5",
+"context": null,
+"sameAs": 51
+},
+{
+"text": "jarvis ouvre le dossier dev",
+"context": null,
+"sameAs": 52
+},
+{
+"text": "jarvis montre le dossier productivité",
+"context": null,
+"sameAs": 53
+},
+{
+"text": "jarvis déplie operation",
+"context": null,
+"sameAs": 54
+},
+{
+"text": "jarvis replie operation",
+"context": null,
+"sameAs": 55
+},
+{
+"text": "jarvis les conversations dans design system",
+"context": null,
+"sameAs": 56
+},
+{
+"text": "jarvis remonte-moi les conversations dans le dossier design",
+"context": null,
+"sameAs": 57
+},
+{
+"text": "jarvis remonte moi les conversations dans le dossier design",
+"context": null,
+"sameAs": 57
+},
+{
+"text": "jarvis ouvre stripe",
+"context": null,
+"sameAs": 58
+},
+{
+"text": "jarvis ouvre stripe checkout",
+"context": null,
+"sameAs": 59
+},
+{
+"text": "jarvis va sur le daily snapshot",
+"context": null,
+"sameAs": 60
+},
+{
+"text": "jarvis reviens sur le refactor auth",
+"context": null,
+"sameAs": 61
+},
+{
+"text": "jarvis montre-moi l'onboarding",
+"context": null,
+"sameAs": 62
+},
+{
+"text": "jarvis montre moi l'onboarding",
+"context": null,
+"sameAs": 62
+},
+{
+"text": "jarvis ouvre banana",
+"context": null,
+"sameAs": 63
+},
+{
+"text": "jarvis ouvre operation",
+"context": null,
+"sameAs": 64
+},
+{
+"text": "jarvis ouvre le checkout archivé",
+"context": null,
+"sameAs": 65
+},
+{
+"text": "jarvis suivante",
+"context": null,
+"sameAs": 66
+},
+{
+"text": "jarvis précédente",
+"context": null,
+"sameAs": 67
+},
+{
+"text": "jarvis conversation suivante",
+"context": null,
+"sameAs": 68
+},
+{
+"text": "jarvis nouvelle conversation",
+"context": null,
+"sameAs": 69
+},
+{
+"text": "jarvis nouvelle conversation dans operation",
+"context": null,
+"sameAs": 70
+},
+{
+"text": "jarvis nouvelle conversation dans apex",
+"context": null,
+"sameAs": 71
+},
+{
+"text": "jarvis cherche webhook",
+"context": null,
+"sameAs": 72
+},
+{
+"text": "jarvis efface la recherche",
+"context": null,
+"sameAs": 73
+},
+{
+"text": "jarvis montre les archivées",
+"context": null,
+"sameAs": 74
+},
+{
+"text": "jarvis cache les archivées",
+"context": null,
+"sameAs": 75
+},
+{
+"text": "jarvis ouvre les projets",
+"context": null,
+"sameAs": 76
+},
+{
+"text": "jarvis ouvre le projet sample",
+"context": null,
+"sameAs": 77
+},
+{
+"text": "jarvis retour aux conversations",
+"context": null,
+"sameAs": 78
+},
+{
+"text": "jarvis ouvre les réglages",
+"context": null,
+"sameAs": 79
+},
+{
+"text": "jarvis ouvre l'activité",
+"context": null,
+"sameAs": 80
+},
+{
+"text": "jarvis ouvre les artifacts",
+"context": null,
+"sameAs": 81
+},
+{
+"text": "jarvis ouvre la palette design",
+"context": null,
+"sameAs": 82
+},
+{
+"text": "jarvis ferme ça",
+"context": null,
+"sameAs": 83
+},
+{
+"text": "jarvis nouvel onglet",
+"context": null,
+"sameAs": 84
+},
+{
+"text": "jarvis retour",
+"context": null,
+"sameAs": 85
+},
+{
+"text": "jarvis page suivante",
+"context": null,
+"sameAs": 86
+},
+{
+"text": "jarvis recharge la page",
+"context": null,
+"sameAs": 87
+},
+{
+"text": "jarvis zoome",
+"context": null,
+"sameAs": 88
+},
+{
+"text": "jarvis dézoome",
+"context": null,
+"sameAs": 89
+},
+{
+"text": "jarvis cherche prix dans la page",
+"context": null,
+"sameAs": 90
+},
+{
+"text": "jarvis va sur github point com",
+"context": null,
+"sameAs": 91
+},
+{
+"text": "jarvis ouvre le serveur local",
+"context": null,
+"sameAs": 92
+},
+{
+"text": "jarvis remonte en haut",
+"context": null,
+"sameAs": 93
+},
+{
+"text": "jarvis descends en bas",
+"context": null,
+"sameAs": 94
+},
+{
+"text": "jarvis charge la suite",
+"context": null,
+"sameAs": 95
+},
+{
+"text": "jarvis marque tout comme vu",
+"context": null,
+"sameAs": 96
+},
+{
+"text": "jarvis marque-la comme non lue",
+"context": null,
+"sameAs": 97
+},
+{
+"text": "jarvis marque la comme non lue",
+"context": null,
+"sameAs": 97
+},
+{
+"text": "jarvis marque l'onboarding comme lue",
+"context": null,
+"sameAs": 98
+},
+{
+"text": "jarvis ouvre l'onboarding dans une fenêtre",
+"context": null,
+"sameAs": 99
+},
+{
+"text": "jarvis écris vérifie aussi le mobile",
+"context": null,
+"sameAs": 100
+},
+{
+"text": "jarvis envoie",
+"context": null,
+"sameAs": 101
+},
+{
+"text": "jarvis arrête la réponse",
+"context": null,
+"sameAs": 103
+},
+{
+"text": "jarvis stoppe le webhook",
+"context": null,
+"sameAs": 104
+},
+{
+"text": "jarvis arrête le travail local du webhook",
+"context": null,
+"sameAs": 105
+},
+{
+"text": "jarvis refuse",
+"context": null,
+"sameAs": 106
+},
+{
+"text": "jarvis refuse",
+"context": "pending",
+"sameAs": 107
+},
+{
+"text": "jarvis autorise",
+"context": null,
+"sameAs": 108
+},
+{
+"text": "jarvis approuve le plan",
+"context": null,
+"sameAs": 109
+},
+{
+"text": "jarvis toujours autoriser",
+"context": null,
+"sameAs": 110
+},
+{
+"text": "jarvis stop",
+"context": null,
+"sameAs": 111
+},
+{
+"text": "jarvis chut",
+"context": null,
+"sameAs": 113
+},
+{
+"text": "tais toi",
+"context": null,
+"sameAs": 114
+},
+{
+"text": "jarvis répète",
+"context": null,
+"sameAs": 115
+},
+{
+"text": "jarvis pause",
+"context": null,
+"sameAs": 116
+},
+{
+"text": "jarvis coupe-toi",
+"context": null,
+"sameAs": 117
+},
+{
+"text": "jarvis coupe toi",
+"context": null,
+"sameAs": 117
+},
+{
+"text": "jarvis qu'est-ce qui tourne",
+"context": null,
+"sameAs": 118
+},
+{
+"text": "jarvis qu'est ce qui tourne",
+"context": null,
+"sameAs": 118
+},
+{
+"text": "jarvis qui attend",
+"context": null,
+"sameAs": 119
+},
+{
+"text": "jarvis statut",
+"context": null,
+"sameAs": 120
+},
+{
+"text": "jarvis résume tout",
+"context": null,
+"sameAs": 121
+},
+{
+"text": "jarvis fais le point",
+"context": null,
+"sameAs": 122
+},
+{
+"text": "jarvis quoi de neuf",
+"context": null,
+"sameAs": 123
+},
+{
+"text": "jarvis récap",
+"context": null,
+"sameAs": 124
+},
+{
+"text": "jarvis résume l'onboarding",
+"context": null,
+"sameAs": 125
+},
+{
+"text": "jarvis qu'est-ce qu'il a dit",
+"context": null,
+"sameAs": 126
+},
+{
+"text": "jarvis qu'est ce qu'il a dit",
+"context": null,
+"sameAs": 126
+},
+{
+"text": "jarvis la deuxième",
+"context": null,
+"sameAs": 127
+},
+{
+"text": "jarvis annule",
+"context": null,
+"sameAs": 129
+},
+{
+"text": "vas y",
+"context": "followUp",
+"sameAs": 134
+},
+{
+"text": "jarvis clique sur nouvelle conversation",
+"context": null,
+"sameAs": 135
+},
+{
+"text": "jarvis clique sur supprimer",
+"context": null,
+"sameAs": 136
+},
+{
+"text": "jarvis épingle-la",
+"context": null,
+"sameAs": 137
+},
+{
+"text": "jarvis épingle la",
+"context": null,
+"sameAs": 137
+},
+{
+"text": "jarvis désépingle-la",
+"context": null,
+"sameAs": 138
+},
+{
+"text": "jarvis désépingle la",
+"context": null,
+"sameAs": 138
+},
+{
+"text": "jarvis archive-la",
+"context": null,
+"sameAs": 139
+},
+{
+"text": "jarvis archive la",
+"context": null,
+"sameAs": 139
+},
+{
+"text": "jarvis désarchive le checkout old",
+"context": null,
+"sameAs": 140
+},
+{
+"text": "jarvis renomme-la en refonte du paiement",
+"context": null,
+"sameAs": 141
+},
+{
+"text": "jarvis renomme la en refonte du paiement",
+"context": null,
+"sameAs": 141
+},
+{
+"text": "jarvis range-la dans operation",
+"context": null,
+"sameAs": 142
+},
+{
+"text": "jarvis range la dans operation",
+"context": null,
+"sameAs": 142
+},
+{
+"text": "jarvis classement automatique",
+"context": null,
+"sameAs": 143
+},
+{
+"text": "jarvis crée une copie",
+"context": null,
+"sameAs": 144
+},
+{
+"text": "jarvis supprime-la",
+"context": null,
+"sameAs": 145
+},
+{
+"text": "jarvis supprime la",
+"context": null,
+"sameAs": 145
+},
+{
+"text": "jarvis supprime la conversation",
+"context": null,
+"sameAs": 146
+},
+{
+"text": "jarvis efface-la",
+"context": null,
+"sameAs": 147
+},
+{
+"text": "jarvis efface la",
+"context": null,
+"sameAs": 147
+},
+{
+"text": "jarvis déconnecte le compte pro",
+"context": null,
+"sameAs": 148
+},
+{
+"text": "jarvis ajoute un compte",
+"context": null,
+"sameAs": 149
+},
+{
+"text": "jarvis retire le compte perso",
+"context": null,
+"sameAs": 150
+},
+{
+"text": "jarvis utilise un reset",
+"context": null,
+"sameAs": 151
+},
+{
+"text": "jarvis installe la mise à jour",
+"context": null,
+"sameAs": 152
+},
+{
+"text": "jarvis appaire l'iphone",
+"context": null,
+"sameAs": 153
+},
+{
+"text": "jarvis révoque l'iphone",
+"context": null,
+"sameAs": 154
+},
+{
+"text": "jarvis paie la facture",
+"context": null,
+"sameAs": 155
+},
+{
+"text": "jarvis ouvre le wallet",
+"context": null,
+"sameAs": 156
+},
+{
+"text": "jarvis supprime le dossier operation",
+"context": null,
+"sameAs": 157
+},
+{
+"text": "jarvis ouvre l'assistant de configuration",
+"context": null,
+"sameAs": 158
+},
+{
+"text": "jarvis quitte apex",
+"context": null,
+"sameAs": 159
+},
+{
+"text": "jarvis mets en fable 5.2 et supprime le dossier",
+"context": null,
+"sameAs": 160
+},
+{
+"text": "jarvis dis-lui de supprimer le fichier temporaire",
+"context": null,
+"sameAs": 161
+},
+{
+"text": "jarvis dis lui de supprimer le fichier temporaire",
+"context": null,
+"sameAs": 161
+},
+{
+"text": "jarvis demande-lui de relancer les tests et de merger",
+"context": null,
+"sameAs": 162
+},
+{
+"text": "jarvis demande lui de relancer les tests et de merger",
+"context": null,
+"sameAs": 162
+},
+{
+"text": "jarvis dis-lui que c'est bon on merge puis ferme la pr",
+"context": null,
+"sameAs": 163
+},
+{
+"text": "jarvis dis lui que c'est bon on merge puis ferme la pr",
+"context": null,
+"sameAs": 163
+},
+{
+"text": "jarvis écris-lui merci et continue",
+"context": null,
+"sameAs": 164
+},
+{
+"text": "jarvis écris lui merci et continue",
+"context": null,
+"sameAs": 164
+},
+{
+"text": "jarvis réponds-lui oui",
+"context": null,
+"sameAs": 165
+},
+{
+"text": "jarvis réponds lui oui",
+"context": null,
+"sameAs": 165
+},
+{
+"text": "jarvis dans l'onboarding relance les tests",
+"context": null,
+"sameAs": 166
+},
+{
+"text": "jarvis sur le checkout passe en sonnet et vérifie le webhook",
+"context": null,
+"sameAs": 167
+},
+{
+"text": "jarvis dans le webhook passe sur le compte alex",
+"context": null,
+"sameAs": 168
+},
+{
+"text": "jarvis dans le webhook dis-lui d'attendre",
+"context": null,
+"sameAs": 169
+},
+{
+"text": "jarvis dans le webhook dis lui d'attendre",
+"context": null,
+"sameAs": 169
+},
+{
+"text": "jarvis mets sur le compte chatgpt",
+"context": null,
+"sameAs": 170
+},
+{
+"text": "jarvis mets en opus api",
+"context": "freeSession",
+"sameAs": 171
+},
+{
+"text": "jarvis mets en mistral free",
+"context": "freeSession",
+"sameAs": 172
+},
+{
+"text": "jarvis dis-lui de continuer",
+"context": "freeSession",
+"sameAs": 173
+},
+{
+"text": "jarvis dis lui de continuer",
+"context": "freeSession",
+"sameAs": 173
+},
+{
+"text": "jarvis mode auto",
+"context": "codexSession",
+"sameAs": 174
+},
+{
+"text": "jarvis effort très élevé",
+"context": "codexSession",
+"sameAs": 175
+},
+{
+"text": "jarvis effort max",
+"context": "codexSession",
+"sameAs": 176
+},
+{
+"text": "jarvis mets en gpt 5.5 codex high",
+"context": "codexSession",
+"sameAs": 177
+},
+{
+"text": "jarvis sans permission",
+"context": "pending",
+"sameAs": 178
+},
+{
+"text": "jarvis mode plan",
+"context": "pending",
+"sameAs": 179
+},
+{
+"text": "jarvis mets sur le compte pro",
+"context": "busy",
+"sameAs": 180
+},
+{
+"text": "jarvis passe en plan",
+"context": "detached",
+"sameAs": 181
+},
+{
+"text": "merge la",
+"context": "announced",
+"sameAs": 182
+},
+{
+"text": "merge la",
+"context": "announcedBackground",
+"sameAs": 183
+},
+{
+"text": "jarvis dis-lui de merger",
+"context": "announced",
+"sameAs": 185
+},
+{
+"text": "jarvis dis lui de merger",
+"context": "announced",
+"sameAs": 185
+},
+{
+"text": "jarvis corrige le bug du login",
+"context": "draft",
+"sameAs": 186
+},
+{
+"text": "jarvis compte pro opus et lance les tests",
+"context": "draft",
+"sameAs": 187
+},
+{
+"text": "jarvis mets sur le compte chatgpt et corrige le login",
+"context": "draft",
+"sameAs": 188
+},
+{
+"text": "jarvis nouvelle conversation dans le dossier apex et audite le build",
+"context": null,
+"sameAs": 189
+},
+{
+"text": "jarvis mets en fable 5.2, high et fais ça s'il te plaît",
+"context": null,
+"sameAs": 190
+},
+{
+"text": "jarvis mets en fable 5.2 high et fais ça stp",
+"context": null,
+"sameAs": 191
+},
+{
+"text": "ok jarvis ouvre le navigateur",
+"context": null,
+"sameAs": 192
+},
+{
+"text": "hey jarvis ouvre les réglages",
+"context": null,
+"sameAs": 193
+},
+{
+"text": "dis jarvis statut",
+"context": null,
+"sameAs": 194
+},
+{
+"text": "jarvis mets en fable cinq deux",
+"context": null,
+"sameAs": 195
+},
+{
+"text": "jarvis passe en opus et effort élevé puis dis-lui de reprendre",
+"context": null,
+"sameAs": 196
+},
+{
+"text": "jarvis passe en opus et effort élevé puis dis lui de reprendre",
+"context": null,
+"sameAs": 196
+},
+{
+"text": "jarvis mets en",
+"context": null,
+"sameAs": 197
+},
+{
+"text": "jarvis dis-lui",
+"context": null,
+"sameAs": 198
+},
+{
+"text": "jarvis dis lui",
+"context": null,
+"sameAs": 198
+},
+{
+"text": "jarvis compte",
+"context": null,
+"sameAs": 199
+},
+{
+"text": "jarvis lance la suite de tests",
+"context": null,
+"sameAs": 200
+},
+{
+"text": "jarvis quelle heure est-il",
+"context": null,
+"sameAs": 201
+},
+{
+"text": "jarvis quelle heure est il",
+"context": null,
+"sameAs": 201
+},
+{
+"text": "on en reparle demain avec jarvis",
+"context": null,
+"sameAs": 202
+},
+{
+"text": "jarvis archive le daily snapshot",
+"context": null,
+"sameAs": 203
+},
+{
+"text": "jarvis ouvre la conversation sur le refactor",
+"context": null,
+"sameAs": 204
+},
+{
+"text": "jarvis passe sur le compte pro et mets en sonnet",
+"context": null,
+"sameAs": 205
+},
+{
+"text": "jarvis passe sur le compte chatgpt effort élevé",
+"context": null,
+"sameAs": 206
+},
+{
+"text": "jarvis mets sur le compte abliteration et dis-lui bonjour",
+"context": null,
+"sameAs": 207
+},
+{
+"text": "jarvis mets sur le compte abliteration et dis lui bonjour",
+"context": null,
+"sameAs": 207
+}
+]

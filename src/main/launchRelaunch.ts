@@ -1,0 +1,164 @@
+// Conversations the user asked Apex to restart every time it opens: one prompt each, once per process start.
+import {randomUUID} from 'node:crypto'
+import {
+  LAUNCH_RELAUNCH_COOLDOWN_MS,LAUNCH_RELAUNCH_DELAY_MS,LAUNCH_RELAUNCH_PROMPT,LAUNCH_RELAUNCH_STAGGER_MS,MAX_LAUNCH_RELAUNCH,MAX_LAUNCH_RELAUNCH_PROMPT,
+  launchRelaunchLabel,type LaunchRelaunchCode,type LaunchRelaunchConfig,type LaunchRelaunchOutcome
+} from '../shared/launchRelaunch'
+import type {RecoveryReasonCode,RecoveryRecord,RecoveryResult} from '../shared/recovery'
+import type {Store} from './store'
+
+/** Recovery batch started by the user or Agent Chat at launch: wait this long for it before giving up. */
+const RECOVERY_WAIT_MS=60_000
+const RECOVERY_POLL_MS=1000
+
+interface Deps {
+  store:Store
+  /** Same reasons Recovery uses: missing, signed out, limited, held elsewhere, archived, already active. */
+  unavailable:(id:string)=>{code:RecoveryReasonCode;detail?:string}|undefined
+  /** Never spend API credits unattended. */
+  apiBilled:(id:string)=>boolean
+  recoveryPhase:(id:string)=>RecoveryRecord['phase']|undefined
+  recoveryBusy:()=>boolean
+  resumeRecovery:(ids:string[])=>Promise<RecoveryResult>
+  send:(id:string,prompt:string,valid:()=>boolean)=>Promise<void>
+  notice:(id:string,text:string)=>void
+  unread:(id:string)=>void
+  changed:()=>void
+  /** False once Apex is quitting. */
+  alive:()=>boolean
+  now?:()=>number
+  sleep?:(ms:number)=>Promise<void>
+}
+
+/** Conversations set to relaunch, oldest request first, capped. */
+export function launchRelaunchTargets(store:Store):{id:string;config:LaunchRelaunchConfig}[] {
+  return Object.entries(store.state.sessions)
+    .flatMap(([id,rec])=>rec && !rec.deleted && rec.launchRelaunch?[{id,config:rec.launchRelaunch}]:[])
+    .sort((a,b)=>a.config.addedAt-b.config.addedAt)
+    .slice(0,MAX_LAUNCH_RELAUNCH)
+}
+
+/**
+ * Turns relaunch on or off for conversations the caller already validated. Saved before returning, or rolled back.
+ * An omitted prompt keeps the current one; an empty prompt restores the default.
+ */
+export function setLaunchRelaunch(store:Store,ids:readonly string[],enabled:boolean,prompt?:string,now=Date.now()):void {
+  if(prompt!==undefined && prompt.length>MAX_LAUNCH_RELAUNCH_PROMPT)throw Error(`Prompt de relance limité à ${MAX_LAUNCH_RELAUNCH_PROMPT} caractères.`)
+  const unique=[...new Set(ids)]
+  if(enabled) {
+    const others=launchRelaunchTargets(store).filter(item=>!unique.includes(item.id)).length
+    if(others+unique.length>MAX_LAUNCH_RELAUNCH)throw Error(`${MAX_LAUNCH_RELAUNCH} conversations relancées au maximum.`)
+  }
+  const before=new Map(unique.map(id=>[id,store.session(id).launchRelaunch]))
+  const outcomes=store.state.launchRelaunch ? {...store.state.launchRelaunch} : undefined
+  for(const id of unique) {
+    const current=store.session(id).launchRelaunch,text=prompt===undefined?current?.prompt:prompt.trim()
+    store.patchSession(id,{launchRelaunch:enabled?{addedAt:current?.addedAt ?? now,...(text?{prompt:text}:{})}:undefined})
+    if(!enabled && store.state.launchRelaunch?.[id]){const next={...store.state.launchRelaunch};delete next[id];store.state.launchRelaunch=next}
+  }
+  try {store.flush()}
+  catch(error) {
+    for(const [id,config] of before)store.patchSession(id,{launchRelaunch:config})
+    store.state.launchRelaunch=outcomes
+    throw error
+  }
+}
+
+/**
+ * Exactly once per process: a renderer reload or a second window never sends again, and a `sending` marker is
+ * flushed before each send so a crash mid-send is never followed by a blind resend at the next launch.
+ * Recovery owns interrupted work: a conversation it tracks is resumed through it, never sent a second prompt.
+ */
+export class LaunchRelaunch {
+  private run?:Promise<void>
+  constructor(private deps:Deps,readonly launchId:string=randomUUID()) {}
+  private now():number {return this.deps.now?.() ?? Date.now()}
+  private sleep(ms:number):Promise<void> {return this.deps.sleep?.(ms) ?? new Promise(resolve=>setTimeout(resolve,ms))}
+  private get outcomes():Record<string,LaunchRelaunchOutcome> {return this.deps.store.state.launchRelaunch ??= {}}
+
+  /** Idempotent: one dispatch per process start, whatever the number of boots, windows or reloads. */
+  start():Promise<void> {
+    return this.run ??= this.dispatch().catch(()=>undefined)
+  }
+
+  private async dispatch():Promise<void> {
+    const configured=new Set(launchRelaunchTargets(this.deps.store).map(item=>item.id))
+    const stale=Object.keys(this.outcomes).filter(id=>!configured.has(id))
+    for(const id of stale)delete this.outcomes[id]
+    if(stale.length)this.deps.store.save()
+    if(!configured.size)return
+    await this.sleep(LAUNCH_RELAUNCH_DELAY_MS)
+    // Re-read after the delay: the user may have turned one off meanwhile.
+    for(const {id} of launchRelaunchTargets(this.deps.store)) {
+      if(!this.deps.alive())return
+      const config=this.deps.store.session(id).launchRelaunch
+      if(!config || this.deps.store.session(id).deleted || this.outcomes[id]?.launchId===this.launchId)continue
+      if(await this.relaunch(id,config))await this.sleep(LAUNCH_RELAUNCH_STAGGER_MS)
+    }
+  }
+
+  private async relaunch(id:string,config:LaunchRelaunchConfig):Promise<boolean> {
+    const previous=this.outcomes[id],now=this.now()
+    // Restart loops: a conversation dispatched moments ago, by this feature or Recovery, is not dispatched again.
+    const recent=!!previous && previous.phase!=='skipped' && now>=previous.at && now-previous.at<LAUNCH_RELAUNCH_COOLDOWN_MS
+    const phase=this.deps.recoveryPhase(id)
+    // Interrupted while working (even mid-relaunch: the turn did start): Recovery continues it, never a second prompt.
+    if(phase==='pending')return recent?this.skip(id,'sent_recently'):this.resumeInterrupted(id)
+    if(phase==='working')return this.skip(id,'already_active')
+    if(phase)return this.skip(id,'recovery_active')
+    if(previous?.phase==='sending')return this.skip(id,'closed_during_send')
+    if(recent)return this.skip(id,'sent_recently')
+    const blocked=this.deps.unavailable(id)
+    if(blocked)return this.skip(id,blocked.code,blocked.detail)
+    if(this.deps.apiBilled(id))return this.skip(id,'api_billed')
+    if(!this.save(id,{launchId:this.launchId,phase:'sending',at:now}))return this.skip(id,'save_failed')
+    this.deps.changed()
+    try {
+      await this.deps.send(id,config.prompt ?? LAUNCH_RELAUNCH_PROMPT,()=>this.deps.alive())
+    } catch(error) {
+      this.save(id,{launchId:this.launchId,phase:'uncertain',at:this.now(),reason:'send_unconfirmed',detail:error instanceof Error?error.message.slice(0,300):String(error).slice(0,300)})
+      this.surface(id,'send_unconfirmed')
+      return false
+    }
+    this.save(id,{launchId:this.launchId,phase:'sent',at:this.now()})
+    this.deps.changed()
+    return true
+  }
+
+  /** The conversation was interrupted when Apex closed: continue it through Recovery, which records the result. */
+  private async resumeInterrupted(id:string):Promise<boolean> {
+    for(let waited=0;this.deps.recoveryBusy() && waited<RECOVERY_WAIT_MS;waited+=RECOVERY_POLL_MS)await this.sleep(RECOVERY_POLL_MS)
+    if(!this.deps.alive())return false
+    if(this.deps.recoveryPhase(id)!=='pending')return this.skip(id,'recovery_active')
+    let result:RecoveryResult|undefined
+    try {result=await this.deps.resumeRecovery([id])} catch {result=undefined}
+    if(!result || (!result.started && !result.awaiting))return this.skip(id,'recovery_active')
+    this.save(id,{launchId:this.launchId,phase:'resumed',at:this.now()})
+    this.deps.changed()
+    return true
+  }
+
+  private skip(id:string,reason:LaunchRelaunchCode,detail?:string):false {
+    this.save(id,{launchId:this.launchId,phase:'skipped',at:this.now(),reason,...(detail?{detail:detail.slice(0,300)}:{})})
+    this.surface(id,reason)
+    return false
+  }
+
+  /** Never silent: a notice in the conversation, unread when the user should look, and the saved outcome. */
+  private surface(id:string,reason:LaunchRelaunchCode):void {
+    const english=this.deps.store.state.prefs.language==='en'
+    try {this.deps.notice(id,`${english?'Not relaunched at Apex launch: ':'Pas relancée au lancement d’Apex : '}${launchRelaunchLabel(reason,english)}`)} catch {/* the outcome stays readable */}
+    if(reason!=='missing_session' && reason!=='archived' && reason!=='sent_recently')try {this.deps.unread(id)} catch {/* best effort */}
+    this.deps.changed()
+  }
+
+  private save(id:string,outcome:LaunchRelaunchOutcome):boolean {
+    const previous=this.outcomes[id]
+    this.outcomes[id]=outcome
+    try {this.deps.store.flush();return true}
+    catch {
+      if(previous)this.outcomes[id]=previous;else delete this.outcomes[id]
+      return false
+    }
+  }
+}

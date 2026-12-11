@@ -1,0 +1,12 @@
+.cloud-activity { margin: 0 auto 12px; max-width: 768px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 12px; }
+.cloud-activity-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; }
+.cloud-activity-head button { color: var(--muted); background: transparent; border: 0; cursor: pointer; text-align: left; }
+.cloud-activity-head button:first-child { flex: 1; color: var(--text); }
+.cloud-activity-head button:disabled { cursor: default; opacity: .6; }
+.cloud-activity-body { max-height: 320px; overflow: auto; padding: 0 12px 12px; }
+.cloud-activity-body ul { list-style: none; padding: 0; margin: 12px 0 0; }
+.cloud-activity-body li { border-top: 1px solid var(--border); padding: 12px 0; }
+.cloud-task-heading { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; margin-bottom: 4px; }
+.cloud-session-link { color: var(--text); text-decoration: underline; text-underline-offset: 3px; background: transparent; border: 0; cursor: pointer; }
+.cloud-task-detail,.cloud-task-report { overflow-wrap: anywhere; white-space: pre-wrap; margin: 8px 0; }
+.cloud-activity details summary { cursor: pointer; margin-top: 8px; }

@@ -1,0 +1,308 @@
+# Apex for iPhone (native SwiftUI). Regenerate the Xcode project: xcodegen generate (in this folder).
+# Before building for your own iPhone: set DEVELOPMENT_TEAM (or pick your team in Xcode > Signing & Capabilities)
+# and set APEX_BUNDLE_ID to an identifier you own, e.g. com.yourname.apex. Every target derives from it.
+name: Apex
+options:
+  bundleIdPrefix: com.apex
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    # Set your 10-character Apple Developer Team ID or select your team in Xcode Signing & Capabilities.
+    DEVELOPMENT_TEAM: TEAMID0000
+    CODE_SIGN_STYLE: Automatic
+    # Bundle identifier of the app; the extension, test variants and Keychain groups derive from it.
+    APEX_BUNDLE_ID: com.apex.mobile
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "34"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_STRICT_CONCURRENCY: minimal
+targets:
+  Apex:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/App
+      - path: ../../vendor/chartjs/chart.umd.min.js
+        buildPhase: resources
+    info:
+      path: Sources/App/Info.plist
+      properties:
+        CFBundleDisplayName: Apex
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ApexKeychainPrefix: $(AppIdentifierPrefix)
+        ApexKeychainBase: $(APEX_BUNDLE_ID)
+        ApexTailnetSuffix: $(APEX_TAILNET_SUFFIX)
+        UILaunchScreen: {}
+        # Drawer drag and drop: a private, in-process type, never text another field could take.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.apex.mobile.conversation-reference
+            UTTypeDescription: Apex conversation
+            UTTypeConformsTo: [public.data]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: To scan the QR code shown by Apex on your Mac.
+        NSPhotoLibraryAddUsageDescription: To save the videos you choose to Photos.
+        NSFaceIDUsageDescription: To unlock Apex and approve sends and sensitive actions.
+        NSMicrophoneUsageDescription: To dictate your messages, transcribed on the iPhone or on your Mac.
+        NSSpeechRecognitionUsageDescription: To transcribe your dictation directly on the iPhone.
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSExceptionMinimumTLSVersion: TLSv1.3
+    entitlements:
+      path: Sources/App/Apex.entitlements
+      properties:
+        aps-environment: development
+        com.apple.developer.default-data-protection: NSFileProtectionComplete
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(APEX_BUNDLE_ID)
+          - $(AppIdentifierPrefix)$(APEX_BUNDLE_ID).shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APEX_BUNDLE_ID)
+        PRODUCT_NAME: Apex
+        # Optional: set to ".tailxxxxxx.ts.net" to restrict pairing to your exact Tailscale tailnet.
+        APEX_TAILNET_SUFFIX: ".ts.net"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    dependencies:
+      - target: ApexNotif
+        embed: true
+  ApexNotif:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Sources/Notif
+    info:
+      path: Sources/Notif/Info.plist
+      properties:
+        CFBundleDisplayName: Apex
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ApexKeychainPrefix: $(AppIdentifierPrefix)
+        ApexKeychainBase: $(APEX_BUNDLE_ID)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    entitlements:
+      path: Sources/Notif/Notif.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(APEX_BUNDLE_ID).shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APEX_BUNDLE_ID).notif
+        PRODUCT_NAME: ApexNotif
+        APPLICATION_EXTENSION_API_ONLY: YES
+  ApexTest:
+    # Test variant for development only: software keys (APEX_TEST_KEYS), no Face ID, its own bundle id
+    # and Keychain group, no notifications. Talks only to the development server.
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/App
+        excludes:
+          - Info.plist
+          - Apex.entitlements
+      - path: ../../vendor/chartjs/chart.umd.min.js
+        buildPhase: resources
+    info:
+      path: Sources/Test/Info.plist
+      properties:
+        CFBundleDisplayName: Apex Test
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ApexKeychainPrefix: $(AppIdentifierPrefix)
+        ApexKeychainBase: $(APEX_BUNDLE_ID).devtest
+        ApexTailnetSuffix: ".ts.net"
+        UILaunchScreen: {}
+        # Drawer drag and drop: a private, in-process type, never text another field could take.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.apex.mobile.conversation-reference
+            UTTypeDescription: Apex conversation
+            UTTypeConformsTo: [public.data]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: To scan the pairing QR code.
+        NSPhotoLibraryAddUsageDescription: To save the videos you choose to Photos.
+        NSFaceIDUsageDescription: Test unlock.
+        NSMicrophoneUsageDescription: To dictate messages.
+        NSSpeechRecognitionUsageDescription: To transcribe dictation on the iPhone.
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSExceptionMinimumTLSVersion: TLSv1.3
+    entitlements:
+      path: Sources/Test/ApexTest.entitlements
+      properties:
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(APEX_BUNDLE_ID).devtest
+          - $(AppIdentifierPrefix)$(APEX_BUNDLE_ID).devtest.shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APEX_BUNDLE_ID).devtest
+        PRODUCT_NAME: ApexTest
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APEX_TEST_KEYS
+  ApexShare:
+    # Shared build variant (APEX_SHARED_BUILD): no APNs push notifications, no notification extension,
+    # neutral defaults, optional tailnet pinning via APEX_TAILNET_SUFFIX.
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/App
+        excludes:
+          - Info.plist
+          - Apex.entitlements
+      - path: ../../vendor/chartjs/chart.umd.min.js
+        buildPhase: resources
+      - path: Sources/Share
+        excludes:
+          - Info.plist
+          - ApexShare.entitlements
+    info:
+      path: Sources/Share/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: en
+        CFBundleDisplayName: Apex
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ApexKeychainPrefix: $(AppIdentifierPrefix)
+        ApexKeychainBase: $(APEX_BUNDLE_ID)
+        ApexTailnetSuffix: $(APEX_TAILNET_SUFFIX)
+        UILaunchScreen: {}
+        # Drawer drag and drop: a private, in-process type, never text another field could take.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.apex.mobile.conversation-reference
+            UTTypeDescription: Apex conversation
+            UTTypeConformsTo: [public.data]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+        NSCameraUsageDescription: To scan the QR code shown by Apex on your Mac.
+        NSPhotoLibraryAddUsageDescription: To save the videos you choose to Photos.
+        NSFaceIDUsageDescription: To unlock Apex and approve sends and sensitive actions.
+        NSMicrophoneUsageDescription: To dictate your messages, transcribed on the iPhone (or on your Mac when it offers it).
+        NSSpeechRecognitionUsageDescription: To transcribe your dictation directly on the iPhone.
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSExceptionMinimumTLSVersion: TLSv1.3
+    entitlements:
+      path: Sources/Share/ApexShare.entitlements
+      properties:
+        com.apple.developer.default-data-protection: NSFileProtectionComplete
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)$(APEX_BUNDLE_ID)
+          - $(AppIdentifierPrefix)$(APEX_BUNDLE_ID).shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APEX_BUNDLE_ID)
+        PRODUCT_NAME: ApexShare
+        # iPhone only: XcodeGen otherwise defaults the target to "1,2", and App Store Connect then
+        # rejects the upload (90474) unless every iPad multitasking orientation is declared.
+        TARGETED_DEVICE_FAMILY: "1"
+        APEX_TAILNET_SUFFIX: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APEX_SHARED_BUILD
+  ApexLayoutProbe:
+    # Isolated simulator-only UI probe, synthetic content and a distinct app container.
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources/App
+        excludes:
+          - Info.plist
+          - Apex.entitlements
+      - path: ../../vendor/chartjs/chart.umd.min.js
+        buildPhase: resources
+      - Tests/LayoutProbe.swift
+      - Tests/MediaFixtures.swift
+    info:
+      path: Tests/LayoutProbe-Info.plist
+      properties:
+        CFBundleDisplayName: Apex Layout Probe
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ApexKeychainBase: $(APEX_BUNDLE_ID).layoutprobe
+        NSPhotoLibraryUsageDescription: Synthetic simulator photo import checks only.
+        NSPhotoLibraryAddUsageDescription: Saves synthetic test media to Photos in the simulator.
+        UILaunchScreen: {}
+        # Drawer drag and drop: a private, in-process type, never text another field could take.
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.apex.mobile.conversation-reference
+            UTTypeDescription: Apex conversation
+            UTTypeConformsTo: [public.data]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APEX_BUNDLE_ID).layoutprobe
+        PRODUCT_NAME: ApexLayoutProbe
+        CODE_SIGNING_ALLOWED: NO
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) APEX_UI_LAYOUT_PROBE
+  ApexDrawerUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - Tests/DrawerUITests.swift
+    dependencies:
+      - target: ApexLayoutProbe
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APEX_BUNDLE_ID).layoutprobe.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGNING_ALLOWED: NO
+        TEST_TARGET_NAME: ApexLayoutProbe
+schemes:
+  ApexLayoutProbe:
+    build:
+      targets:
+        ApexLayoutProbe: all
+    test:
+      targets:
+        - ApexDrawerUITests
+  Apex:
+    build:
+      targets:
+        Apex: all
+  ApexTest:
+    build:
+      targets:
+        ApexTest: all
+  ApexShare:
+    build:
+      targets:
+        ApexShare: all
+    archive:
+      config: Release

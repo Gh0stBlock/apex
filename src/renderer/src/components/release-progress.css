@@ -1,0 +1,18 @@
+.release-progress { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--muted); font-size: 11px; }
+.release-progress-heading { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 8px; }
+.release-progress-heading strong { min-width: 0; color: var(--text); font-weight: 500; }.release-progress-heading strong span { font-variant-numeric: tabular-nums; }
+.release-progress-count { margin-left: auto; flex-shrink: 0; font-size: 10px; font-variant-numeric: tabular-nums; }
+.release-progress-toggle { display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border-radius: 4px; color: var(--muted); flex-shrink: 0; }
+.release-progress-toggle:hover { background: var(--hover); color: var(--text); }.release-progress-toggle[aria-expanded=true] svg { transform: rotate(180deg); }.release-progress-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.release-progress-track { height: 4px; background: var(--border); border-radius: 3px; overflow: hidden; }
+.release-progress-fill { display: block; height: 100%; background: var(--accent); }
+.release-progress-track.indeterminate { background: repeating-linear-gradient(135deg,var(--border),var(--border) 5px,transparent 5px,transparent 10px); }
+.release-progress-caption { display: flex; flex-wrap: wrap; gap: 4px 10px; min-width: 0; margin-top: 8px; font-size: 10.5px; }
+.release-progress-status { color: var(--text); overflow-wrap: anywhere; }.release-progress-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.release-progress[data-state=completed] .release-progress-fill { background: var(--ok); }.release-progress[data-state=completed] .release-progress-status { color: var(--ok); }
+.release-progress[data-state=waiting] .release-progress-fill,.release-progress[data-state=error] .release-progress-fill { background: var(--warn); }
+.release-progress[data-state=waiting] .release-progress-status,.release-progress[data-state=error] .release-progress-status,.release-progress-error { color: var(--warn); }
+.release-progress[data-state=paused] .release-progress-fill { background: var(--muted); }.release-progress-error { margin-top: 6px; overflow-wrap: anywhere; }
+.release-progress-details { display: flex; flex-direction: column; gap: 8px; max-height: 160px; margin: 10px 0 0; padding: 10px 0 0; border-top: 1px solid var(--border); overflow-y: auto; overscroll-behavior: contain; list-style: none; }
+.release-progress-details li { display: flex; align-items: baseline; gap: 8px; font-size: 10.5px; }.release-progress-details li > svg { flex-shrink: 0; align-self: flex-start; margin-top: 2px; }.release-progress-details li > span { min-width: 0; overflow-wrap: anywhere; }.release-progress-details small { margin-left: auto; flex-shrink: 0; font-size: 9.5px; }
+.release-progress-details [data-status=completed] > svg { color: var(--ok); }.release-progress-details [aria-current=step] { color: var(--text); }

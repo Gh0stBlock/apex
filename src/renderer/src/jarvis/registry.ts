@@ -1,0 +1,67 @@
+// The registry of voice actions (spec 5.4): tier and examples per action, used for the settings list
+// and checked by test/jarvis/registry.test.ts against the grammar and the runner's executors.
+import type {NavAction} from '../../../shared/jarvis/grammar'
+
+type Tier='instant'|'countdown'|'never'
+export interface RegistryEntry {id:NavAction|'settings'|'send'|'newConversation'|'never';label:string;tier:Tier;examples:string[]}
+
+export const REGISTRY:RegistryEntry[]=[
+  {id:'openConversation',label:'Ouvrir une conversation',tier:'instant',examples:['ouvre <conversation>','retourne sur <conversation>','va sur <conversation>']},
+  {id:'next',label:'Conversation suivante',tier:'instant',examples:['suivante']},
+  {id:'previous',label:'Conversation précédente',tier:'instant',examples:['précédente']},
+  {id:'newConversation',label:'Nouvelle conversation',tier:'instant',examples:['nouvelle conversation','nouvelle conversation dans <dossier>']},
+  {id:'showFolder',label:'Afficher un dossier',tier:'instant',examples:['remonte-moi les conversations dans <dossier>','ouvre le dossier <dossier>']},
+  {id:'foldFolder',label:'Replier un dossier',tier:'instant',examples:['replie <dossier>']},
+  {id:'search',label:'Rechercher',tier:'instant',examples:['cherche <texte>']},
+  {id:'clearSearch',label:'Effacer la recherche',tier:'instant',examples:['efface la recherche']},
+  {id:'showArchived',label:'Archivées',tier:'instant',examples:['montre les archivées']},
+  {id:'hideArchived',label:'Cacher les archivées',tier:'instant',examples:['cache les archivées']},
+  {id:'openProjects',label:'Projets',tier:'instant',examples:['ouvre les projets']},
+  {id:'openProject',label:'Un projet',tier:'instant',examples:['ouvre le projet <projet>']},
+  {id:'backToConversations',label:'Retour aux conversations',tier:'instant',examples:['retour aux conversations']},
+  {id:'openSettings',label:'Réglages',tier:'instant',examples:['ouvre les réglages']},
+  {id:'openActivity',label:'Activité',tier:'instant',examples:['ouvre l’activité']},
+  {id:'openArtifacts',label:'Artifacts',tier:'instant',examples:['ouvre les artifacts']},
+  {id:'openDesign',label:'Palette design',tier:'instant',examples:['ouvre la palette design']},
+  {id:'closePanel',label:'Fermer le panneau',tier:'instant',examples:['ferme ça']},
+  {id:'browserOpen',label:'Navigateur intégré',tier:'instant',examples:['ouvre-moi le navigateur intégré']},
+  {id:'browserClose',label:'Fermer le navigateur',tier:'instant',examples:['ferme le navigateur']},
+  {id:'browserNewTab',label:'Nouvel onglet',tier:'instant',examples:['nouvel onglet']},
+  {id:'browserBack',label:'Page précédente',tier:'instant',examples:['retour']},
+  {id:'browserForward',label:'Page suivante',tier:'instant',examples:['page suivante']},
+  {id:'browserReload',label:'Recharger',tier:'instant',examples:['recharge']},
+  {id:'browserZoomIn',label:'Zoomer',tier:'instant',examples:['zoome']},
+  {id:'browserZoomOut',label:'Dézoomer',tier:'instant',examples:['dézoome']},
+  {id:'browserFind',label:'Chercher dans la page',tier:'instant',examples:['cherche <texte> dans la page']},
+  {id:'browserNavigate',label:'Aller sur un site',tier:'instant',examples:['va sur github point com']},
+  {id:'openLocalServer',label:'Serveur local',tier:'instant',examples:['ouvre le serveur local']},
+  {id:'scrollTop',label:'Haut de la conversation',tier:'instant',examples:['remonte en haut']},
+  {id:'scrollBottom',label:'Bas de la conversation',tier:'instant',examples:['descends en bas']},
+  {id:'loadEarlier',label:'Messages précédents',tier:'instant',examples:['charge la suite']},
+  {id:'markAllSeen',label:'Tout marquer comme vu',tier:'instant',examples:['marque tout comme vu']},
+  {id:'markRead',label:'Marquer comme lue',tier:'instant',examples:['marque-la comme lue']},
+  {id:'markUnread',label:'Marquer comme non lue',tier:'instant',examples:['marque-la comme non lue']},
+  {id:'detach',label:'Ouvrir dans une fenêtre',tier:'instant',examples:['ouvre <conversation> dans une fenêtre']},
+  {id:'write',label:'Écrire sans envoyer',tier:'instant',examples:['écris <texte>']},
+  {id:'sendDraft',label:'Envoyer le brouillon tapé',tier:'instant',examples:['Jarvis, envoie']},
+  {id:'stopResponse',label:'Arrêter la réponse',tier:'instant',examples:['arrête la réponse','stoppe <conversation>']},
+  {id:'deny',label:'Refuser une demande',tier:'instant',examples:['refuse']},
+  {id:'status',label:'Statut',tier:'instant',examples:['qu’est-ce qui tourne','qui attend']},
+  {id:'digest',label:'Résumé de tout',tier:'instant',examples:['résume tout','vas-y résume tous les trucs','fais le point']},
+  {id:'summarize',label:'Résumer une conversation',tier:'instant',examples:['résume <conversation>','qu’est-ce qu’il a dit']},
+  {id:'click',label:'Cliquer sur un bouton visible',tier:'instant',examples:['clique sur <libellé>']},
+  {id:'pin',label:'Épingler',tier:'instant',examples:['épingle-la']},
+  {id:'unpin',label:'Désépingler',tier:'instant',examples:['désépingle-la']},
+  {id:'archive',label:'Archiver',tier:'instant',examples:['archive-la']},
+  {id:'unarchive',label:'Désarchiver',tier:'instant',examples:['désarchive <conversation>']},
+  {id:'rename',label:'Renommer',tier:'instant',examples:['renomme-la en <titre>']},
+  {id:'placeFolder',label:'Ranger dans un dossier',tier:'instant',examples:['range-la dans <dossier>']},
+  {id:'autoFolder',label:'Classement automatique',tier:'instant',examples:['classement automatique']},
+  {id:'fork',label:'Créer une copie',tier:'instant',examples:['crée une copie']},
+  {id:'settings',label:'Compte, modèle, effort, mode',tier:'instant',examples:['mets sur le compte <compte>','mets en Fable 5.2','très élevé','mode plan']},
+  {id:'send',label:'Instruction à une conversation',tier:'countdown',examples:['dis-lui de <texte>','dans <conversation>, <texte>','mets en Fable 5.2, high, et fais ça']},
+  {id:'stopLocal',label:'Arrêter le travail local',tier:'countdown',examples:['arrête le travail local de <conversation>']},
+  {id:'never',label:'Refusé à la voix',tier:'never',examples:['supprime-la','déconnecte le compte','utilise un reset']}
+]
+
+export function registryDescription():RegistryEntry[] {return REGISTRY.filter(entry=>entry.tier!=='never')}

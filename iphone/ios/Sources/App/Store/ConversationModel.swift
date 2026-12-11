@@ -1,0 +1,244 @@
+// One conversation as the app shows it: items (upsert patches), live draft, status, pending
+// approvals, limit, and messages being sent.
+
+import Foundation
+import Observation
+
+struct Outgoing: Identifiable, Codable, Equatable {
+    enum State: String, Codable { case sending, accepted, failed, unknown }
+    var id, text: String
+    var images: Int
+    var imageIds: [String]?
+    var state: State
+    var error: String?
+    var macError = false
+    var precedingUserIds: [String]?
+    var echoedItemId: String?
+    var prepared: PreparedMutation?
+    var composerRevision, previousComposerRevision: UInt64?
+
+    enum CodingKeys: String, CodingKey { case id, text, images, imageIds, state, error, macError, prepared, precedingUserIds, echoedItemId, composerRevision, previousComposerRevision }
+
+    init(id: String, text: String, images: Int, imageIds: [String]? = nil, state: State, error: String? = nil, prepared: PreparedMutation?) {
+        self.id = id; self.text = text; self.images = images
+        self.imageIds = imageIds ?? Self.extractImages(from: prepared, count: images)?.ids
+        self.state = state; self.error = error; self.prepared = prepared
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id); text = try c.decode(String.self, forKey: .text)
+        images = try c.decode(Int.self, forKey: .images); imageIds = try c.decodeIfPresent([String].self, forKey: .imageIds)
+        state = try c.decode(State.self, forKey: .state); error = try c.decodeIfPresent(String.self, forKey: .error)
+        macError = try c.decodeIfPresent(Bool.self, forKey: .macError) ?? false
+        precedingUserIds = try c.decodeIfPresent([String].self, forKey: .precedingUserIds)
+        echoedItemId = try c.decodeIfPresent(String.self, forKey: .echoedItemId)
+        composerRevision = try c.decodeIfPresent(UInt64.self, forKey: .composerRevision)
+        previousComposerRevision = try c.decodeIfPresent(UInt64.self, forKey: .previousComposerRevision)
+        if var p = try c.decodeIfPresent(PreparedMutation.self, forKey: .prepared) {
+            p.body = Cache.loadBody(p.operationId) ?? Data()
+            prepared = p.body.isEmpty ? nil : p
+        }
+        if imageIds == nil { imageIds = Self.extractImages(from: prepared, count: images)?.ids }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(text, forKey: .text); try c.encode(images, forKey: .images)
+        try c.encodeIfPresent(imageIds, forKey: .imageIds); try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(error, forKey: .error)
+        if macError { try c.encode(macError, forKey: .macError) }
+        try c.encodeIfPresent(precedingUserIds, forKey: .precedingUserIds)
+        try c.encodeIfPresent(echoedItemId, forKey: .echoedItemId)
+        try c.encodeIfPresent(composerRevision, forKey: .composerRevision)
+        try c.encodeIfPresent(previousComposerRevision, forKey: .previousComposerRevision)
+        if var p = prepared { p.body = Data(); try c.encode(p, forKey: .prepared) }
+    }
+
+    private static func extractImages(from prepared: PreparedMutation?, count: Int) -> (values: [[String: String]], ids: [String])? {
+        guard let data = prepared?.body, let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let values = body["images"] as? [[String: String]], values.count == count else { return nil }
+        let ids = values.compactMap { $0["base64"].flatMap { Data(base64Encoded: $0)?.sha256.hex } }
+        return ids.count == count ? (values, ids) : nil
+    }
+
+    /// A missing/corrupt body must never turn an attachment-bearing retry into a text-only send.
+    var imagesForRetry: [[String: String]]? {
+        guard let prepared else { return images == 0 ? [] : nil }
+        guard let extracted = Self.extractImages(from: prepared, count: images),
+              imageIds == nil || imageIds == extracted.ids else { return nil }
+        return extracted.values
+    }
+}
+
+@MainActor @Observable
+final class ConversationModel: Identifiable {
+    let id: String
+    var items: [ChatItem] = []
+    private var index: [String: Int] = [:]
+    var draft: String?
+    var thinking = false
+    var status = "idle"
+    var approvals: [Approval] = []
+    var limit: LimitInfo?
+    var cursor: String?
+    var hiddenBefore = 0
+    var loaded = false
+    var loadFailed = false
+    var loadingOlder = false
+    var outgoing: [Outgoing] = []
+    var loadingPage = false
+    var pageOverflow = false
+    var bufferedEvents: [EventLine] = []
+    var revision = 0
+    var historyRevision = 0
+    @ObservationIgnored var scrollY: CGFloat?
+    @ObservationIgnored var followsLatest = true
+    @ObservationIgnored var syncedSeq: Int?
+    @ObservationIgnored var syncedEpoch: String?
+    @ObservationIgnored private var renderedRevision = -1
+    @ObservationIgnored private var renderedWorking = false
+    @ObservationIgnored private var renderedTurns: [Turn] = []
+
+    var turns: [Turn] {
+        if renderedRevision != revision || renderedWorking != isWorking {
+            renderedTurns = Turn.build(items, working: isWorking)
+            renderedRevision = revision; renderedWorking = isWorking
+        }
+        return renderedTurns
+    }
+
+    var isWorking: Bool { status == "running" || status == "starting" || status == "waiting" }
+
+    init(id: String) { self.id = id }
+
+    func restore(_ cached: CachedConversation) {
+        (items, index) = Self.indexed(cached.items)
+        status = cached.status
+        outgoing = cached.outgoing.map { var o = $0; if o.state == .sending { o.state = .unknown }; return o }
+        loaded = true; revision &+= 1
+    }
+
+    func enqueue(_ value: Outgoing) {
+        var value = value
+        value.precedingUserIds = items.filter { $0.kind == "user" }.map(\.id)
+        outgoing.append(value)
+    }
+
+    func apply(_ patches: [ChatItem]) {
+        var changed = false
+        for p in patches {
+            if let i = index[p.id] {
+                var merged = items[i]; merged.merge(p)
+                if merged != items[i] { items[i] = merged; changed = true }
+            } else if p.kind != nil {
+                index[p.id] = items.count; items.append(p); changed = true
+                if p.kind == "user" { recordEcho(p) }
+            }
+        }
+        if changed { revision &+= 1 }
+    }
+
+    func applyEvent(_ ev: EventLine) {
+        switch ev.t {
+        case "items": apply(ev.items ?? [])
+        case "status":
+            if let s = ev.status { status = s }
+            if status == "idle" || status == "error" { draft = nil; thinking = false }
+        case "draft": draft = ev.text; thinking = ev.thinking ?? false
+        case "draft-delta": if let append = ev.append { draft = (draft ?? "") + append }
+        case "permission": if let a = ev.approval, !approvals.contains(where: { $0.approvalId == a.approvalId }) { approvals.append(a) }
+        case "permission-cleared": approvals.removeAll { $0.approvalId == ev.approvalId }
+        case "limit": limit = ev.limit
+        case "turn-done": draft = nil; thinking = false; status = ev.isError == true ? "error" : "idle"
+        default: break
+        }
+    }
+
+    func takeBufferedEvents(after sequence: Int?) -> [EventLine] {
+        let events = bufferedEvents
+        bufferedEvents = []; loadingPage = false
+        return events.filter { ev in ev.seq.map { seq in sequence.map { seq > $0 } ?? true } ?? false }
+    }
+
+    private static func indexed(_ items: [ChatItem]) -> (items: [ChatItem], index: [String: Int]) {
+        var seen: [String: Int] = [:], out: [ChatItem] = []
+        for it in items {
+            if let i = seen[it.id] { out[i].merge(it) } else { seen[it.id] = out.count; out.append(it) }
+        }
+        return (out, seen)
+    }
+
+    func replace(with page: Page, epoch: String? = nil) {
+        loadFailed = false
+        if let s = page.status { status = s }
+        limit = page.limit
+        if let seq = page.seq { syncedSeq = seq; syncedEpoch = epoch }
+        loaded = true
+        if page.unchanged == true {
+            if let d = page.draft { draft = d.text; thinking = d.thinking }
+            if let a = page.approvals { approvals = a }
+            return
+        }
+        let (fresh, freshIndex) = Self.indexed(page.items ?? [])
+        var prefix: [ChatItem] = []
+        if let first = fresh.first, let overlap = index[first.id], overlap > 0 {
+            prefix = Array(items.prefix(overlap)).filter { freshIndex[$0.id] == nil }
+        }
+        // A transient empty snapshot after Mac restart must not blank existing history.
+        let combined = fresh.isEmpty && !items.isEmpty ? items : prefix + fresh
+        if combined != items { (items, index) = Self.indexed(combined); revision &+= 1 }
+        draft = page.draft?.text; thinking = page.draft?.thinking ?? false
+        approvals = page.approvals ?? []
+        if !fresh.isEmpty || items.isEmpty { cursor = page.cursor }
+        hiddenBefore = page.hiddenBefore ?? 0
+        reconcileAccepted()
+    }
+
+    func prepend(_ page: Page) {
+        let fresh = (page.items ?? []).filter { index[$0.id] == nil }
+        (items, index) = Self.indexed(fresh + items)
+        cursor = page.cursor
+        if !fresh.isEmpty { revision &+= 1; historyRevision &+= 1 }
+    }
+
+    private func matches(_ o: Outgoing, _ item: ChatItem) -> Bool {
+        guard item.kind == "user", !(o.precedingUserIds ?? []).contains(item.id),
+              o.text.trimmingCharacters(in: .whitespacesAndNewlines) == (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+              o.images == max(item.images ?? 0, item.attachments?.count ?? 0) else { return false }
+        if let expected = o.imageIds, let refs = item.attachments, refs.count == o.images { return expected == refs.map(\.id) }
+        return true
+    }
+
+    private func recordEcho(_ item: ChatItem) {
+        guard !outgoing.contains(where: { $0.echoedItemId == item.id }),
+              let i = outgoing.firstIndex(where: { ($0.state == .sending || $0.state == .accepted) && $0.echoedItemId == nil && matches($0, item) }) else { return }
+        outgoing[i].echoedItemId = item.id
+        if outgoing[i].state == .accepted { reconcileAccepted() }
+    }
+
+    func acknowledge(_ id: String) {
+        setOutgoing(id) { $0.state = .accepted; $0.prepared = nil; $0.error = nil }
+        reconcileAccepted()
+    }
+
+    private func reconcileAccepted() {
+        var consumed = Set(outgoing.compactMap(\.echoedItemId)), completed: Set<String> = [], confirmedEchoes: Set<String> = []
+        for o in outgoing where o.state == .accepted {
+            if let echo = o.echoedItemId { completed.insert(o.id); confirmedEchoes.insert(echo); continue }
+            guard o.precedingUserIds != nil, let echo = items.first(where: { !consumed.contains($0.id) && matches(o, $0) }) else { continue }
+            consumed.insert(echo.id); confirmedEchoes.insert(echo.id); completed.insert(o.id)
+        }
+        guard !completed.isEmpty else { return }
+        outgoing = outgoing.filter { !completed.contains($0.id) }.map { o in
+            var o = o
+            if let base = o.precedingUserIds { o.precedingUserIds = base + confirmedEchoes.subtracting(base).sorted() }
+            return o
+        }
+    }
+
+    func setOutgoing(_ id: String, _ change: (inout Outgoing) -> Void) {
+        guard let i = outgoing.firstIndex(where: { $0.id == id }) else { return }
+        change(&outgoing[i])
+    }
+}

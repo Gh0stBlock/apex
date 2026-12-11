@@ -1,0 +1,101 @@
+APEX POUR MAC - INSTALLATION (English version below)
+
+Il te faut : un Mac Apple Silicon (M1 ou plus récent) avec macOS 13 ou
+plus récent, internet, et au moins un compte parmi Claude, ChatGPT ou
+Google (Antigravity / Gemini) avec un abonnement actif (par exemple
+Claude Pro/Max, ChatGPT Plus/Pro ou Google AI Pro/Ultra).
+
+1. Installer
+   Double-clique sur le fichier ZIP, puis glisse Apex dans le dossier
+   Applications.
+
+2. Ouvrir la première fois
+   Ouvre Apex depuis Applications. Une version officielle est signée et
+   notarisée par Apple : macOS demande seulement de confirmer, clique sur
+   Ouvrir. Si macOS dit qu'il n'a pas pu vérifier Apex (version compilée
+   toi-même ou non notarisée) : clique sur Terminé (pas sur Placer dans la
+   corbeille), ouvre Réglages Système > Confidentialité et sécurité,
+   descends tout en bas et clique sur Ouvrir quand même. Saisis ton mot
+   de passe ou utilise Touch ID, puis clique sur Ouvrir. C'est à faire
+   une seule fois.
+
+3. Configurer (3 étapes, sans rien taper)
+   - Choisis ta langue en haut de la fenêtre si besoin, puis Continuer.
+   - Choisis Claude, ChatGPT ou Google · Antigravity et clique sur Se
+     connecter. Connecte-toi dans le navigateur avec ton compte, puis
+     reviens dans Apex. La première fois, Apex télécharge et vérifie le
+     composant officiel automatiquement : cela peut prendre quelques
+     minutes. Une barre de progression s'affiche.
+   - Continuer, garde le dossier proposé (Apex, dans ton dossier
+     personnel) ou choisis le tien, clique sur Commencer et écris ton
+     premier message.
+
+Bon à savoir
+- Tu peux connecter plusieurs comptes (Claude, ChatGPT, Google ou clés
+  API) dans Réglages, et activer le routage automatique selon tes quotas.
+- Par défaut, Apex te demande la permission avant de modifier un fichier
+  ou de lancer une commande. Tu peux changer ce réglage sous la zone de
+  message (Manuel, Accepter les modifs, Plan, Sans confirmation).
+- Commande vocale locale (Jarvis, facultatif) : dans Réglages > Jarvis (macOS 26),
+  Apex peut télécharger des modèles vocaux locaux sur ton Mac.
+- Si macOS propose d'installer les outils de développement en ligne de
+  commande, tu peux cliquer sur Installer ou sur Pas maintenant.
+- Si macOS demande si Apex peut accéder à un dossier, clique sur Autoriser.
+- Si le téléchargement échoue, vérifie ta connexion et clique à nouveau
+  sur Se connecter.
+- Apex utilise uniquement tes propres comptes. Ce fichier ne contient
+  aucune donnée personnelle ni clé. Tes abonnements et leurs limites
+  restent ceux de tes fournisseurs.
+
+Nouvelle version
+Quitte Apex, glisse la nouvelle version dans Applications, choisis
+Remplacer, puis refais l'étape 2. Tes conversations sont conservées.
+
+
+APEX FOR MAC - INSTALLATION
+
+You need: an Apple Silicon Mac (M1 or later) with macOS 13 or later,
+internet, and at least one account among Claude, ChatGPT or Google
+(Antigravity / Gemini) with an active plan (for example Claude Pro/Max,
+ChatGPT Plus/Pro or Google AI Pro/Ultra).
+
+1. Install
+   Double-click the ZIP file, then drag Apex into the Applications folder.
+
+2. Open it the first time
+   Open Apex from Applications. Official releases are signed and
+   notarized by Apple: macOS only asks you to confirm, click Open. If
+   macOS says it could not verify Apex (a build you made yourself or one
+   that is not notarized): click Done (not Move to Trash), open System
+   Settings > Privacy & Security, scroll to the bottom and click Open
+   Anyway. Enter your password or use Touch ID, then click Open. This is
+   only needed once.
+
+3. Set up (3 steps, nothing to type)
+   - Choose your language at the top of the window if needed, then
+     Continue.
+   - Choose Claude, ChatGPT or Google · Antigravity and click Sign in.
+     Sign in with your account in the browser, then come back to Apex.
+     The first time, Apex downloads and verifies the official component
+     automatically: this can take a few minutes. A progress bar is shown.
+   - Continue, keep the suggested folder (Apex, in your home folder) or
+     pick your own, click Start and write your first message.
+
+Good to know
+- You can connect several accounts (Claude, ChatGPT, Google or API keys)
+  in Settings, and use automatic routing based on your quotas.
+- By default, Apex asks for your permission before changing a file or
+  running a command. You can change this below the message box (Manual,
+  Accept edits, Plan, No approvals).
+- Local voice control (Jarvis, optional): in Settings > Jarvis (macOS 26), Apex can
+  download local speech models on your Mac.
+- If macOS offers to install command line developer tools, you can
+  choose Install or Not Now.
+- If macOS asks whether Apex may access a folder, click Allow.
+- If the download fails, check your connection and click Sign in again.
+- Apex only uses your own accounts. This release contains no personal
+  data or keys. Your subscriptions and limits stay with your providers.
+
+New version
+Quit Apex, drag the new version into Applications, choose Replace, then
+repeat step 2. Your conversations are kept.

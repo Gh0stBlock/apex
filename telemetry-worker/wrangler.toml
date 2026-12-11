@@ -1,0 +1,18 @@
+name = "apex-telemetry"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+# Workers Analytics Engine (90-day raw retention, automatic expiry)
+[[analytics_engine_datasets]]
+binding = "TELEMETRY_AE"
+dataset = "apex_telemetry"
+
+# D1 database for daily aggregate rollups (25-month retention, cells < 10 suppressed in /v1/stats)
+[[d1_databases]]
+binding = "TELEMETRY_DB"
+database_name = "apex-telemetry-rollups"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[vars]
+LATEST_VERSION = "0.5.133"
+RELEASE_URL = "https://github.com/Gh0stBlock/apex/releases/latest"

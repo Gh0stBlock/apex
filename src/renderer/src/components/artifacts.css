@@ -1,0 +1,21 @@
+.app.artifacts-app { grid-template-columns: minmax(0,1fr); }
+.artifacts-page { display: flex; flex-direction: column; min-width: 0; height: 100%; }
+.artifacts-header { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+.artifacts-header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+.artifacts-traffic-space { width: 64px; flex-shrink: 0; }
+.artifacts-account { color: var(--muted); font-size: 11px; }
+.artifacts-toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.artifact-link-form { display: flex; gap: 4px; flex: 1; min-width: 240px; }
+.artifact-link-form input { width: 100%; min-width: 0; border: 1px solid var(--border-strong); border-radius: 6px; padding: 5px 8px; background: var(--panel); }
+.artifacts-sharing { padding: 8px 16px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.artifacts-sharing summary { color: var(--text); cursor: pointer; }
+.artifacts-sharing p { margin: 6px 0; line-height: 1.5; }
+.artifacts-session-note { margin: 0; padding: 6px 16px; color: var(--muted); font-size: 10px; }
+.artifact-compose { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+.artifact-compose label { font-size: 12px; font-weight: 500; }
+.artifact-compose textarea { width: 100%; min-height: 72px; max-height: 180px; resize: vertical; padding: 8px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--panel); }
+.artifact-compose-actions { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.artifact-compose-actions > span { font-size: 11px; color: var(--muted); }
+.artifacts-browser { display: flex; flex: 1; min-height: 100px; }
+.artifacts-browser .browser-pane.full-width { width: 100%; min-width: 0; max-width: none; flex: 1; border-left: none; border-top: 1px solid var(--border); }
+.artifact-link-form input:focus-visible, .artifact-compose textarea:focus-visible, .artifacts-sharing summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

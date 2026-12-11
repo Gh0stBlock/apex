@@ -1,0 +1,32 @@
+# Dependencies & build outputs
+node_modules
+out/
+dist/
+build/voice/
+
+# Local runtime state & private exports
+/data/
+/share/
+test/screenshots/
+*.log
+
+# Local secrets & personal overrides
+.env
+.env.*
+build/signing.local.json
+RULES.local.md
+
+# Swift & Xcode
+native/voice/.build/
+iphone/ios/build/
+iphone/.e2e-build/
+DerivedData/
+*.xcarchive
+*.ipa
+*.mobileprovision
+*.p12
+*.p8
+*.xcuserdata/
+
+# macOS
+.DS_Store

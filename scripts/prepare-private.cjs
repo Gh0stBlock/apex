@@ -1,0 +1,30 @@
+// Private archive only. No install, app launch, upload, notarization, or user-account reads.
+const {execFileSync}=require('node:child_process')
+const {readFileSync,mkdirSync,mkdtempSync,existsSync,copyFileSync,rmSync,writeFileSync,renameSync}=require('node:fs')
+const {resolve,join,basename}=require('node:path')
+const {createHash}=require('node:crypto')
+const project=resolve(__dirname,'..'),version=JSON.parse(readFileSync(join(project,'package.json'),'utf8')).version
+if(!/^\d+\.\d+\.\d+$/.test(version))throw Error('Invalid release version')
+const app=join(project,`data/updates/releases/${version}/Apex.app`)
+if(!existsSync(app))throw Error('Stage and verify the release first')
+execFileSync(process.execPath,[join(__dirname,'verify-release.cjs'),app],{stdio:'inherit'})
+const destination=join(project,'share',version),label=process.arch==='arm64'?'apple-silicon':process.arch==='x64'?'intel':null
+if(!label)throw Error('Unsupported private archive architecture')
+const architecture=execFileSync('/usr/bin/lipo',['-archs',join(app,'Contents/MacOS/Apex')],{encoding:'utf8'}).trim()
+if(architecture!==(process.arch==='arm64'?'arm64':'x86_64'))throw Error('Packaged executable architecture does not match the archive label')
+mkdirSync(destination,{recursive:true,mode:0o700})
+const archive=join(destination,`Apex-${version}-${label}.zip`)
+if(existsSync(archive))throw Error('Private archive already exists; do not overwrite a distributed file')
+const work=mkdtempSync(join(destination,'.prepare-')),folder=join(work,`Apex-${version}-${label}`)
+try {
+  mkdirSync(folder,{mode:0o700})
+  execFileSync('/usr/bin/ditto',[app,join(folder,'Apex.app')])
+  copyFileSync(join(project,'build/private-start-here.txt'),join(folder,'START-HERE.txt'))
+  execFileSync('/usr/bin/codesign',['--verify','--deep','--strict',join(folder,'Apex.app')],{stdio:'pipe'})
+  const temporary=join(work,'bundle.zip')
+  execFileSync('/usr/bin/ditto',['-c','-k','--sequesterRsrc','--keepParent',folder,temporary])
+  const sha256=createHash('sha256').update(readFileSync(temporary)).digest('hex')
+  renameSync(temporary,archive)
+  writeFileSync(archive+'.sha256',`${sha256}  ${basename(archive)}\n`,{mode:0o600,flag:'wx'})
+  console.log(JSON.stringify({archive,sha256,architecture:process.arch,guideInside:'START-HERE.txt',uploaded:false,installed:false},null,2))
+}finally{rmSync(work,{recursive:true,force:true})}

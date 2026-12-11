@@ -1,0 +1,113 @@
+import {describe,it,expect} from 'vitest'
+import {sharedQuota,modelQuota,conversationQuota,routeProviderAccount,accountReserveState,accountUnblockAtMs,providerReserveStatus} from '../src/shared/quota'
+import {codexUsage} from '../src/main/codexAccounts'
+import type {Account} from '../src/shared/types'
+
+const now=Date.now(),early=Math.ceil(now/1000)+3600,late=early+86400
+const iso=(t:number)=>new Date(t*1000).toISOString()
+const a:Account={id:'a',label:'Fixture',configDir:'/private/account',email:'PRIVATE',letter:'A',color:'#000',loggedIn:true,kind:'cli',
+  models:[{value:'default',label:'Default',resolvedModel:'claude-fable-5-2'},{value:'fable',label:'Fable 5.2'},{value:'sonnet',label:'Sonnet'}]}
+describe('shared account and model quotas',()=>{
+  it('keeps Fable separate from common windows, including the default alias and latest applicable reset',()=>{
+    const account={...a,usage:{status:'rejected',rateLimitType:'five_hour',resetsAt:early,updatedAt:now,
+      fiveHour:{utilization:1,resetsAt:early},sevenDay:{utilization:.661234,resetsAt:late},scoped:[{label:'Fable',utilization:1,resetsAt:late,sharePercent:50}]}}
+    expect(modelQuota(account,'fable',now)).toEqual({status:'blocked',blockedUntil:iso(late)})
+    expect(modelQuota(account,'default',now)).toEqual(modelQuota(account,'fable',now))
+    expect(modelQuota(account,'sonnet',now)).toEqual({status:'blocked',blockedUntil:iso(early)})
+    expect(sharedQuota(account,now).windows[1]).toMatchObject({scope:'account',usedPercent:66.1234,remainingPercent:33.8766})
+    expect(sharedQuota(account,now).windows[2]).toMatchObject({scope:'model',model:'Fable',resetsAt:iso(late),shareOfWeeklyPercent:50})
+    account.usage.fiveHour.utilization=.25
+    Object.assign(account.usage,{rateLimitType:'seven_day_overage_included',resetsAt:late})
+    expect(modelQuota(account,'sonnet',now).status).toBe('available')
+    expect(conversationQuota(account,'sonnet',{accountId:a.id,resetsAt:early},now).blockedUntil).toBe(iso(early))
+    expect(conversationQuota(account,'sonnet',{accountId:a.id,resetsAt:late,model:'fable'},now).status).toBe('available')
+    expect(JSON.stringify(sharedQuota(account,now))).not.toContain('PRIVATE')
+  })
+  it('exposes stale observations, missing dates, expired credits and API caps honestly',()=>{
+    const stale={...a,usage:{status:'allowed',updatedAt:now-1e8,sevenDay:{utilization:.32,resetsAt:now/1000-1}},
+      resetCredits:{available:1,updatedAt:now-1e8,credits:[{id:'SENSITIVE',grantedAt:1,expiresAt:now/1000-1}]}}
+    expect(sharedQuota(stale,now)).toMatchObject({windows:[{resetPassed:true,usedPercent:32,remainingPercent:null}],resetCredits:{available:0,hasUnused:false}})
+    expect(modelQuota(stale,'fable',now).status).toBe('unknown')
+    expect(modelQuota(a,'sonnet',now).status).toBe('unknown')
+    expect(modelQuota({...a,usage:{status:'rejected',updatedAt:now}},'sonnet',now)).toEqual({status:'blocked',blockedUntil:null})
+    expect(sharedQuota({...a,provider:'experiential',apiKeyLimits:{dailyLimitUsd:5,dailyRemainingUsd:0,requestsPerMinute:20,updatedAt:now}})).toMatchObject({apiLimits:{dailyLimitUsd:5,dailyRemainingUsd:0,requestsPerMinute:20,tokensPerMinute:null},accountStatus:{status:'blocked',blockedUntil:null}})
+  })
+  it('keeps Codex quota pools scoped, preserves sparse updates, and requires a provider decision for reopening',()=>{
+    const bucket=(usedPercent:number,resetsAt:number)=>({usedPercent,resetsAt,windowDurationMins:300})
+    const read=codexUsage({ordinaryUsageAllowed:true,rateLimits:{limitId:'codex',primary:bucket(20,early)},rateLimitsByLimitId:{burst:{normalModelSlug:'gpt-normal',primary:bucket(100,late)}}})!
+    const updated=codexUsage({rateLimits:{limitId:'burst',primary:bucket(100,early)}},read)!
+    expect(updated.windows).toEqual(read.windows)
+    expect(modelQuota({...a,provider:'codex',usage:updated},'gpt-normal',now).status).toBe('available')
+    expect(modelQuota({...a,provider:'codex',usage:updated},'burst',now)).toEqual({status:'blocked',blockedUntil:iso(early)})
+    const spend=codexUsage({ordinaryUsageAllowed:false,rateLimits:{primary:bucket(10,early),spendControlReached:true,individualLimit:{remainingPercent:0,resetsAt:late}}})
+    expect(modelQuota({...a,provider:'codex',usage:spend},'gpt-normal',now)).toEqual({status:'blocked',blockedUntil:iso(late)})
+    expect(sharedQuota({...a,provider:'codex',usage:spend},now).windows.at(-1)).toMatchObject({label:'Spend control',remainingPercent:0,resetsAt:iso(late)})
+    const missing=codexUsage({rateLimits:{limitId:'codex',primary:bucket(1,early)},ordinaryUsageAllowed:null},read)
+    expect(modelQuota({...a,provider:'codex',usage:missing},'gpt-normal',now).status).toBe('unknown')
+    expect(modelQuota({...a,provider:'codex',usage:codexUsage({rateLimits:{primary:bucket(20,early)},ordinaryUsageAllowed:false})},'gpt-normal',now)).toMatchObject({status:'blocked',blockedUntil:null})
+  })
+  it('routes Claude and connected Google accounts by reserve caps (90% on 5h, 95% on other windows), soonest reset and model',()=>{
+    const t0=Date.parse('2026-11-20T14:40:00.000Z')
+    const sec=(isoDate:string)=>Math.round(Date.parse(isoDate)/1000)
+    const mk=(id:string,usage:Account['usage'],extra:Partial<Account>={}):Account=>({
+      ...a,id,label:id,models:[{value:'default',label:'Default',resolvedModel:'claude-opus-5-5'},{value:'opus',label:'Opus 5.5',resolvedModel:'claude-opus-5-5'},{value:'fable',label:'Fable 5.2'},{value:'sonnet',label:'Sonnet 5.5'}],
+      usage,...extra
+    })
+    const blocked1=mk('cli',{status:'rejected',rateLimitType:'seven_day',resetsAt:sec('2026-11-22T23:00:00Z'),updatedAt:t0,sevenDay:{utilization:1,resetsAt:sec('2026-11-22T23:00:00Z')},scoped:[{label:'Fable',utilization:.52,resetsAt:sec('2026-11-22T23:00:00Z'),sharePercent:50}]})
+    const blocked2=mk('acme',{status:'rejected',rateLimitType:'seven_day',resetsAt:sec('2026-11-21T14:00:00Z'),updatedAt:t0,sevenDay:{utilization:1,resetsAt:sec('2026-11-21T14:00:00Z')},scoped:[{label:'Fable',utilization:.51,resetsAt:sec('2026-11-21T14:00:00Z'),sharePercent:50}]})
+    const reserve7d=mk('reserve',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.98,resetsAt:sec('2026-11-20T23:00:00Z')},scoped:[{label:'Fable',utilization:.16,resetsAt:sec('2026-11-20T23:00:00Z'),sharePercent:50}]})
+    const under7d=mk('claude1',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.94,resetsAt:sec('2026-11-25T14:00:00Z')},scoped:[{label:'Fable',utilization:.66,resetsAt:sec('2026-11-25T14:00:00Z'),sharePercent:50}]})
+    const under5h=mk('claude2',{status:'allowed',updatedAt:t0,fiveHour:{utilization:.82,resetsAt:sec('2026-11-20T18:20:00Z')},sevenDay:{utilization:.09,resetsAt:sec('2026-11-27T13:00:00Z')},scoped:[{label:'Fable',utilization:.07,resetsAt:sec('2026-11-27T13:00:00Z'),sharePercent:50}]})
+    const pool=[blocked1,blocked2,reserve7d,under7d,under5h]
+    // Under reserve: 5h resetting today 18:20Z wins over 7d resetting Nov 25, while 98% 7d stays in reserve.
+    expect(routeProviderAccount(pool,'claude','claude-opus-5-5',{now:t0})?.account.id).toBe('claude2')
+    expect(accountReserveState(reserve7d,'claude-opus-5-5',t0)).toMatchObject({tier:'reserve',inReserve:true})
+    // Once 5h reaches 90% reserve, switch to claude1 (7d=94% < 95%).
+    under5h.usage!.fiveHour!.utilization=.90
+    expect(routeProviderAccount(pool,'claude','claude-opus-5-5',{now:t0})?.account.id).toBe('claude1')
+    // Once claude1 hits 95% 7d reserve too, pick soonest reset among reserve accounts (claude2 18:20Z).
+    under7d.usage!.sevenDay!.utilization=.95
+    expect(routeProviderAccount(pool,'claude','claude-opus-5-5',{now:t0})?.account.id).toBe('claude2')
+    // Model-scoped reserve: Fable at 95% puts claude2 in reserve for Fable while keeping it under reserve for Opus.
+    under5h.usage!.fiveHour!.utilization=.40
+    under7d.usage!.sevenDay!.utilization=.60
+    under5h.usage!.scoped![0].utilization=.95
+    expect(routeProviderAccount(pool,'claude','claude-opus-5-5',{now:t0})?.account.id).toBe('claude2')
+    expect(routeProviderAccount(pool,'claude','fable',{now:t0})?.account.id).toBe('claude1')
+    // All blocked: omitted when includeBlocked is false, soonest-to-reopen when includeBlocked is true.
+    expect(routeProviderAccount([blocked1,blocked2],'claude','claude-opus-5-5',{now:t0,includeBlocked:false})).toBeUndefined()
+    expect(routeProviderAccount([blocked1,blocked2],'claude','claude-opus-5-5',{now:t0,includeBlocked:true})?.account.id).toBe('acme')
+    // Connected Google accounts follow the exact same reserve + earliest reset + model rules, ignoring signed-out accounts.
+    const g1:Account={...a,id:'g1',provider:'antigravity',models:[{value:'gemini-4-neon',label:'Neon'}],usage:{status:'allowed',updatedAt:t0,fiveHour:{utilization:.91,resetsAt:sec('2026-11-20T16:00:00Z')},sevenDay:{utilization:.2,resetsAt:sec('2026-11-26T00:00:00Z')}}}
+    const g2:Account={...a,id:'g2',provider:'antigravity',models:[{value:'gemini-4-neon',label:'Neon'}],usage:{status:'allowed',updatedAt:t0,fiveHour:{utilization:.15,resetsAt:sec('2026-11-20T18:00:00Z')},sevenDay:{utilization:.3,resetsAt:sec('2026-11-26T00:00:00Z')}}}
+    const gOut:Account={...g2,id:'g3',loggedIn:false,usage:{status:'allowed',updatedAt:t0,fiveHour:{utilization:.01,resetsAt:sec('2026-11-20T15:00:00Z')}}}
+    expect(routeProviderAccount([g1,g2,gOut],'antigravity','gemini-4-neon',{now:t0})?.account.id).toBe('g2')
+  })
+  it('enforces hard reserve ceilings with allowReserve:false and computes earliest pool unblock time accurately',()=>{
+    const t0=Date.parse('2026-11-20T15:00:00.000Z')
+    const sec=(isoDate:string)=>Math.round(Date.parse(isoDate)/1000)
+    const mk=(id:string,usage:Account['usage']):Account=>({
+      ...a,id,label:id,models:[{value:'claude-opus-5-5',label:'Opus 5.5'},{value:'fable',label:'Fable 5.2'}],usage
+    })
+    // Account A has BOTH 5h at 94% (resets 17:00Z) AND 7d at 97% (resets Nov 23): cannot unblock until Nov 23!
+    const bothConstrained=mk('a',{status:'allowed',updatedAt:t0,fiveHour:{utilization:.94,resetsAt:sec('2026-11-20T17:00:00Z')},sevenDay:{utilization:.97,resetsAt:sec('2026-11-23T00:00:00Z')}})
+    // Account B only has 5h at 91% (resets 18:30Z), 7d is 40%: unblocks at 18:30Z!
+    const onlyFiveHour=mk('b',{status:'allowed',updatedAt:t0,fiveHour:{utilization:.91,resetsAt:sec('2026-11-20T18:30:00Z')},sevenDay:{utilization:.40,resetsAt:sec('2026-11-26T00:00:00Z')}})
+    // Account C is blocked on 7d (100%, resets Nov 21 14:00Z)
+    const hardBlocked=mk('c',{status:'rejected',rateLimitType:'seven_day',resetsAt:sec('2026-11-21T14:00:00Z'),updatedAt:t0,sevenDay:{utilization:1,resetsAt:sec('2026-11-21T14:00:00Z')}})
+    expect(accountUnblockAtMs(bothConstrained,'claude-opus-5-5',t0)).toBe(Date.parse('2026-11-23T00:00:00Z'))
+    expect(accountUnblockAtMs(onlyFiveHour,'claude-opus-5-5',t0)).toBe(Date.parse('2026-11-20T18:30:00Z'))
+    expect(accountUnblockAtMs(hardBlocked,'claude-opus-5-5',t0)).toBe(Date.parse('2026-11-21T14:00:00Z'))
+    // Strict allowReserve:false returns undefined when every account is in reserve/blocked.
+    expect(routeProviderAccount([bothConstrained,onlyFiveHour,hardBlocked],'claude','claude-opus-5-5',{now:t0,allowReserve:false})).toBeUndefined()
+    // Pool unblock takes the earliest account unblock across the pool: B at 18:30Z (NOT A's 5h at 17:00Z!).
+    const status=providerReserveStatus([bothConstrained,onlyFiveHour,hardBlocked],'claude','claude-opus-5-5',{now:t0,preferredId:'a'})
+    expect(status.available).toBeUndefined()
+    expect(status.allConstrained).toBe(true)
+    expect(status.nextResetAtMs).toBe(Date.parse('2026-11-20T18:30:00Z'))
+    expect(status.refreshAccountIds).toEqual(['b','c','a'])
+    expect(status.reserveWindow?.label).toBe('5h')
+    // Soft reserve pauses never make conversationQuota claim a hard provider block.
+    expect(conversationQuota(onlyFiveHour,'claude-opus-5-5',{accountId:'b',resetsAt:sec('2026-11-20T18:30:00Z'),reserve:true},t0).status).toBe('available')
+  })
+})

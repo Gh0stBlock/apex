@@ -1,0 +1,211 @@
+{
+  "_README": "Settings of /ship and of the skills that share them (spec, audit, orchestrate, release). Copy to ~/.ship/config.json (or point SHIP_CONFIG at your copy) and keep only what differs: a missing key keeps the default shown here. Keys starting with _ are comments and are ignored. Read one value with: node <skill>/scripts/ship-config.cjs get <key>. Paths accept ~/.",
+
+  "_stateDir": "Where /ship keeps its state: runs/<branch>/round-<N>.md, report-<N>.md, consult-<N>.md, runs/ledger.tsv, runs/preflight.tsv, tasks/.",
+  "stateDir": "~/.ship",
+  "_knownIssuesFile": "Pre-existing issues, one line each (- <YYYY-MM-DD> · <file:line> · <the rule>), oldest first. Empty = <stateDir>/known-issues.md.",
+  "knownIssuesFile": "",
+  "_specsDir": "Spec folders and spec ledger of the spec skill. Empty = <stateDir>/specs; a relative path (docs/specs) is read from the main checkout.",
+  "specsDir": "",
+  "_auditsDir": "Audit folders, RUNNING/ markers and audit ledger of the audit skill. Empty = <stateDir>/audits.",
+  "auditsDir": "",
+  "_campaignsDir": "Campaign STATE.md and consult/ files of the orchestrate skill. Empty = <stateDir>/campaigns.",
+  "campaignsDir": "",
+  "_releasesDir": "Release runs of the release skill (one folder per owner-repo). Empty = <stateDir>/releases.",
+  "releasesDir": "",
+
+  "_language": "Language of the cloud reports (the markers stay as written).",
+  "language": "English",
+  "_remote": "Git remote of the repository.",
+  "remote": "origin",
+  "_baseBranch": "Integration branch: /ship reviews against <remote>/<baseBranch> and merges into it.",
+  "baseBranch": "dev",
+  "_releaseBranch": "Production branch: /ship never touches it; the release skill targets it.",
+  "releaseBranch": "main",
+  "_protectedBranches": "Branches on which the launchers refuse to run a review round.",
+  "protectedBranches": ["dev", "main", "master"],
+  "_githubRepo": "owner/repo for gh and the review refs. Empty = read from the remote URL.",
+  "githubRepo": "",
+  "_packageManager": "Package manager of the project (builds, single-file tests, package scripts).",
+  "packageManager": "pnpm",
+  "_sharedNodeModules": "Optional installed node_modules to symlink into throwaway worktrees instead of installing. Never delete a shared one.",
+  "sharedNodeModules": "",
+  "_referenceProduct": "A product whose real behaviour settles open UX questions (check it before inventing a behaviour). Empty = none.",
+  "referenceProduct": "",
+  "_monitoringRoute": "Route blocked in every headless browser that loads a deployed build, so checks never send fake error-monitoring events.",
+  "monitoringRoute": "**/monitoring**",
+  "_maxParallelAudits": "How many audits (audit skill) may run at once on one machine.",
+  "maxParallelAudits": 3,
+  "_sourceDir": "Source folder: fix-as-a-class greps and related-test selection look here.",
+  "sourceDir": "src/",
+  "_roundCap": "Review rounds allowed before --continue \"<reason>\" is required.",
+  "roundCap": 6,
+  "_forbidEmDash": "true = commit messages and added lines may not contain the em dash character (U+2014).",
+  "forbidEmDash": false,
+
+  "install": {
+    "_command": "Dependency install run first in every cloud session.",
+    "command": "pnpm install --frozen-lockfile",
+    "_postCommand": "Optional command run after the install (code generation, for example). Empty = none.",
+    "postCommand": ""
+  },
+
+  "gates": {
+    "_static": "Static gates run in every cloud round (type check, lint, any other check script).",
+    "static": ["pnpm type-check", "pnpm lint"],
+    "_test": "Whole test suite, run in every full round.",
+    "test": "pnpm test",
+    "_relatedTests": "Runs the tests related to the files given after it (fixes rounds, Google rounds).",
+    "relatedTests": "pnpm exec vitest related --run",
+    "_testFiles": "Runs the test files given after it. Prefix any environment the tests need (NODE_ENV=test pnpm exec vitest run).",
+    "testFiles": "pnpm exec vitest run",
+    "_build": "Production build, run locally on the closing commit.",
+    "build": "pnpm build"
+  },
+
+  "proof": {
+    "_runner": "Command ship-proof.mjs uses to run one test file (the file is appended). Leading KEY=VALUE words become environment variables.",
+    "runner": "pnpm exec vitest run"
+  },
+
+  "commits": {
+    "_subjectMaxLength": "Maximum commit subject length, checked before every round and before the merge.",
+    "subjectMaxLength": 100,
+    "_conventional": "true = subjects must follow Conventional Commits (type(scope)!: subject).",
+    "conventional": true,
+    "_forbidTrailers": "true = no attribution trailer (Co-Authored-By and the like) in commit messages.",
+    "forbidTrailers": true
+  },
+
+  "preflight": {
+    "_eslint": "Run eslint --quiet on the changed files (batches of 40) when package.json has a lint script.",
+    "eslint": true,
+    "_prettier": "Run prettier --check on the changed files; only files that were formatted on the base block.",
+    "prettier": true,
+    "_lintPattern": "Regular expression of the files eslint checks.",
+    "lintPattern": "\\.(ts|tsx|js|jsx|mjs|cjs)$",
+    "_packageScripts": "Package scripts to run when a changed file matches: [{\"script\": \"i18n:check\", \"when\": \"^src/locales/\"}].",
+    "packageScripts": [],
+    "_addedLineRules": "Rules on added diff lines: [{\"pattern\": \"console\\\\.log\", \"files\": \"^src/\", \"excludeFiles\": \"\\\\.test\\\\.\", \"message\": \"no console.log\", \"level\": \"warn\"}]; level error blocks, warn never does.",
+    "addedLineRules": [],
+    "_scanExclude": "Files never scanned by the added-line rules.",
+    "scanExclude": ["pnpm-lock.yaml", "package-lock.json", "yarn.lock"]
+  },
+
+  "_nonBehaviourPaths": "Regular expressions of files whose change needs no new review round (ship-reviewed.mjs). Comment-only JS/TS edits are detected separately.",
+  "nonBehaviourPaths": ["\\.md$"],
+  "_typescriptPath": "Optional path to a typescript package, used by ship-reviewed.mjs for comment-only detection when the repository has none.",
+  "typescriptPath": "",
+
+  "riskGrade": {
+    "zones": {
+      "_C": "Changed code paths that grade C: whatever signs, sends or moves money, or any irreversible action you declare.",
+      "C": ["(^|/)(payments?|billing|checkout|wallets?|transfers?|payouts?|withdrawals?)(/|[.-])"],
+      "_B": "Changed code paths that grade B: numbers shown to users, server, auth, shared state.",
+      "B": ["(^|/)(api|server|auth|db|database|migrations?)(/|[.-])"]
+    },
+    "size": {
+      "_A": "Up to this many code files and changed lines: A.",
+      "A": { "files": 3, "lines": 40 },
+      "_B": "Up to this many: B; above: C.",
+      "B": { "files": 8, "lines": 150 }
+    },
+    "_testPatterns": "Test files: never counted as code, but an edited old test is B and a deleted or skipped one blocks.",
+    "testPatterns": ["\\.(test|spec)\\.[cm]?[jt]sx?$", "(^|/)__tests__/", "(^|/)__snapshots__/"],
+    "_ignorePatterns": "Files that count neither as code nor as risk.",
+    "ignorePatterns": ["\\.md$"],
+    "_configPatterns": "Config files whose change is listed as to justify.",
+    "configPatterns": [
+      "(^|/)tsconfig[^/]*\\.json$",
+      "(^|/)[^/]+\\.config\\.[cm]?[jt]s$",
+      "(^|/)\\.(eslintrc|prettierrc|npmrc|nvmrc)[^/]*$",
+      "(^|/)(Dockerfile|docker-compose[^/]*)$",
+      "^\\.github/"
+    ],
+    "_justify": "Patterns on added code lines listed as to justify (legitimate when the intention names them).",
+    "justify": [
+      { "label": "new environment variable read", "pattern": "\\bprocess\\.env\\b|\\bimport\\.meta\\.env\\b" },
+      { "label": "new URL or network call", "pattern": "https?://|\\bfetch\\(|new WebSocket\\(|\\bXMLHttpRequest\\b" }
+    ]
+  },
+
+  "merge": {
+    "_allowedBase": "The only PR base ship-merge-guard.mjs accepts. Empty = baseBranch.",
+    "allowedBase": "",
+    "_requiredChecks": "CI check run names that must have passed on the exact head SHA. Empty = every check run present must pass (at least one).",
+    "requiredChecks": [],
+    "_requiredStatuses": "Commit status contexts that must be green on the head SHA (a preview deployment, for example).",
+    "requiredStatuses": [],
+    "_authorEmail": "If set, the printed squash-merge command gets --author-email <it> (some hosts reject deployments by unknown authors), e.g. you@example.com.",
+    "authorEmail": "",
+    "_localChecks": "Package scripts run locally by the merge guard: [{\"script\": \"i18n:check\", \"when\": \"^src/locales/\"}] (when optional).",
+    "localChecks": []
+  },
+
+  "claude": {
+    "_model": "Model of the Claude Code cloud session that runs a round.",
+    "model": "opus",
+    "_environmentId": "Claude Code cloud environment id (env_...) used with the CLI's own login when no account list is set. Empty = remote.defaultEnvironmentId of the CLI's settings.json.",
+    "environmentId": "",
+    "_orgId": "Optional organization id the signed-in profile must belong to (checked before launch). Empty = not checked.",
+    "orgId": "",
+    "_accounts": "Optional list of Claude profiles: [{\"id\": \"work\", \"label\": \"Work\", \"email\": \"you@example.com\", \"configDir\": \"~/.claude-work\", \"orgId\": \"<org uuid>\", \"environmentId\": \"env_...\"}]; configDir empty = the CLI's default login.",
+    "accounts": [],
+    "_environments": "Optional cloud environments of the Apex account list, by account id: {\"<account id>\": {\"orgId\": \"<org uuid>\", \"environmentId\": \"env_...\"}} (applied only when the organization matches).",
+    "environments": {},
+    "_apexStateFile": "Optional Apex state file listing the Claude profiles (APEX_STATE_FILE overrides it). Empty = not used.",
+    "apexStateFile": ""
+  },
+
+  "google": {
+    "_accountsFile": "Google Antigravity accounts registry (shape: scripts/google/google-accounts.example.json). Empty = <stateDir>/google-accounts.json.",
+    "accountsFile": "",
+    "_project": "Default Antigravity project key or id of the registry. Empty = the account's only project.",
+    "project": "",
+    "_reviewModel": "Model of the review VM.",
+    "reviewModel": "gemini-4-neon-xhigh",
+    "_shardModel": "Model of the optional test shard VMs.",
+    "shardModel": "gemini-4-hydrogen-low",
+    "_testShards": "Test shard VMs per round (0 = none: the PR's CI runs the whole suite).",
+    "testShards": 0,
+    "_timeout": "Seconds the launcher waits for the review VM.",
+    "timeout": 2700,
+    "_shardTimeout": "Seconds the launcher waits for each test shard VM.",
+    "shardTimeout": 1200,
+    "_cliPath": "Antigravity CLI binary (glob allowed). Empty = ANTIGRAVITY_BIN, else antigravity on the PATH.",
+    "cliPath": "",
+    "_pushUrl": "Push URL for the temporary review refs. Empty = SHIP_REVIEW_PUSH_URL, else https://github.com/<githubRepo>.git.",
+    "pushUrl": ""
+  },
+
+  "orchestrate": {
+    "_humanReview": "true = the orchestrate skill stops at PR ready and requests a human review instead of merging.",
+    "humanReview": false
+  },
+
+  "release": {
+    "_approvers": "GitHub handles of the maintainers who approve and merge a release, and promote it unless promote is agent (required by the release skill).",
+    "approvers": [],
+    "_promote": "Who promotes the staged build on the host: maintainer (a maintainer does it) or agent (the agent waits for the merge, smokes the staged build and promotes it when the smoke is clean).",
+    "promote": "maintainer",
+    "_hosting": "Host that builds and promotes deployments.",
+    "hosting": "vercel",
+    "_productionUrl": "Production domain, for the release smoke and the live check (required by the release skill).",
+    "productionUrl": "",
+    "_smokeRoutes": "Routes the release smoke visits on the staged build and on production.",
+    "smokeRoutes": ["/"],
+    "_uiTriggerPaths": "Diff paths (regular expressions) that make the local UI smoke of a release mandatory.",
+    "uiTriggerPaths": [
+      "\\.(css|scss)$",
+      "(^|/)(layout|header|nav|navigation)[^/]*\\.[cm]?[jt]sx?$",
+      "(^|/)[^/]*feature-?flags?[^/]*$",
+      "(^|/)locales?/"
+    ],
+    "_announce": "Chat channel for the release announcement (a Slack channel, a Telegram group or a Discord channel id, for example). Empty = none.",
+    "announce": "",
+    "_tracker": "Issue tracker whose cards get status lines (Notion, Linear or Jira database). Empty = none.",
+    "tracker": "",
+    "_pushUrl": "Explicit push URL for clones whose remote push URL is disabled on purpose. Empty = the remote.",
+    "pushUrl": ""
+  }
+}

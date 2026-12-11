@@ -1,0 +1,9 @@
+#!/bin/bash
+# Voix installer, pre-install step (runs as root).
+# Quits a running Voix and removes an older copy so the new one installs cleanly.
+
+/usr/bin/pkill -x Voix 2>/dev/null && /bin/sleep 1
+if [ -d /Applications/Voix.app ]; then
+  /bin/rm -rf /Applications/Voix.app
+fi
+exit 0

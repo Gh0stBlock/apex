@@ -1,0 +1,265 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ABLITERATION_CONSOLE } from '../../../shared/abliteration'
+import { ACTIVITY_LABELS, conversationActivity } from '../../../shared/activity'
+import { EXPERIENTIAL_CONSOLE } from '../../../shared/experiential'
+import { knownFileIndex, knownMediaPaths } from '../../../shared/knownFiles'
+import { isModuleEnabled } from '../../../shared/modules'
+import { conversationTurns, deferredUserTurn, stabilizeTurns, type ConversationTurn } from '../../../shared/process'
+import { accountReserveState, supportsAutoRouting } from '../../../shared/quota'
+import { isApiAccount, providerOf, PROVIDER_NAMES, type Account, type LimitInfo, type SessionSummary } from '../../../shared/types'
+import { useI18n } from '../i18n'
+import { api, cancelLimitPause, continueOn, dismissActionError, dismissSearchJump, forkSession, loadEarlier, openAccounts, overrideReserve, refreshConversation, updateSession, useApp } from '../store'
+import { clockTime, isLimited, limitResetsAt, shortPath } from '../util'
+import { BackgroundActivity } from './BackgroundActivity'
+import { Badge } from './Badge'
+import { BrowserToggle } from './BrowserPane'
+import { CloudActivity } from './CloudActivity'
+import { CodeSessionContext, CodeToggle } from './CodeActions'
+import { Composer } from './Composer'
+import { ConversationFindBar, ConversationFindToggle, OPEN_CONVERSATION_FIND } from './ConversationFind'
+import { OrganizerMergeProgress } from './GroupMergeProgress'
+import { IconX } from './icons'
+import { ItemView } from './Items'
+import { DesignButton, GitHubBridgeButton, JarvisButton } from './lazyModules'
+import { LocalServerLinks, useLocalServers } from './LocalServerBadge'
+import { KnownFilesContext, LocalFileContext } from './Markdown'
+import { PermissionCard } from './PermissionCard'
+import { resolveDisplayAccount } from './pickerOptions'
+import { Process } from './Process'
+import { ProjectMembership } from './ProjectsPage'
+import { ReleaseProgress } from './ReleaseProgress'
+import { ResumeInterrupted } from './ResumeInterrupted'
+import { useConversationScroll } from './useConversationScroll'
+import './design.css'
+import './github-bridge.css'
+import './jarvis.css'
+
+function LimitBanner({ sessionId, limit, accounts }: { sessionId: string; limit: LimitInfo; accounts: Account[] }) {
+  const { t } = useI18n()
+  const from = accounts.find(a => a.id === limit.accountId)
+  const targetModel = limit.model ?? 'default'
+  const others = accounts.filter(a => {
+    if (a.id === limit.accountId || providerOf(a) !== providerOf(from) || !a.loggedIn || isLimited(a)) return false
+    const p = providerOf(a)
+    if (!supportsAutoRouting(p)) return true
+    const tier = accountReserveState(a, targetModel).tier
+    return tier === 'under_reserve' || tier === 'unknown'
+  })
+  const resets = limit.resumeAt ?? limitResetsAt(from) ?? limit.resetsAt
+  const heading = limit.reserve
+    ? t('Pause réserve · marge préservée', 'Reserve pause · headroom protected')
+    : `${from ? `${from.letter} · ${from.label}` : t('Ce compte', 'This account')} ${t('a atteint sa limite', 'has reached its usage limit')}`
+  return (
+    <div className="banner limit">
+      <div className="banner-text">
+        <strong>{heading}</strong>
+        {resets
+          ? <span> · {limit.autoResume ? t('reprise auto à', 'auto-resumes at') : t('reprise à', 'resets at')} {clockTime(resets)}</span>
+          : limit.autoResume ? <span> · {t('reprise auto dès que les crédits se libèrent', 'auto-resumes as soon as credits reopen')}</span> : null}
+        <div className="muted small">
+          {limit.message}
+          {!limit.autoResume && limit.lastPrompt ? ` · ${t('ton dernier message sera renvoyé sur le compte choisi', 'your last message will be resent on the chosen account')}` : ''}
+        </div>
+      </div>
+      <div className="banner-actions">
+        {isApiAccount(from) && <button type="button" className="btn" onClick={() => void api.openExternal(from?.provider === 'experiential' ? EXPERIENTIAL_CONSOLE : ABLITERATION_CONSOLE)}>{t('Gérer les crédits', 'Manage credits')} ↗</button>}
+        {others.map(a => <button type="button" key={a.id} className="btn primary" onClick={() => void continueOn(sessionId, a.id)}><Badge account={a} size={15} /> {t('Continuer sur', 'Continue on')} {a.label}</button>)}
+        {limit.reserve && limit.autoResume && <button type="button" className="btn" onClick={() => void overrideReserve(sessionId)}>{t('Continuer quand même (marge)', 'Use reserve now')}</button>}
+        {limit.autoResume && <button type="button" className="btn" onClick={() => void cancelLimitPause(sessionId)}>{t('Annuler la reprise auto', 'Cancel auto-resume')}</button>}
+        {!others.length && !limit.autoResume && <button type="button" className="btn" onClick={() => openAccounts(true)}>{t('Ajouter un compte')}</button>}
+      </div>
+    </div>
+  )
+}
+
+const Header = memo(function Header({ s, account, findOpen, onToggleFind }: { s: SessionSummary; account: Account | undefined; findOpen: boolean; onToggleFind: () => void }) {
+  const { t } = useI18n()
+  const designEnabled = useApp(st => isModuleEnabled(st.prefs, 'design'))
+  const jarvisEnabled = useApp(st => isModuleEnabled(st.prefs, 'jarvis'))
+  const githubBridgeEnabled = useApp(st => isModuleEnabled(st.prefs, 'githubBridge'))
+  const header = useRef<HTMLElement>(null), servers = useLocalServers(header, s.id, s.lastActivityAt)
+  const [editing, setEditing] = useState(false)
+  const hasModuleActions = designEnabled || jarvisEnabled || githubBridgeEnabled
+  const detached = !!new URLSearchParams(location.search).get('detached')
+  return (
+    <header className="conv-header drag" ref={header}>
+      <div className="conv-title-wrap">
+        {editing ? (
+          <input className="conv-title-input no-drag" autoFocus defaultValue={s.title}
+            onBlur={e => { setEditing(false); const next = e.target.value.trim(); if (next && next !== s.title) void updateSession(s.id, { title: next }) }}
+            onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEditing(false) }} />
+        ) : (
+          <h1 className="conv-title no-drag" title={t('Double-clic pour renommer')} onDoubleClick={() => setEditing(true)}>{s.title}</h1>
+        )}
+        <div className="conv-context no-drag">
+          <button type="button" className="conv-path no-drag" title={t('Afficher dans le Finder')} onClick={() => void api.reveal(s.cwd)}>{shortPath(s.cwd)}</button>
+          <LocalServerLinks snapshot={servers} conversationId={s.id} />
+        </div>
+      </div>
+      <div className="conv-header-meta no-drag">
+        <div className="conv-account" title={[account?.label, PROVIDER_NAMES[providerOf(account)], account?.email].filter(Boolean).join(' · ')}>
+          <Badge account={account} size={18} />
+          <span className="conv-account-text">
+            <span className="conv-account-label">{account?.label ?? t('Compte inconnu', 'Unknown account')}</span>
+            <span className="account-provider">{PROVIDER_NAMES[providerOf(account)]}{s.accountRouting === 'auto' ? ' · Auto' : ''}</span>
+          </span>
+        </div>
+        <ProjectMembership sessionId={s.id} projectId={s.projectId} />
+      </div>
+      <div className="conv-header-actions no-drag">
+        <ResumeInterrupted current={s} />
+        {hasModuleActions && (
+          <>
+            <div className="conv-header-group">
+              {designEnabled && <DesignButton />}
+              {jarvisEnabled && <JarvisButton />}
+              {githubBridgeEnabled && <GitHubBridgeButton />}
+            </div>
+            <span className="conv-header-sep" aria-hidden="true" />
+          </>
+        )}
+        <div className="conv-header-group">
+          <ConversationFindToggle open={findOpen} onToggle={onToggleFind} />
+          <CodeToggle sessionId={s.id} />
+          <BrowserToggle />
+          {detached && <button type="button" className="icon-button" aria-label={t('Fermer cette fenêtre', 'Close this window')} title={t('Fermer cette fenêtre', 'Close this window')} onClick={() => void api.closeWindow()}><IconX width={14} height={14} /></button>}
+        </div>
+      </div>
+    </header>
+  )
+})
+
+export function Conversation({ sessionId, compact = false }: { sessionId: string; compact?: boolean }) {
+  const { t } = useI18n()
+  const conv = useApp(s => s.convs[sessionId])
+  const sendingItems = useApp(s => s.sendingItems?.[sessionId])
+  // Targeted selectors avoid rerendering the active conversation when unrelated catalog entries update.
+  const summary = useApp(s => s.sessions.find(item => item.id === sessionId))
+  const memberSignature = useApp(s => s.sessions.filter(m => m.coordinatorId === sessionId).map(m => m.id).join(','))
+  const accounts = useApp(s => s.accounts)
+  const status = useApp(s => s.statuses[sessionId] ?? 'idle')
+  const background = useApp(s => s.backgrounds[sessionId])
+  const error = useApp(s => s.attentionErrors[sessionId])
+  const updates = useApp(s => s.updates)
+  const jump = useApp(s => s.searchJump?.sessionId === sessionId ? s.searchJump : undefined)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findFocusTick, setFindFocusTick] = useState(0)
+  const [findMessageId, setFindMessageId] = useState<string | undefined>()
+  const toggleFind = useCallback(() => setFindOpen(prev => { if (!prev) setFindFocusTick(n => n + 1); return !prev }), [])
+  const closeFind = useCallback(() => setFindOpen(false), [])
+
+  useEffect(() => {
+    if (compact) return
+    const onFind = (e: Event) => { e.preventDefault(); setFindOpen(true); setFindFocusTick(n => n + 1) }
+    window.addEventListener(OPEN_CONVERSATION_FIND, onFind)
+    return () => window.removeEventListener(OPEN_CONVERSATION_FIND, onFind)
+  }, [compact])
+
+  const lastItem = conv?.items.at(-1)
+  const findContentKey = `${conv?.items.length ?? 0}:${lastItem?.id ?? ''}:${lastItem?.kind === 'text' ? lastItem.text.length : 0}:${conv?.hiddenBefore ?? 0}`
+  const activeHighlightId = findMessageId ?? jump?.resolvedId
+  const prevTurns = useRef<ConversationTurn[]>([])
+  const working = status === 'running' || status === 'starting' || status === 'waiting'
+  const turns = useMemo(() => (prevTurns.current = stabilizeTurns(prevTurns.current, conversationTurns(conv?.items ?? [], working))), [conv?.items, working])
+  const account = resolveDisplayAccount(accounts, summary, working || !!background?.count)
+  const loadEarlierPage = useCallback(() => loadEarlier(sessionId), [sessionId])
+  const scroll = useConversationScroll(sessionId, !!conv?.loaded, [conv?.items, conv?.draft, conv?.pending, conv?.limit, status, sendingItems], {
+    hasMore: !!conv?.history.hasMore, loading: !!conv?.loading, auto: !conv?.loadError && !jump?.pending, load: loadEarlierPage
+  })
+  const foregroundTurn = useMemo(() => turns.findLast(turn => !deferredUserTurn(turn.user))?.id, [turns])
+  const releaseTurn = useMemo(() => turns.find(turn => turn.id === foregroundTurn), [turns, foregroundTurn])
+  const checkDelivery = useCallback(() => refreshConversation(sessionId), [sessionId])
+  // Media paths the agent actually used, so a reply naming only `shot.png` previews the right file.
+  // The index only changes identity when the set of paths changes, not on every streamed patch.
+  const knownPaths = useMemo(() => knownMediaPaths(conv?.items ?? []), [conv?.items])
+  const knownSignature = knownPaths.join('\n')
+  const knownFiles = useMemo(() => knownFileIndex(knownPaths), [knownSignature])
+
+  useEffect(() => {
+    if (!jump) return
+    scroll.pauseFollow()
+    if (!jump.resolvedId) return
+    let frame = 0, attempts = 0
+    const reveal = () => {
+      const node = [...(scroll.scroller.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [])].find(n => n.dataset.messageId === jump.resolvedId)
+      if (node) { node.scrollIntoView?.({ block: 'center' }); node.focus({ preventScroll: true }) }
+      else if (++attempts < 10) frame = requestAnimationFrame(reveal)
+    }
+    frame = requestAnimationFrame(reveal)
+    return () => cancelAnimationFrame(frame)
+  }, [jump?.ticket, jump?.resolvedId])
+
+  if (!summary && !conv) return <div className="conv-empty">{t('Conversation introuvable')}</div>
+  const s: SessionSummary = summary ?? ({
+    id: sessionId, title: 'Nouvelle conversation', cwd: '', accountId: null, pinned: false, archived: false,
+    lastActivityAt: Date.now(), source: 'relais', hasTranscript: false, status, heldElsewhere: false
+  } as SessionSummary)
+  const activity = conversationActivity(s, { status, background, error })
+
+  return (
+    <CodeSessionContext.Provider value={compact ? null : sessionId}><LocalFileContext.Provider value={s.cwd}><KnownFilesContext.Provider value={knownFiles}>
+      <div className="conversation">
+        {!compact && <Header s={s} account={account} findOpen={findOpen} onToggleFind={toggleFind} />}
+        {jump && (
+          <div className="search-jump-banner" role="status">
+            <span>{jump.pending ? t('Lecture du message trouvé…', 'Opening matching message…') : jump.missing ? t('Résultat trouvé, mais hors de l’historique affichable. L’historique natif est conservé.', 'Match found outside the displayable history. Native history is retained.') : t('Message trouvé dans la recherche', 'Message found in search')}</span>
+            <button type="button" aria-label={t('Fermer le résultat de recherche', 'Dismiss search result')} onClick={dismissSearchJump}><IconX width={13} height={13} /></button>
+          </div>
+        )}
+        {(memberSignature || summary?.coordinatesPRs) && <OrganizerMergeProgress id={sessionId} signature={memberSignature} />}
+        {(activity.kind !== 'idle' || (conv?.loading && !scroll.loadingEarlier)) && (
+          <div className="conversation-status" role="status">
+            <span>{conv?.loading ? t('Lecture de l’historique…', 'Reading history…') : t(...ACTIVITY_LABELS[activity.kind])}</span>
+            {activity.queued > 0 && <span>{activity.queued} {t('message(s) en attente', 'queued message(s)')}</span>}
+            {activity.unconfirmed > 0 && <span>{activity.unconfirmed} {t('état(s) non confirmé(s)', 'unconfirmed state(s)')}</span>}
+          </div>
+        )}
+        <div className="messages-wrap">
+          {!compact && (
+            <ConversationFindBar open={findOpen} focusTick={findFocusTick} scroller={scroll.scroller} contentKey={findContentKey}
+              hasMore={!!conv?.history.hasMore} loadingEarlier={!!conv?.loading} onLoadEarlier={scroll.loadEarlier}
+              onPauseFollow={scroll.pauseFollow} onActiveMessage={setFindMessageId} onClose={closeFind} />
+          )}
+          <div className="messages" data-jarvis-scroll="conversation" ref={scroll.scroller} onScroll={scroll.onScroll} onWheel={scroll.onWheel}>
+            <div className="messages-inner">
+              {compact && conv?.loaded && !conv.items.length && <div className="apex-chat-empty"><strong>{t('Que veux-tu changer ?', 'What would you like to change?')}</strong><span>{t('Cette conversation reste ici pour la prochaine fois.', 'This conversation stays here for next time.')}</span></div>}
+              {!conv && <div className="loading" role="status">{t('Chargement…')}</div>}
+              {conv?.loadError && <div className="history-error" role="alert"><span>{t('Historique non actualisé', 'History not refreshed')} : {conv.loadError}</span><button type="button" className="btn small" disabled={conv.loading} onClick={() => void scroll.preserve(() => refreshConversation(sessionId))}>{t('Réessayer la lecture', 'Retry loading')}</button></div>}
+              {conv?.history.hasMore && <div className="history-toolbar"><button type="button" className="btn small" disabled={conv.loading} onClick={scroll.loadEarlier}>{conv.loading ? t('Lecture…', 'Reading…') : t('Charger les messages précédents', 'Load earlier messages')}</button>{conv.hiddenBefore > 0 && <span className="small muted">{conv.hiddenBefore} {t('éléments plus anciens', 'older items')}</span>}</div>}
+              {conv?.history.limited && <div className="notice info">{t('Affichage borné pour les très longs historiques. L’historique natif est conservé.', 'Display is bounded for very long histories. Native history is retained.')}</div>}
+              {turns.map(turn => (
+                <div className={`conversation-turn${deferredUserTurn(turn.user) && turn.user?.kind === 'user' && turn.user.delivery === 'queued' ? ' queued-turn' : ''}`} key={turn.id} data-turn-id={turn.id}>
+                  {turn.user && <div data-message-id={turn.user.id} tabIndex={-1} className={activeHighlightId === turn.user.id ? 'search-message-highlight' : undefined}><ItemView item={turn.user} onCheckDelivery={checkDelivery} /></div>}
+                  <Process startedAt={turn.user?.kind === 'user' ? turn.user.timestamp : undefined} acknowledged={turn.user?.kind === 'user' && turn.user.delivery === 'sent'} provider={turn.user?.kind === 'user' ? turn.user.provider ?? s.provider : s.provider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={turn.user?.kind === 'user' && turn.user.provider === 'antigravity' ? undefined : account?.models?.find(m => m.value === s.model)?.resolvedModel ?? s.model} backgroundActive={!!background?.count && !background.unconfirmed && turn.id === foregroundTurn} onInspect={scroll.pauseFollow} />
+                  {turn.messages.map(item => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={activeHighlightId === item.id ? 'search-message-highlight' : undefined}><ItemView item={item} /></div>)}
+                </div>
+              ))}
+              {sendingItems?.filter(item => !conv?.index.has(item.id)).map(item => <ItemView key={item.id} item={item} />)}
+              {conv?.pending.map(p => <PermissionCard key={p.requestId} sessionId={sessionId} req={p} />)}
+            </div>
+          </div>
+          {!scroll.atBottom && <button type="button" className="jump-latest" onClick={scroll.latest}>{t('Derniers messages', 'Latest messages')} ↓</button>}
+        </div>
+        <div className="composer-wrap">
+          <ReleaseProgress key={`${sessionId}:${foregroundTurn ?? 'none'}`} turn={releaseTurn} activity={activity} updates={updates ?? undefined} />
+          {conv?.actionError && <div className="history-error" role="alert"><span>{conv.actionError}</span><button type="button" className="icon-button" aria-label={t('Masquer cette erreur', 'Dismiss this error')} onClick={() => dismissActionError(sessionId)}><IconX width={12} height={12} /></button></div>}
+          <BackgroundActivity state={background} sessionId={sessionId} canStop={activity.canStopLocal} />
+          <CloudActivity sessionId={sessionId} />
+          {conv?.limit && <LimitBanner sessionId={sessionId} limit={conv.limit} accounts={accounts} />}
+          {summary?.heldElsewhere && status === 'idle' && (
+            <div className="banner held">
+              <div className="banner-text">
+                <strong>{t('Ouverte dans une autre app')}</strong>
+                <div className="muted small">{t('Elle tourne dans l’app Claude ou un terminal. Écrire ici en même temps mélangerait l’historique.')}</div>
+              </div>
+              <div className="banner-actions">
+                <button type="button" className="btn primary" onClick={() => void forkSession(sessionId)}>{t('Créer une copie ici')}</button>
+              </div>
+            </div>
+          )}
+          <Composer sessionId={sessionId} />
+        </div>
+      </div>
+    </KnownFilesContext.Provider></LocalFileContext.Provider></CodeSessionContext.Provider>
+  )
+}

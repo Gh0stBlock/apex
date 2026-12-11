@@ -1,0 +1,2927 @@
+diff --git a/VoiceInk.xcodeproj/project.pbxproj b/VoiceInk.xcodeproj/project.pbxproj
+index 1b5aa0ce..630ba1ed 100644
+--- a/VoiceInk.xcodeproj/project.pbxproj
++++ b/VoiceInk.xcodeproj/project.pbxproj
+@@ -676,7 +676,7 @@
+ 				ENABLE_PREVIEWS = YES;
+ 				GENERATE_INFOPLIST_FILE = YES;
+ 				INFOPLIST_FILE = VoiceInk/Info.plist;
+-				INFOPLIST_KEY_CFBundleDisplayName = VoiceInk;
++				INFOPLIST_KEY_CFBundleDisplayName = Voix;
+ 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
+ 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+ 				LD_RUNPATH_SEARCH_PATHS = (
+@@ -685,8 +685,9 @@
+ 				);
+ 				MACOSX_DEPLOYMENT_TARGET = 15.0;
+ 				MARKETING_VERSION = 2.21;
+-				PRODUCT_BUNDLE_IDENTIFIER = com.prakashjoshipax.VoiceInk;
+-				PRODUCT_NAME = "$(TARGET_NAME)";
++				PRODUCT_BUNDLE_IDENTIFIER = com.apex.voix;
++				PRODUCT_MODULE_NAME = VoiceInk;
++				PRODUCT_NAME = Voix;
+ 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "ENABLE_NATIVE_SPEECH_ANALYZER $(inherited)";
+ 				SWIFT_EMIT_LOC_STRINGS = YES;
+ 				SWIFT_VERSION = 5.0;
+diff --git a/VoiceInk/Info.plist b/VoiceInk/Info.plist
+index 4d98a624..3160c384 100644
+--- a/VoiceInk/Info.plist
++++ b/VoiceInk/Info.plist
+@@ -5,7 +5,7 @@
+ 	<key>SUEnableInstallerLauncherService</key>
+ 	<true/>
+ 	<key>SUFeedURL</key>
+-	<string>https://beingpax.github.io/VoiceInk/appcast.xml</string>
++	<string>https://beingpax.github.io/Voix/appcast.xml</string>
+ 	<key>SUPublicEDKey</key>
+ 	<string>gnXep9+mzNXFSbX0jU7CpLtubcQ5WVfVGe0BxsSdS40=</string>
+ 	<key>LSUIElement</key>
+@@ -15,11 +15,11 @@
+ 	<key>SUScheduledCheckInterval</key>
+ 	<integer>14400</integer>
+ 	<key>NSMicrophoneUsageDescription</key>
+-	<string>VoiceInk needs access to your microphone to record audio for transcription.</string>
++	<string>Voix needs access to your microphone to record audio for transcription.</string>
+ 	<key>NSAppleEventsUsageDescription</key>
+-	<string>VoiceInk needs to interact with your browser to detect the current website for applying website-specific configurations.</string>
++	<string>Voix needs to interact with your browser to detect the current website for applying website-specific configurations.</string>
+ 	<key>NSScreenCaptureUsageDescription</key>
+-	<string>VoiceInk needs screen recording access to understand context from your screen for improved transcription accuracy.</string>
++	<string>Voix needs screen recording access to understand context from your screen for improved transcription accuracy.</string>
+ 	<key>CFBundleDocumentTypes</key>
+ 	<array>
+ 		<dict>
+diff --git a/VoiceInk/InfoPlist.xcstrings b/VoiceInk/InfoPlist.xcstrings
+index aeb31ac4..41bcedd8 100644
+--- a/VoiceInk/InfoPlist.xcstrings
++++ b/VoiceInk/InfoPlist.xcstrings
+@@ -8,25 +8,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "en" : {
+           "stringUnit" : {
+             "state" : "new",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         }
+       }
+@@ -38,25 +38,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "en" : {
+           "stringUnit" : {
+             "state" : "new",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         }
+       }
+@@ -97,25 +97,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk muss mit Ihrem Browser interagieren, um die aktuelle Website zu erkennen und website-spezifische Konfigurationen anzuwenden."
++            "value" : "Voix muss mit Ihrem Browser interagieren, um die aktuelle Website zu erkennen und website-spezifische Konfigurationen anzuwenden."
+           }
+         },
+         "en" : {
+           "stringUnit" : {
+             "state" : "new",
+-            "value" : "VoiceInk needs to interact with your browser to detect the current website for applying website-specific configurations."
++            "value" : "Voix needs to interact with your browser to detect the current website for applying website-specific configurations."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 需要与浏览器交互以检测当前网站，从而应用针对特定网站的配置。"
++            "value" : "Voix 需要与浏览器交互以检测当前网站，从而应用针对特定网站的配置。"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk doit interagir avec votre navigateur pour détecter le site Web actuel afin d'appliquer des configurations spécifiques au site Web."
++            "value" : "Voix doit interagir avec votre navigateur pour détecter le site Web actuel afin d'appliquer des configurations spécifiques au site Web."
+           }
+         }
+       }
+@@ -157,25 +157,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk benötigt Zugriff auf Ihr Mikrofon, um Audio für die Transkription aufzunehmen."
++            "value" : "Voix benötigt Zugriff auf Ihr Mikrofon, um Audio für die Transkription aufzunehmen."
+           }
+         },
+         "en" : {
+           "stringUnit" : {
+             "state" : "new",
+-            "value" : "VoiceInk needs access to your microphone to record audio for transcription."
++            "value" : "Voix needs access to your microphone to record audio for transcription."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 需要访问麦克风以录制音频用于转录。"
++            "value" : "Voix 需要访问麦克风以录制音频用于转录。"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk a besoin d'accéder à votre microphone pour enregistrer l'audio à des fins de transcription."
++            "value" : "Voix a besoin d'accéder à votre microphone pour enregistrer l'audio à des fins de transcription."
+           }
+         }
+       }
+@@ -186,25 +186,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk benötigt Zugriff auf die Bildschirmaufnahme, um Kontext von Ihrem Bildschirm für eine höhere Transkriptionsgenauigkeit zu erfassen."
++            "value" : "Voix benötigt Zugriff auf die Bildschirmaufnahme, um Kontext von Ihrem Bildschirm für eine höhere Transkriptionsgenauigkeit zu erfassen."
+           }
+         },
+         "en" : {
+           "stringUnit" : {
+             "state" : "new",
+-            "value" : "VoiceInk needs screen recording access to understand context from your screen for improved transcription accuracy."
++            "value" : "Voix needs screen recording access to understand context from your screen for improved transcription accuracy."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 需要屏幕录制权限以理解屏幕上的上下文，提高转录准确性。"
++            "value" : "Voix 需要屏幕录制权限以理解屏幕上的上下文，提高转录准确性。"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk a besoin d'un accès à l'enregistrement d'écran pour comprendre le contexte de votre écran afin d'améliorer la précision de la transcription."
++            "value" : "Voix a besoin d'un accès à l'enregistrement d'écran pour comprendre le contexte de votre écran afin d'améliorer la précision de la transcription."
+           }
+         }
+       }
+diff --git a/VoiceInk/Localizable.xcstrings b/VoiceInk/Localizable.xcstrings
+index 5067ff7e..c7ab744c 100644
+--- a/VoiceInk/Localizable.xcstrings
++++ b/VoiceInk/Localizable.xcstrings
+@@ -3155,7 +3155,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Ein genauerer Blick auf deine VoiceInk-Nutzung."
++            "value" : "Ein genauerer Blick auf deine Voix-Nutzung."
+           }
+         },
+         "fr" : {
+@@ -3167,7 +3167,13 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "更详细地查看你的 VoiceInk 使用情况。"
++            "value" : "更详细地查看你的 Voix 使用情况。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "A closer look at your Voix usage."
+           }
+         }
+       }
+@@ -3445,7 +3451,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Aktiviere eine Lizenz, um VoiceInk weiter zu verwenden."
++            "value" : "Aktiviere eine Lizenz, um Voix weiter zu verwenden."
+           }
+         },
+         "fr" : {
+@@ -3457,7 +3463,7 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "激活许可证以继续使用 VoiceInk。"
++            "value" : "激活许可证以继续使用 Voix。"
+           }
+         }
+       }
+@@ -3636,7 +3642,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Ein eigenes, feinjustiertes Whisper-Modell für VoiceInk hinzufügen. Wähle die heruntergeladene .bin-Datei aus."
++            "value" : "Ein eigenes, feinjustiertes Whisper-Modell für Voix hinzufügen. Wähle die heruntergeladene .bin-Datei aus."
+           }
+         },
+         "fr" : {
+@@ -3648,7 +3654,7 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "添加自定微调的 whisper 模型以在 VoiceInk 中使用。请选择已下载的 .bin 文件。"
++            "value" : "添加自定微调的 whisper 模型以在 Voix 中使用。请选择已下载的 .bin 文件。"
+           }
+         }
+       }
+@@ -3924,19 +3930,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Mikrofone in der Reihenfolge hinzufügen, in der VoiceInk sie verwenden soll."
++            "value" : "Mikrofone in der Reihenfolge hinzufügen, in der Voix sie verwenden soll."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Ajoutez des microphones dans l’ordre dans lequel VoiceInk devrait les essayer."
++            "value" : "Ajoutez des microphones dans l’ordre dans lequel Voix devrait les essayer."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "按 VoiceInk 应依次尝试的顺序添加麦克风。"
++            "value" : "按 Voix 应依次尝试的顺序添加麦克风。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Add microphones in the order Voix should try them."
+           }
+         }
+       }
+@@ -4819,19 +4831,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Erlaube VoiceInk, in all deinen Apps zu funktionieren."
++            "value" : "Erlaube Voix, in all deinen Apps zu funktionieren."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Autorisez VoiceInk à fonctionner sur toutes vos applications."
++            "value" : "Autorisez Voix à fonctionner sur toutes vos applications."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "允许 VoiceInk 在你的所有 App 中工作。"
++            "value" : "允许 Voix 在你的所有 App 中工作。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Allow Voix to work across all your apps."
+           }
+         }
+       }
+@@ -6544,19 +6562,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Lizenz kaufen"
++            "value" : "Voix-Lizenz kaufen"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Acheter une licence VoiceInk"
++            "value" : "Acheter une licence Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "购买 VoiceInk 许可证"
++            "value" : "购买 Voix 许可证"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Buy Voix License"
+           }
+         }
+       }
+@@ -6989,7 +7013,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Wähle eine VoiceInk-Wörterbuchdatei im JSON-Format."
++            "value" : "Wähle eine Voix-Wörterbuchdatei im JSON-Format."
+           }
+         },
+         "fr" : {
+@@ -7001,7 +7025,13 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "选择一个 VoiceInk 词典 JSON 文件。"
++            "value" : "选择一个 Voix 词典 JSON 文件。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Choose a Voix dictionary JSON file."
+           }
+         }
+       }
+@@ -7350,7 +7380,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "„Neu in VoiceInk“ schließen"
++            "value" : "„Neu in Voix“ schließen"
+           }
+         },
+         "fr" : {
+@@ -7842,19 +7872,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Nutze VoiceInk weiter, um Spitzenzeiten freizuschalten."
++            "value" : "Nutze Voix weiter, um Spitzenzeiten freizuschalten."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Continuez à utiliser VoiceInk pour débloquer les heures de pointe."
++            "value" : "Continuez à utiliser Voix pour débloquer les heures de pointe."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "继续使用 VoiceInk 以解锁高峰时段。"
++            "value" : "继续使用 Voix 以解锁高峰时段。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Continue using Voix to unlock peak hours."
+           }
+         }
+       }
+@@ -7866,19 +7902,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Nutze VoiceInk weiter, um Statistiken und Einblicke freizuschalten."
++            "value" : "Nutze Voix weiter, um Statistiken und Einblicke freizuschalten."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Continuez à utiliser VoiceInk pour débloquer des statistiques et des informations."
++            "value" : "Continuez à utiliser Voix pour débloquer des statistiques et des informations."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "继续使用 VoiceInk 以解锁统计和洞察。"
++            "value" : "继续使用 Voix 以解锁统计和洞察。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Continue using Voix to unlock stats and insights."
+           }
+         }
+       }
+@@ -7890,19 +7932,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Nutze VoiceInk weiter, um diese Statistiken freizuschalten."
++            "value" : "Nutze Voix weiter, um diese Statistiken freizuschalten."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Continuez à utiliser VoiceInk pour débloquer ces statistiques."
++            "value" : "Continuez à utiliser Voix pour débloquer ces statistiques."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "继续使用 VoiceInk 以解锁这些统计数据。"
++            "value" : "继续使用 Voix 以解锁这些统计数据。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Continue using Voix to unlock these stats."
+           }
+         }
+       }
+@@ -8209,19 +8257,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Die Kommunikation mit VoiceInk Refine ist fehlgeschlagen."
++            "value" : "Die Kommunikation mit Voix Refine ist fehlgeschlagen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Impossible de communiquer avec VoiceInk Refine."
++            "value" : "Impossible de communiquer avec Voix Refine."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "无法与 VoiceInk Refine 通信。"
++            "value" : "无法与 Voix Refine 通信。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Could not communicate with Voix Refine."
+           }
+         }
+       }
+@@ -8833,19 +8887,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Eigene Prompts sind mit VoiceInk Refine nicht verfügbar. Wähle einen Modus mit einem anderen KI-Anbieter."
++            "value" : "Eigene Prompts sind mit Voix Refine nicht verfügbar. Wähle einen Modus mit einem anderen KI-Anbieter."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Les invites personnalisées ne sont pas disponibles avec VoiceInk Refine. Sélectionnez un mode qui utilise un autre fournisseur d'IA."
++            "value" : "Les invites personnalisées ne sont pas disponibles avec Voix Refine. Sélectionnez un mode qui utilise un autre fournisseur d'IA."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 不支持自定义提示词。请选择使用其他 AI 提供商的模式。"
++            "value" : "Voix Refine 不支持自定义提示词。请选择使用其他 AI 提供商的模式。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Custom prompts aren't available with Voix Refine. Select a Mode that uses another AI provider."
+           }
+         }
+       }
+@@ -8857,19 +8917,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Benutzerdefinierte Prompts sind mit VoiceInk Refine nicht verfügbar. Wähle zuerst einen anderen Modus."
++            "value" : "Benutzerdefinierte Prompts sind mit Voix Refine nicht verfügbar. Wähle zuerst einen anderen Modus."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Les invites personnalisées ne sont pas disponibles avec VoiceInk Refine. Sélectionnez d'abord un autre mode."
++            "value" : "Les invites personnalisées ne sont pas disponibles avec Voix Refine. Sélectionnez d'abord un autre mode."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 不支持自定义提示词。请先选择其他模式。"
++            "value" : "Voix Refine 不支持自定义提示词。请先选择其他模式。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Custom prompts aren't available with Voix Refine. Select another mode first."
+           }
+         }
+       }
+@@ -10169,19 +10235,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aufnahme schließen und aktive Aufnahme abbrechen."
++            "value" : "Voix-Aufnahme schließen und aktive Aufnahme abbrechen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Fermez l’enregistreur VoiceInk et annulez tout enregistrement actif."
++            "value" : "Fermez l’enregistreur Voix et annulez tout enregistrement actif."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "关闭 VoiceInk 录音器，并取消所有正在进行的录音。"
++            "value" : "关闭 Voix 录音器，并取消所有正在进行的录音。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Dismiss the Voix recorder and cancel any active recording."
+           }
+         }
+       }
+@@ -10191,19 +10263,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aufnahme schließen"
++            "value" : "Voix-Aufnahme schließen"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Ignorer l'enregistreur VoiceInk"
++            "value" : "Ignorer l'enregistreur Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "关闭 VoiceInk 录音器"
++            "value" : "关闭 Voix 录音器"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Dismiss Voix Recorder"
+           }
+         }
+       }
+@@ -10743,19 +10821,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "z. B. Prakash, VoiceInk"
++            "value" : "z. B. Prakash, Voix"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "par ex. Prakash, VoiceInk"
++            "value" : "par ex. Prakash, Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "例如：Prakash, VoiceInk"
++            "value" : "例如：Prakash, Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "e.g. Prakash, Voix"
+           }
+         }
+       }
+@@ -11913,19 +11997,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk erleben"
++            "value" : "Voix erleben"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Découvrez VoiceInk"
++            "value" : "Découvrez Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "体验 VoiceInk"
++            "value" : "体验 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Experience Voix"
+           }
+         }
+       }
+@@ -12155,19 +12245,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Einstellungen exportieren"
++            "value" : "Voix-Einstellungen exportieren"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Exporter les paramètres VoiceInk"
++            "value" : "Exporter les paramètres Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "导出 VoiceInk 设置"
++            "value" : "导出 Voix 设置"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Export Voix Settings"
+           }
+         }
+       }
+@@ -13404,19 +13500,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Hast du Feedback, einen Fehlerbericht oder stimmt etwas nicht? Sende eine E-Mail mit Systeminformationen oder tritt dem Discord bei. Jeder Bericht hilft, VoiceInk zuverlässiger und einfacher nutzbar zu machen."
++            "value" : "Hast du Feedback, einen Fehlerbericht oder stimmt etwas nicht? Sende eine E-Mail mit Systeminformationen oder tritt dem Discord bei. Jeder Bericht hilft, Voix zuverlässiger und einfacher nutzbar zu machen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Vous avez des commentaires, un rapport de bug ou quelque chose qui ne va pas ? Envoyez une note contenant des informations système par e-mail ou rejoignez Discord pour une discussion communautaire. Chaque rapport contribue à rendre VoiceInk plus fiable et plus facile à utiliser."
++            "value" : "Vous avez des commentaires, un rapport de bug ou quelque chose qui ne va pas ? Envoyez une note contenant des informations système par e-mail ou rejoignez Discord pour une discussion communautaire. Chaque rapport contribue à rendre Voix plus fiable et plus facile à utiliser."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "有反馈、错误报告，或觉得哪里不对劲？可以通过电子邮件发送附带系统信息的留言，或加入 Discord 参与社区讨论。每一条报告都会让 VoiceInk 更可靠、更易用。"
++            "value" : "有反馈、错误报告，或觉得哪里不对劲？可以通过电子邮件发送附带系统信息的留言，或加入 Discord 参与社区讨论。每一条报告都会让 Voix 更可靠、更易用。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Have feedback, a bug report, or something that feels off? Send a note with system information by email, or join Discord for community discussion. Every report helps make Voix more reliable and easier to use."
+           }
+         }
+       }
+@@ -13426,19 +13528,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Hilf anderen, VoiceInk zu entdecken"
++            "value" : "Hilf anderen, Voix zu entdecken"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Aidez les gens à découvrir VoiceInk"
++            "value" : "Aidez les gens à découvrir Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "帮助更多人发现 VoiceInk"
++            "value" : "帮助更多人发现 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Help people discover Voix"
+           }
+         }
+       }
+@@ -13829,19 +13937,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Wenn dir VoiceInk geholfen hat, hilft ein Stern auf GitHub anderen, es zu finden."
++            "value" : "Wenn dir Voix geholfen hat, hilft ein Stern auf GitHub anderen, es zu finden."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Si VoiceInk a été utile, une étoile sur GitHub aide les autres à le trouver."
++            "value" : "Si Voix a été utile, une étoile sur GitHub aide les autres à le trouver."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "如果 VoiceInk 对你有帮助，在 GitHub 上点个星标可以帮助更多人发现它。"
++            "value" : "如果 Voix 对你有帮助，在 GitHub 上点个星标可以帮助更多人发现它。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "If Voix has been useful, a star on GitHub helps others find it."
+           }
+         }
+       }
+@@ -14093,19 +14207,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Einstellungen importieren"
++            "value" : "Voix-Einstellungen importieren"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Importer les paramètres VoiceInk"
++            "value" : "Importer les paramètres Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "导入 VoiceInk 设置"
++            "value" : "导入 Voix 设置"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Import Voix Settings"
+           }
+         }
+       }
+@@ -14658,19 +14778,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Es wird empfohlen, VoiceInk neu zu starten, damit alle Änderungen vollständig wirksam werden."
++            "value" : "Es wird empfohlen, Voix neu zu starten, damit alle Änderungen vollständig wirksam werden."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Il est recommandé de redémarrer VoiceInk pour que toutes les modifications prennent pleinement effet."
++            "value" : "Il est recommandé de redémarrer Voix pour que toutes les modifications prennent pleinement effet."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "建议重新启动 VoiceInk，以使所有更改完全生效。"
++            "value" : "建议重新启动 Voix，以使所有更改完全生效。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "It is recommended to restart Voix for all changes to take full effect."
+           }
+         }
+       }
+@@ -16667,19 +16793,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Modi helfen dir, VoiceInk für verschiedene Schreibaufgaben, Arbeitsabläufe und Szenarien einzurichten."
++            "value" : "Modi helfen dir, Voix für verschiedene Schreibaufgaben, Arbeitsabläufe und Szenarien einzurichten."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Les modes vous aident à configurer VoiceInk pour différentes tâches d'écriture, flux de travail et scénarios."
++            "value" : "Les modes vous aident à configurer Voix pour différentes tâches d'écriture, flux de travail et scénarios."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "模式可帮助你针对不同的写作任务、工作流程和使用场景来设置 VoiceInk。"
++            "value" : "模式可帮助你针对不同的写作任务、工作流程和使用场景来设置 Voix。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Modes help you set up Voix for different writing tasks, workflows, and scenarios."
+           }
+         }
+       }
+@@ -19143,7 +19275,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Öffne aktuelle Transkriptionen, ohne das VoiceInk-Hauptfenster zu öffnen. Suche, wähle eine aus und drücke die Eingabetaste, um sie in deine aktuelle App einzufügen."
++            "value" : "Öffne aktuelle Transkriptionen, ohne das Voix-Hauptfenster zu öffnen. Suche, wähle eine aus und drücke die Eingabetaste, um sie in deine aktuelle App einzufügen."
+           }
+         },
+         "fr" : {
+@@ -19155,7 +19287,13 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "无需打开 VoiceInk 主窗口即可打开最近的转录。搜索并选择一项，然后按回车键将其粘贴到当前应用中。"
++            "value" : "无需打开 Voix 主窗口即可打开最近的转录。搜索并选择一项，然后按回车键将其粘贴到当前应用中。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Open recent transcriptions without opening the main Voix window. Search, select, and press Return to paste into your current app."
+           }
+         }
+       }
+@@ -19235,19 +19373,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Update %@ öffnen"
++            "value" : "Voix-Update %@ öffnen"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Ouvrez la mise à jour VoiceInk %@"
++            "value" : "Ouvrez la mise à jour Voix %@"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "打开 VoiceInk %@ 更新"
++            "value" : "打开 Voix %@ 更新"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Open the Voix %@ update"
+           }
+         }
+       }
+@@ -20002,19 +20146,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Wähle das Mikrofon aus, das VoiceInk für Aufnahmen verwenden soll."
++            "value" : "Wähle das Mikrofon aus, das Voix für Aufnahmen verwenden soll."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Choisissez le microphone que VoiceInk doit utiliser pour les enregistrements."
++            "value" : "Choisissez le microphone que Voix doit utiliser pour les enregistrements."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "选取 VoiceInk 录音时应使用的麦克风。"
++            "value" : "选取 Voix 录音时应使用的麦克风。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Pick the microphone Voix should use for recordings."
+           }
+         }
+       }
+@@ -20203,19 +20353,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Drücke während der Aufnahme die Eingabetaste, um die Aufnahme zu beenden und das Ergebnis auszugeben. VoiceInk fügt das Ergebnis anschließend ein und drückt die ausgewählte Taste, um es zu senden. Wähle „Kein“, um diese Funktion zu deaktivieren."
++            "value" : "Drücke während der Aufnahme die Eingabetaste, um die Aufnahme zu beenden und das Ergebnis auszugeben. Voix fügt das Ergebnis anschließend ein und drückt die ausgewählte Taste, um es zu senden. Wähle „Kein“, um diese Funktion zu deaktivieren."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Appuyez sur Retour pendant l’enregistrement pour l’arrêter et produire le résultat. VoiceInk colle ensuite le résultat et appuie sur la touche choisie pour l’envoyer. Choisissez « Aucun » pour désactiver cette fonction."
++            "value" : "Appuyez sur Retour pendant l’enregistrement pour l’arrêter et produire le résultat. Voix colle ensuite le résultat et appuie sur la touche choisie pour l’envoyer. Choisissez « Aucun » pour désactiver cette fonction."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "录音时按 Return 可停止录音并输出结果。VoiceInk 随后会粘贴结果，并按下所选按键将其发送。选择“无”可禁用此功能。"
++            "value" : "录音时按 Return 可停止录音并输出结果。Voix 随后会粘贴结果，并按下所选按键将其发送。选择“无”可禁用此功能。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Press Return while recording to stop and deliver the result. Voix will then paste the result and press the selected key to send it. Choose None to disable this feature."
+           }
+         }
+       }
+@@ -20562,7 +20718,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aktivität wird zusammengeführt."
++            "value" : "Voix-Aktivität wird zusammengeführt."
+           }
+         },
+         "fr" : {
+@@ -20574,7 +20730,13 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "正在汇总你的 VoiceInk 活动。"
++            "value" : "正在汇总你的 Voix 活动。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Pulling together your Voix activity."
+           }
+         }
+       }
+@@ -20697,19 +20859,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk beenden"
++            "value" : "Voix beenden"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Quitter VoiceInk"
++            "value" : "Quitter Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "退出 VoiceInk"
++            "value" : "退出 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Quit Voix"
+           }
+         }
+       }
+@@ -21860,19 +22028,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Erforderlich für VoiceInk-Tastaturkürzel und app-weite Steuerung."
++            "value" : "Erforderlich für Voix-Tastaturkürzel und app-weite Steuerung."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Requis pour que les raccourcis VoiceInk et les commandes à l’échelle de l’application fonctionnent correctement."
++            "value" : "Requis pour que les raccourcis Voix et les commandes à l’échelle de l’application fonctionnent correctement."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 的快捷键和全局控制需要此权限才能正常工作。"
++            "value" : "Voix 的快捷键和全局控制需要此权限才能正常工作。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Required for Voix shortcuts and app-wide controls to work properly."
+           }
+         }
+       }
+@@ -22016,19 +22190,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk nach dem Aktivieren der Bildschirmaufnahme neu starten."
++            "value" : "Voix nach dem Aktivieren der Bildschirmaufnahme neu starten."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Redémarrez VoiceInk après avoir activé l'enregistrement d'écran."
++            "value" : "Redémarrez Voix après avoir activé l'enregistrement d'écran."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "启用屏幕录制后，请重新启动 VoiceInk。"
++            "value" : "启用屏幕录制后，请重新启动 Voix。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Restart Voix after enabling Screen Recording."
+           }
+         }
+       }
+@@ -22038,19 +22218,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk neu starten, um die Sprache anzuwenden"
++            "value" : "Voix neu starten, um die Sprache anzuwenden"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Redémarrez VoiceInk pour appliquer la langue"
++            "value" : "Redémarrez Voix pour appliquer la langue"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "重新启动 VoiceInk 以应用语言"
++            "value" : "重新启动 Voix 以应用语言"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Restart Voix to Apply Language"
+           }
+         }
+       }
+@@ -22399,19 +22585,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Überprüfe, wie VoiceInk deine Daten handhabt, bevor du eine Lizenz auswählst."
++            "value" : "Überprüfe, wie Voix deine Daten handhabt, bevor du eine Lizenz auswählst."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Vérifiez comment VoiceInk gère vos données avant de choisir une licence."
++            "value" : "Vérifiez comment Voix gère vos données avant de choisir une licence."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "选择许可证前，请先查看 VoiceInk 如何处理你的数据。"
++            "value" : "选择许可证前，请先查看 Voix 如何处理你的数据。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Review how Voix handles your data before choosing a license."
+           }
+         }
+       }
+@@ -23687,19 +23879,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Lege fest, wie VoiceInk deine Sprache transkribiert und formatiert, und diktiere dann in jeder App."
++            "value" : "Lege fest, wie Voix deine Sprache transkribiert und formatiert, und diktiere dann in jeder App."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Définissez la manière dont VoiceInk transcrit et formate votre discours, puis commencez à dicter dans n'importe quelle application."
++            "value" : "Définissez la manière dont Voix transcrit et formate votre discours, puis commencez à dicter dans n'importe quelle application."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "设置 VoiceInk 如何转写和格式化你的语音，然后即可在任何 App 中开始听写。"
++            "value" : "设置 Voix 如何转写和格式化你的语音，然后即可在任何 App 中开始听写。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Set how Voix transcribes and formats your speech, then start dictating in any app."
+           }
+         }
+       }
+@@ -24135,9 +24333,7 @@
+         }
+       }
+     },
+-    "Skip" : {
+-
+-    },
++    "Skip" : {},
+     "Skip API Setup" : {
+       "extractionState" : "manual",
+       "localizations" : {
+@@ -24161,9 +24357,7 @@
+         }
+       }
+     },
+-    "Skip onboarding" : {
+-
+-    },
++    "Skip onboarding" : {},
+     "Skip short transcriptions" : {
+       "localizations" : {
+         "de" : {
+@@ -24186,9 +24380,7 @@
+         }
+       }
+     },
+-    "Skip the remaining onboarding steps" : {
+-
+-    },
++    "Skip the remaining onboarding steps" : {},
+     "Skipped %lld duplicate, conflicting, invalid, or cyclic entries." : {
+       "localizations" : {
+         "de" : {
+@@ -24531,19 +24723,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aufnahme für Sprachtranskription starten oder stoppen."
++            "value" : "Voix-Aufnahme für Sprachtranskription starten oder stoppen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Démarrez ou arrêtez l'enregistreur VoiceInk pour la transcription vocale."
++            "value" : "Démarrez ou arrêtez l'enregistreur Voix pour la transcription vocale."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "启动或停止 VoiceInk 录音器，以进行语音转写。"
++            "value" : "启动或停止 Voix 录音器，以进行语音转写。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Start or stop the Voix recorder for voice transcription."
+           }
+         }
+       }
+@@ -25291,19 +25489,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Danke, dass du VoiceInk verwendest"
++            "value" : "Danke, dass du Voix verwendest"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Merci d'utiliser VoiceInk"
++            "value" : "Merci d'utiliser Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "感谢你使用 VoiceInk"
++            "value" : "感谢你使用 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Thank you for using Voix"
+           }
+         }
+       }
+@@ -25814,19 +26018,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Der Schlüssel funktioniert, aber VoiceInk konnte ihn nicht sicher speichern."
++            "value" : "Der Schlüssel funktioniert, aber Voix konnte ihn nicht sicher speichern."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "La clé a fonctionné, mais VoiceInk n'a pas pu la sauvegarder en toute sécurité."
++            "value" : "La clé a fonctionné, mais Voix n'a pas pu la sauvegarder en toute sécurité."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "密钥有效，但 VoiceInk 无法安全地存储它。"
++            "value" : "密钥有效，但 Voix 无法安全地存储它。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "The key worked, but Voix could not save it securely."
+           }
+         }
+       }
+@@ -26423,25 +26633,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Dadurch wird VoiceInk auf diesem Mac deaktiviert und ein Geräteplatz in deiner Lizenz freigegeben."
++            "value" : "Dadurch wird Voix auf diesem Mac deaktiviert und ein Geräteplatz in deiner Lizenz freigegeben."
+           }
+         },
+         "en" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "This deactivates VoiceInk on this Mac and frees a device on your license."
++            "value" : "This deactivates Voix on this Mac and frees a device on your license."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Cela désactive VoiceInk sur ce Mac et libère un appareil sur votre licence."
++            "value" : "Cela désactive Voix sur ce Mac et libère un appareil sur votre licence."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "这将在此 Mac 上停用 VoiceInk，并释放许可证中的一个设备名额。"
++            "value" : "这将在此 Mac 上停用 Voix，并释放许可证中的一个设备名额。"
+           }
+         }
+       }
+@@ -26473,19 +26683,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Diese Datei enthält kein gültiges VoiceInk-Wörterbuch."
++            "value" : "Diese Datei enthält kein gültiges Voix-Wörterbuch."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Ce fichier ne contient pas de dictionnaire VoiceInk valide."
++            "value" : "Ce fichier ne contient pas de dictionnaire Voix valide."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "此文件不包含有效的 VoiceInk 词典。"
++            "value" : "此文件不包含有效的 Voix 词典。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "This file does not contain a valid Voix dictionary."
+           }
+         }
+       }
+@@ -26933,19 +27149,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aufnahme umschalten"
++            "value" : "Voix-Aufnahme umschalten"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Basculer l'enregistreur VoiceInk"
++            "value" : "Basculer l'enregistreur Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "切换 VoiceInk 录音器"
++            "value" : "切换 Voix 录音器"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Toggle Voix Recorder"
+           }
+         }
+       }
+@@ -27584,19 +27806,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Probiere ein paar kurze Beispiele aus und sieh dir an, wie VoiceInk funktioniert."
++            "value" : "Probiere ein paar kurze Beispiele aus und sieh dir an, wie Voix funktioniert."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Essayez quelques courts échantillons et voyez comment fonctionne VoiceInk avant de commencer."
++            "value" : "Essayez quelques courts échantillons et voyez comment fonctionne Voix avant de commencer."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "开始之前，先试几个简短的示例，看看 VoiceInk 是如何工作的。"
++            "value" : "开始之前，先试几个简短的示例，看看 Voix 是如何工作的。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Try a few short samples and see how Voix works before you start."
+           }
+         }
+       }
+@@ -27722,7 +27950,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Verwandle deine gesprochene Notiz mit VoiceInk in einen sauberen E-Mail-Entwurf."
++            "value" : "Verwandle deine gesprochene Notiz mit Voix in einen sauberen E-Mail-Entwurf."
+           }
+         },
+         "fr" : {
+@@ -27734,7 +27962,7 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "用 VoiceInk 把你的口述整理成整洁的邮件草稿。"
++            "value" : "用 Voix 把你的口述整理成整洁的邮件草稿。"
+           }
+         }
+       }
+@@ -28086,19 +28314,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk jetzt nutzen."
++            "value" : "Voix jetzt nutzen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Utilisez VoiceInk maintenant."
++            "value" : "Utilisez Voix maintenant."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "立即使用 VoiceInk。"
++            "value" : "立即使用 Voix。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Use Voix now."
+           }
+         }
+       }
+@@ -28694,19 +28928,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk"
++            "value" : "Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix"
+           }
+         }
+       }
+@@ -28718,19 +28958,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk %@"
++            "value" : "Voix %@"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk %@"
++            "value" : "Voix %@"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk %@"
++            "value" : "Voix %@"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix %@"
+           }
+         }
+       }
+@@ -28740,19 +28986,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-App ist nicht verfügbar"
++            "value" : "Voix-App ist nicht verfügbar"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "L'application VoiceInk n'est pas disponible"
++            "value" : "L'application Voix n'est pas disponible"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk App 不可用"
++            "value" : "Voix App 不可用"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix app is not available"
+           }
+         }
+       }
+@@ -28764,19 +29016,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk lernt automatisch aus deinen Korrekturen, um die Transkriptionsgenauigkeit mit der Zeit zu verbessern. Die automatische Wörterbucherweiterung verwendet deinen derzeit konfigurierten KI-Anbieter und dein KI-Modell. Du kannst beides jederzeit in den Wörterbucheinstellungen ändern."
++            "value" : "Voix lernt automatisch aus deinen Korrekturen, um die Transkriptionsgenauigkeit mit der Zeit zu verbessern. Die automatische Wörterbucherweiterung verwendet deinen derzeit konfigurierten KI-Anbieter und dein KI-Modell. Du kannst beides jederzeit in den Wörterbucheinstellungen ändern."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk apprend automatiquement des corrections que vous apportez pour améliorer la précision de la transcription au fil du temps. Dictionary Auto Learn utilise votre fournisseur d'IA et votre modèle d'IA actuellement configurés. Vous pouvez les modifier à tout moment dans les paramètres du dictionnaire."
++            "value" : "Voix apprend automatiquement des corrections que vous apportez pour améliorer la précision de la transcription au fil du temps. Dictionary Auto Learn utilise votre fournisseur d'IA et votre modèle d'IA actuellement configurés. Vous pouvez les modifier à tout moment dans les paramètres du dictionnaire."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 会自动学习你所做的更正，从而逐步提高转录准确度。词典自动学习会使用你当前配置的 AI 提供商和 AI 模型。你可以随时在“词典”设置中更改它们。"
++            "value" : "Voix 会自动学习你所做的更正，从而逐步提高转录准确度。词典自动学习会使用你当前配置的 AI 提供商和 AI 模型。你可以随时在“词典”设置中更改它们。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix automatically learns from the corrections you make to improve transcription accuracy over time. Dictionary Auto Learn uses your currently configured AI provider and AI model. You can change them anytime in Dictionary Settings."
+           }
+         }
+       }
+@@ -28787,19 +29045,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk wechselt automatisch in diesen Modus, abhängig von der verwendeten App oder Website oder wenn du während der Aufnahme ein Auslösewort sagst."
++            "value" : "Voix wechselt automatisch in diesen Modus, abhängig von der verwendeten App oder Website oder wenn du während der Aufnahme ein Auslösewort sagst."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk passe automatiquement à ce mode selon l’application ou le site web que vous utilisez, ou lorsque vous prononcez un mot déclencheur pendant l’enregistrement."
++            "value" : "Voix passe automatiquement à ce mode selon l’application ou le site web que vous utilisez, ou lorsque vous prononcez un mot déclencheur pendant l’enregistrement."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 会根据你正在使用的 App 或网站自动切换到此模式，也会在你录音时说出触发词后切换。"
++            "value" : "Voix 会根据你正在使用的 App 或网站自动切换到此模式，也会在你录音时说出触发词后切换。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix automatically switches to this mode based on the app or website you're using, or when you say a trigger word during recording."
+           }
+         }
+       }
+@@ -28809,19 +29073,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk erkennt automatisch, woran du arbeitest, und wählt deine bevorzugte Konfiguration aus. Du kannst dies jederzeit anpassen, indem du Modi bearbeitest oder neue erstellst."
++            "value" : "Voix erkennt automatisch, woran du arbeitest, und wählt deine bevorzugte Konfiguration aus. Du kannst dies jederzeit anpassen, indem du Modi bearbeitest oder neue erstellst."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk comprend automatiquement avec quoi vous travaillez et sélectionne votre configuration préférée. Vous pouvez toujours configurer cela en modifiant ou en créant de nouveaux modes."
++            "value" : "Voix comprend automatiquement avec quoi vous travaillez et sélectionne votre configuration préférée. Vous pouvez toujours configurer cela en modifiant ou en créant de nouveaux modes."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 会自动识别你正在处理的内容，并选用你偏好的设置。你随时可以通过编辑或创建新模式来进行配置。"
++            "value" : "Voix 会自动识别你正在处理的内容，并选用你偏好的设置。你随时可以通过编辑或创建新模式来进行配置。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix automatically understands what you are working with and selects your preferred setup. You can always configure this by editing or creating new modes."
+           }
+         }
+       }
+@@ -28831,19 +29101,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk kann anhand der verwendeten App und der konfigurierten Regeln den passenden Modus auswählen."
++            "value" : "Voix kann anhand der verwendeten App und der konfigurierten Regeln den passenden Modus auswählen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk peut sélectionner le bon mode à partir de l'application que vous utilisez et des règles que vous configurez."
++            "value" : "Voix peut sélectionner le bon mode à partir de l'application que vous utilisez et des règles que vous configurez."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 可以根据你正在使用的 App 和你配置的规则选择合适的模式。"
++            "value" : "Voix 可以根据你正在使用的 App 和你配置的规则选择合适的模式。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix can select the right mode from the app you are using and the rules you configure."
+           }
+         }
+       }
+@@ -28853,19 +29129,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk konnte nicht zu einem anderen Mikrofon wechseln."
++            "value" : "Voix konnte nicht zu einem anderen Mikrofon wechseln."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk n'a pas pu passer à un autre microphone."
++            "value" : "Voix n'a pas pu passer à un autre microphone."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 无法切换到其他麦克风。"
++            "value" : "Voix 无法切换到其他麦克风。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix could not switch to another microphone."
+           }
+         }
+       }
+@@ -28875,19 +29157,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk konnte nicht auf den Speicherort zugreifen. Deine Transkriptionen werden nicht zwischen Sitzungen gespeichert."
++            "value" : "Voix konnte nicht auf den Speicherort zugreifen. Deine Transkriptionen werden nicht zwischen Sitzungen gespeichert."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk n'a pas pu accéder à son emplacement de stockage. Vos transcriptions ne seront pas enregistrées entre les sessions."
++            "value" : "Voix n'a pas pu accéder à son emplacement de stockage. Vos transcriptions ne seront pas enregistrées entre les sessions."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 无法访问其存储位置。你的转写记录将无法跨会话存储。"
++            "value" : "Voix 无法访问其存储位置。你的转写记录将无法跨会话存储。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix couldn't access its storage location. Your transcriptions will not be saved between sessions."
+           }
+         }
+       }
+@@ -28899,19 +29187,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk konnte nicht auf den macOS-Schlüsselbund zugreifen. Beende VoiceInk und öffne die App erneut. Falls das Problem weiterhin besteht, starte deinen Mac neu."
++            "value" : "Voix konnte nicht auf den macOS-Schlüsselbund zugreifen. Beende Voix und öffne die App erneut. Falls das Problem weiterhin besteht, starte deinen Mac neu."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk n'a pas pu accéder au trousseau macOS. Quittez et rouvrez VoiceInk. Si le problème persiste, redémarrez votre Mac."
++            "value" : "Voix n'a pas pu accéder au trousseau macOS. Quittez et rouvrez VoiceInk. Si le problème persiste, redémarrez votre Mac."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 无法访问 macOS 钥匙串。请退出并重新打开 VoiceInk。如果问题仍然存在，请重新启动 Mac。"
++            "value" : "Voix 无法访问 macOS 钥匙串。请退出并重新打开 Voix。如果问题仍然存在，请重新启动 Mac。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix couldn't access the macOS Keychain. Quit and reopen VoiceInk. If the problem continues, restart your Mac."
+           }
+         }
+       }
+@@ -28921,19 +29215,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk konnte die gespeicherte Lizenz nicht entfernen. Bitte versuche es erneut."
++            "value" : "Voix konnte die gespeicherte Lizenz nicht entfernen. Bitte versuche es erneut."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk n'a pas pu supprimer la licence enregistrée. Veuillez réessayer."
++            "value" : "Voix n'a pas pu supprimer la licence enregistrée. Veuillez réessayer."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 无法移除已保存的许可证。请重试。"
++            "value" : "Voix 无法移除已保存的许可证。请重试。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix couldn't remove the saved license. Please try again."
+           }
+         }
+       }
+@@ -28943,19 +29243,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk konnte die Lizenz nicht speichern. Bitte versuche es erneut."
++            "value" : "Voix konnte die Lizenz nicht speichern. Bitte versuche es erneut."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk n'a pas pu enregistrer la licence. Veuillez réessayer."
++            "value" : "Voix n'a pas pu enregistrer la licence. Veuillez réessayer."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 无法保存许可证。请重试。"
++            "value" : "Voix 无法保存许可证。请重试。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix couldn't save the license. Please try again."
+           }
+         }
+       }
+@@ -28967,19 +29273,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk konnte den Testzeitraum nicht starten, da der macOS-Schlüsselbund nicht verfügbar ist. Beende VoiceInk und öffne die App erneut. Falls das Problem weiterhin besteht, starte deinen Mac neu."
++            "value" : "Voix konnte den Testzeitraum nicht starten, da der macOS-Schlüsselbund nicht verfügbar ist. Beende Voix und öffne die App erneut. Falls das Problem weiterhin besteht, starte deinen Mac neu."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk n'a pas pu démarrer la version d'essai car le trousseau macOS n'est pas disponible. Quittez et rouvrez VoiceInk. Si le problème persiste, redémarrez votre Mac."
++            "value" : "Voix n'a pas pu démarrer la version d'essai car le trousseau macOS n'est pas disponible. Quittez et rouvrez VoiceInk. Si le problème persiste, redémarrez votre Mac."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 无法开始试用，因为 macOS 钥匙串不可用。请退出并重新打开 VoiceInk。如果问题仍然存在，请重新启动 Mac。"
++            "value" : "Voix 无法开始试用，因为 macOS 钥匙串不可用。请退出并重新打开 Voix。如果问题仍然存在，请重新启动 Mac。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix couldn't start the trial because the macOS Keychain is unavailable. Quit and reopen VoiceInk. If the problem continues, restart your Mac."
+           }
+         }
+       }
+@@ -28991,19 +29303,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Wirkungsübersicht"
++            "value" : "Voix-Wirkungsübersicht"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Résumé de l’impact de VoiceInk"
++            "value" : "Résumé de l’impact de Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 成效概览"
++            "value" : "Voix 成效概览"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix impact summary"
+           }
+         }
+       }
+@@ -29013,19 +29331,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Einblicke"
++            "value" : "Voix-Einblicke"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Informations sur VoiceInk"
++            "value" : "Informations sur Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 使用分析"
++            "value" : "Voix 使用分析"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Insights"
+           }
+         }
+       }
+@@ -29035,19 +29359,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk ist auch Open Source, sodass du jede Codezeile einsehen kannst."
++            "value" : "Voix ist auch Open Source, sodass du jede Codezeile einsehen kannst."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk est également open source, vous pouvez donc inspecter chaque ligne de code."
++            "value" : "Voix est également open source, vous pouvez donc inspecter chaque ligne de code."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 还是开源软件，你可以查看每一行代码。"
++            "value" : "Voix 还是开源软件，你可以查看每一行代码。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix is also open source, so you can inspect every single line of code."
+           }
+         }
+       }
+@@ -29057,19 +29387,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk erkennt den Kontext"
++            "value" : "Voix erkennt den Kontext"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk est contextuel"
++            "value" : "Voix est contextuel"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 支持上下文感知"
++            "value" : "Voix 支持上下文感知"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix is Context-Aware"
+           }
+         }
+       }
+@@ -29079,19 +29415,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk erkennt den Kontext."
++            "value" : "Voix erkennt den Kontext."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk est sensible au contexte."
++            "value" : "Voix est sensible au contexte."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 支持上下文感知。"
++            "value" : "Voix 支持上下文感知。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix is context-aware."
+           }
+         }
+       }
+@@ -29101,19 +29443,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk ist Open Source"
++            "value" : "Voix ist Open Source"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk est Open Source"
++            "value" : "Voix est Open Source"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 是开源软件"
++            "value" : "Voix 是开源软件"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix is Open Source"
+           }
+         }
+       }
+@@ -29123,19 +29471,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk ist standardmäßig privat"
++            "value" : "Voix ist standardmäßig privat"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk est privé par défaut"
++            "value" : "Voix est privé par défaut"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 默认保护隐私"
++            "value" : "Voix 默认保护隐私"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix is private by default"
+           }
+         }
+       }
+@@ -29145,19 +29499,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk ist standardmäßig privat. Keine Daten verlassen dein Gerät, sofern du dem nicht zustimmst."
++            "value" : "Voix ist standardmäßig privat. Keine Daten verlassen dein Gerät, sofern du dem nicht zustimmst."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk est privé par défaut. Aucune donnée ne quitte votre appareil à moins que vous ne vous y inscriviez."
++            "value" : "Voix est privé par défaut. Aucune donnée ne quitte votre appareil à moins que vous ne vous y inscriviez."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 默认保护隐私。除非你主动选择，否则任何数据都不会离开你的设备。"
++            "value" : "Voix 默认保护隐私。除非你主动选择，否则任何数据都不会离开你的设备。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix is private by default. No data leaves your device unless you opt in."
+           }
+         }
+       }
+@@ -29167,7 +29527,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Modi"
++            "value" : "Voix-Modi"
+           }
+         },
+         "fr" : {
+@@ -29179,7 +29539,13 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 模式"
++            "value" : "Voix 模式"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Modes"
+           }
+         }
+       }
+@@ -29189,19 +29555,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Modi umfassen Diktat, Verbesserung, E-Mail, Assistent, Umschreiben, Fragen, Zusammenfassen und Übersetzen."
++            "value" : "Voix-Modi umfassen Diktat, Verbesserung, E-Mail, Assistent, Umschreiben, Fragen, Zusammenfassen und Übersetzen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Les modes VoiceInk incluent Dictée, Améliorer, E-mail, Assistant, Réécriture, Demander, Résumer et Traduire."
++            "value" : "Les modes Voix incluent Dictée, Améliorer, E-mail, Assistant, Réécriture, Demander, Résumer et Traduire."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 的模式包括听写、润色、邮件、助手、改写、提问、总结和翻译。"
++            "value" : "Voix 的模式包括听写、润色、邮件、助手、改写、提问、总结和翻译。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix modes include Dictation, Enhance, Email, Assistant, Rewrite, Ask, Summarize, and Translate."
+           }
+         }
+       }
+@@ -29213,19 +29585,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk benötigt mindestens einen Modus zum Aufnehmen. Erstelle einen, um mit dem Diktieren zu beginnen."
++            "value" : "Voix benötigt mindestens einen Modus zum Aufnehmen. Erstelle einen, um mit dem Diktieren zu beginnen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk a besoin d'au moins un mode pour enregistrer. Créez-en un pour commencer à dicter."
++            "value" : "Voix a besoin d'au moins un mode pour enregistrer. Créez-en un pour commencer à dicter."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 至少需要一个模式才能录音。创建一个模式即可开始听写。"
++            "value" : "Voix 至少需要一个模式才能录音。创建一个模式即可开始听写。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix needs at least one mode to record. Create one to start dictating."
+           }
+         }
+       }
+@@ -29235,19 +29613,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Pro"
++            "value" : "Voix Pro"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Pro"
++            "value" : "Voix Pro"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Pro"
++            "value" : "Voix Pro"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Pro"
+           }
+         }
+       }
+@@ -29259,19 +29643,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Fortschritt"
++            "value" : "Voix-Fortschritt"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Progression de VoiceInk"
++            "value" : "Progression de Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 进度"
++            "value" : "Voix 进度"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix progress"
+           }
+         }
+       }
+@@ -29281,19 +29671,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk liest sichtbare Bildschirminhalte, um die Genauigkeit der Transkripte zu verbessern."
++            "value" : "Voix liest sichtbare Bildschirminhalte, um die Genauigkeit der Transkripte zu verbessern."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk lit le contenu visible de l'écran pour améliorer la précision des transcriptions."
++            "value" : "Voix lit le contenu visible de l'écran pour améliorer la précision des transcriptions."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 会读取屏幕上的可见内容，以提高转写的准确性。"
++            "value" : "Voix 会读取屏幕上的可见内容，以提高转写的准确性。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix reads visible screen content to improve the accuracy of transcripts."
+           }
+         }
+       }
+@@ -29303,19 +29699,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aufnahme geschlossen"
++            "value" : "Voix-Aufnahme geschlossen"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Enregistreur VoiceInk rejeté"
++            "value" : "Enregistreur Voix rejeté"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 录音器已关闭"
++            "value" : "Voix 录音器已关闭"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix recorder dismissed"
+           }
+         }
+       }
+@@ -29325,19 +29727,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aufnahme umgeschaltet"
++            "value" : "Voix-Aufnahme umgeschaltet"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Enregistreur VoiceInk activé"
++            "value" : "Enregistreur Voix activé"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "已切换 VoiceInk 录音器"
++            "value" : "已切换 Voix 录音器"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix recorder toggled"
+           }
+         }
+       }
+@@ -29347,19 +29755,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk-Aufnahmedienst ist nicht verfügbar"
++            "value" : "Voix-Aufnahmedienst ist nicht verfügbar"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Le service d'enregistrement VoiceInk n'est pas disponible"
++            "value" : "Le service d'enregistrement Voix n'est pas disponible"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 录音服务不可用"
++            "value" : "Voix 录音服务不可用"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix recording service is not available"
+           }
+         }
+       }
+@@ -29369,19 +29783,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine konnte die Verbesserung nicht abschließen."
++            "value" : "Voix Refine konnte die Verbesserung nicht abschließen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine n'a pas pu terminer l'amélioration."
++            "value" : "Voix Refine n'a pas pu terminer l'amélioration."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 无法完成润色。"
++            "value" : "Voix Refine 无法完成润色。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Refine could not complete the enhancement."
+           }
+         }
+       }
+@@ -29391,19 +29811,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine konnte das Modell nicht vorbereiten."
++            "value" : "Voix Refine konnte das Modell nicht vorbereiten."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine n'a pas pu préparer le modèle."
++            "value" : "Voix Refine n'a pas pu préparer le modèle."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 无法准备模型。"
++            "value" : "Voix Refine 无法准备模型。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Refine could not prepare the model."
+           }
+         }
+       }
+@@ -29413,19 +29839,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine wurde nicht heruntergeladen."
++            "value" : "Voix Refine wurde nicht heruntergeladen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine n’est pas téléchargé."
++            "value" : "Voix Refine n’est pas téléchargé."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "尚未下载 VoiceInk Refine。"
++            "value" : "尚未下载 Voix Refine。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Refine is not downloaded."
+           }
+         }
+       }
+@@ -29435,19 +29867,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine unterstützt nur die Transkriptbereinigung."
++            "value" : "Voix Refine unterstützt nur die Transkriptbereinigung."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine prend uniquement en charge le nettoyage des transcriptions."
++            "value" : "Voix Refine prend uniquement en charge le nettoyage des transcriptions."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 仅支持转录文本清理。"
++            "value" : "Voix Refine 仅支持转录文本清理。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Refine only supports transcript cleanup."
+           }
+         }
+       }
+@@ -29457,19 +29895,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine hat eine ungültige Anfrage erhalten."
++            "value" : "Voix Refine hat eine ungültige Anfrage erhalten."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine a reçu une demande non valide."
++            "value" : "Voix Refine a reçu une demande non valide."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 收到了无效请求。"
++            "value" : "Voix Refine 收到了无效请求。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Refine received an invalid request."
+           }
+         }
+       }
+@@ -29479,19 +29923,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine erfordert einen Mac mit Apple-Chip und mindestens 16 GB Arbeitsspeicher."
++            "value" : "Voix Refine erfordert einen Mac mit Apple-Chip und mindestens 16 GB Arbeitsspeicher."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine nécessite un Mac Apple Silicon avec au moins 16 Go de mémoire."
++            "value" : "Voix Refine nécessite un Mac Apple Silicon avec au moins 16 Go de mémoire."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 需要配备 Apple 芯片且内存至少为 16 GB 的 Mac。"
++            "value" : "Voix Refine 需要配备 Apple 芯片且内存至少为 16 GB 的 Mac。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Refine requires an Apple silicon Mac with at least 16 GB of memory."
+           }
+         }
+       }
+@@ -29501,19 +29951,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine hat eine ungültige Antwort zurückgegeben."
++            "value" : "Voix Refine hat eine ungültige Antwort zurückgegeben."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine a renvoyé une réponse non valide."
++            "value" : "Voix Refine a renvoyé une réponse non valide."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk Refine 返回了无效响应。"
++            "value" : "Voix Refine 返回了无效响应。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix Refine returned an invalid response."
+           }
+         }
+       }
+@@ -29523,19 +29979,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk nutzt die Zwischenablage vorübergehend zum Einfügen der Transkription. Wenn aktiviert, wird der frühere Inhalt der Zwischenablage nach der gewählten Verzögerung wiederhergestellt. Wenn deaktiviert, bleibt die Transkription in der Zwischenablage."
++            "value" : "Voix nutzt die Zwischenablage vorübergehend zum Einfügen der Transkription. Wenn aktiviert, wird der frühere Inhalt der Zwischenablage nach der gewählten Verzögerung wiederhergestellt. Wenn deaktiviert, bleibt die Transkription in der Zwischenablage."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk utilise temporairement le presse-papiers pour coller la transcription. Lorsqu'il est activé, il restaure le contenu précédent de votre presse-papiers après le délai sélectionné. Lorsqu'elle est désactivée, la transcription collée reste dans votre presse-papiers."
++            "value" : "Voix utilise temporairement le presse-papiers pour coller la transcription. Lorsqu'il est activé, il restaure le contenu précédent de votre presse-papiers après le délai sélectionné. Lorsqu'elle est désactivée, la transcription collée reste dans votre presse-papiers."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 会临时使用剪贴板来粘贴转写内容。打开后，它会在所选延迟后恢复你之前的剪贴板内容。关闭后，粘贴的转写内容会保留在剪贴板中。"
++            "value" : "Voix 会临时使用剪贴板来粘贴转写内容。打开后，它会在所选延迟后恢复你之前的剪贴板内容。关闭后，粘贴的转写内容会保留在剪贴板中。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix temporarily uses the clipboard to paste transcription. When enabled, it restores your previous clipboard content after the selected delay. When disabled, the pasted transcription stays on your clipboard."
+           }
+         }
+       }
+@@ -29545,19 +30007,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk verwendet Bedienungshilfen, um Transkriptionen direkt in jede App einzugeben."
++            "value" : "Voix verwendet Bedienungshilfen, um Transkriptionen direkt in jede App einzugeben."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk utilise Accessibility pour saisir des transcriptions directement dans n'importe quelle application."
++            "value" : "Voix utilise Accessibility pour saisir des transcriptions directement dans n'importe quelle application."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 使用辅助功能将转写内容直接输入到任何 App 中。"
++            "value" : "Voix 使用辅助功能将转写内容直接输入到任何 App 中。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix uses Accessibility to type transcriptions directly into any app."
+           }
+         }
+       }
+@@ -29567,19 +30035,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk verwendet LLMs, um Transkripte zu verbessern und KI-Aktionen auszuführen. Richte einen API-Schlüssel ein, bevor du fortfährst."
++            "value" : "Voix verwendet LLMs, um Transkripte zu verbessern und KI-Aktionen auszuführen. Richte einen API-Schlüssel ein, bevor du fortfährst."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk utilise des LLM pour améliorer les transcriptions et effectuer des actions d'IA. Configurez une clé API avant de continuer."
++            "value" : "Voix utilise des LLM pour améliorer les transcriptions et effectuer des actions d'IA. Configurez une clé API avant de continuer."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 使用大语言模型润色转写记录并执行 AI 操作。请先设置 API 密钥再继续。"
++            "value" : "Voix 使用大语言模型润色转写记录并执行 AI 操作。请先设置 API 密钥再继续。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix uses LLMs to enhance transcripts and perform AI actions. Set up an API key before continuing."
+           }
+         }
+       }
+@@ -29589,19 +30063,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk verwendet dein Mikrofon, um deine Stimme aufzunehmen."
++            "value" : "Voix verwendet dein Mikrofon, um deine Stimme aufzunehmen."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk utilise votre microphone pour capturer votre voix."
++            "value" : "Voix utilise votre microphone pour capturer votre voix."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "VoiceInk 使用你的麦克风来采集语音。"
++            "value" : "Voix 使用你的麦克风来采集语音。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Voix uses your microphone to capture your voice."
+           }
+         }
+       }
+@@ -29775,7 +30255,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Neu in VoiceInk"
++            "value" : "Neu in Voix"
+           }
+         },
+         "fr" : {
+@@ -29845,19 +30325,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "mit VoiceInk"
++            "value" : "mit Voix"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "avec VoiceInk"
++            "value" : "avec Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "使用 VoiceInk"
++            "value" : "使用 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "with Voix"
+           }
+         }
+       }
+@@ -29869,19 +30355,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "mit VoiceInk in den letzten 30 Tagen"
++            "value" : "mit Voix in den letzten 30 Tagen"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "avec VoiceInk au cours des 30 derniers jours"
++            "value" : "avec Voix au cours des 30 derniers jours"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "过去 30 天使用 VoiceInk"
++            "value" : "过去 30 天使用 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "with Voix over the last 30 days"
+           }
+         }
+       }
+@@ -29893,19 +30385,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "mit VoiceInk diese Woche"
++            "value" : "mit Voix diese Woche"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "avec VoiceInk cette semaine"
++            "value" : "avec Voix cette semaine"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "本周使用 VoiceInk"
++            "value" : "本周使用 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "with Voix this week"
+           }
+         }
+       }
+@@ -29917,19 +30415,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "mit VoiceInk dieses Jahr"
++            "value" : "mit Voix dieses Jahr"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "avec VoiceInk cette année"
++            "value" : "avec Voix cette année"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "今年使用 VoiceInk"
++            "value" : "今年使用 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "with Voix this year"
+           }
+         }
+       }
+@@ -29941,19 +30445,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "mit VoiceInk heute"
++            "value" : "mit Voix heute"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "avec VoiceInk aujourd'hui"
++            "value" : "avec Voix aujourd'hui"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "今天使用 VoiceInk"
++            "value" : "今天使用 Voix"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "with Voix today"
+           }
+         }
+       }
+@@ -30381,19 +30891,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Du hast %@ mit VoiceInk gespart"
++            "value" : "Du hast %@ mit Voix gespart"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Vous avez enregistré %@ avec VoiceInk"
++            "value" : "Vous avez enregistré %@ avec Voix"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "你已使用 VoiceInk 节省了 %@"
++            "value" : "你已使用 Voix 节省了 %@"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "You have saved %@ with Voix"
+           }
+         }
+       }
+@@ -30636,7 +31152,7 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Die Sprachänderung wird vollständig wirksam, nachdem du VoiceInk beendet und erneut geöffnet hast."
++            "value" : "Die Sprachänderung wird vollständig wirksam, nachdem du Voix beendet und erneut geöffnet hast."
+           }
+         },
+         "fr" : {
+@@ -30648,7 +31164,7 @@
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "退出并重新打开 VoiceInk 后，语言更改才会完全生效。"
++            "value" : "退出并重新打开 Voix 后，语言更改才会完全生效。"
+           }
+         }
+       }
+@@ -30659,19 +31175,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Dein Lizenzschlüssel wurde verifiziert. VoiceInk ist auf diesem Mac einsatzbereit."
++            "value" : "Dein Lizenzschlüssel wurde verifiziert. Voix ist auf diesem Mac einsatzbereit."
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Votre clé de licence est vérifiée. VoiceInk est prêt à être utilisé sur ce Mac."
++            "value" : "Votre clé de licence est vérifiée. Voix est prêt à être utilisé sur ce Mac."
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "你的许可证密钥已通过验证。VoiceInk 已可在这台 Mac 上使用。"
++            "value" : "你的许可证密钥已通过验证。Voix 已可在这台 Mac 上使用。"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Your license key is verified. Voix is ready to use on this Mac."
+           }
+         }
+       }
+@@ -30773,19 +31295,25 @@
+         "de" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Deine Testversion ist beendet. Upgrade auf VoiceInk Pro unter %@"
++            "value" : "Deine Testversion ist beendet. Upgrade auf Voix Pro unter %@"
+           }
+         },
+         "fr" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "Votre essai est terminé. Mise à niveau vers VoiceInk Pro sur %@"
++            "value" : "Votre essai est terminé. Mise à niveau vers Voix Pro sur %@"
+           }
+         },
+         "zh-Hans" : {
+           "stringUnit" : {
+             "state" : "translated",
+-            "value" : "你的试用已结束。请前往 %@ 升级到 VoiceInk Pro"
++            "value" : "你的试用已结束。请前往 %@ 升级到 Voix Pro"
++          }
++        },
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Your trial has ended. Upgrade to Voix Pro at %@"
+           }
+         }
+       }
+@@ -30816,4 +31344,4 @@
+     }
+   },
+   "version" : "1.1"
+-}
+\ No newline at end of file
++}

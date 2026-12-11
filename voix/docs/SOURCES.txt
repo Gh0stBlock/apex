@@ -1,0 +1,41 @@
+VOIX: LICENSE, SOURCE CODE AND THIRD-PARTY NOTICES
+==================================================
+
+Voix is VoiceInk, the open-source macOS dictation app by Prakash Joshi Pax,
+built from source and renamed. VoiceInk is licensed under the GNU General
+Public License v3 (see LICENSE-GPLv3.txt). Voix is distributed under the
+same license, free of charge, with no warranty.
+
+Upstream project
+  https://github.com/Beingpax/VoiceInk
+  commit 5628765e92f7630ecdeb9a09f798fbd80b76b243 (2026-10-13)
+
+Changes made for Voix (all in voix.patch)
+  - App name "Voix", bundle identifier com.apex.voix, and the user-visible
+    strings say "Voix" instead of "VoiceInk".
+  - Update feed URL changed so the build never replaces itself with the
+    official VoiceInk release.
+  - Built with the LOCAL_BUILD configuration that the upstream project
+    provides for self-builds (see its BUILDING.md and LocalBuild.xcconfig),
+    ad-hoc signed.
+
+Complete corresponding source
+  voix-source.tar.gz contains the full VoiceInk source tree exactly as it
+  was compiled for this build (upstream commit + voix.patch applied).
+  Swift package dependencies are pinned in
+  VoiceInk.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+  and whisper.cpp (commit 0c7be696371069e0baa2515ed7aa08d5a5473aa6) is built
+  with its build-xcframework.sh. build.sh (the exact build and packaging
+  script) and models.py (pinned model revisions and hashes) are included.
+
+Speech models included in the installer
+  - Parakeet Ultra by Moondream, a post-training of NVIDIA Parakeet TDT
+    0.6B v3, licensed CC BY 4.0
+    (https://huggingface.co/moondream/parakeet-ultra,
+    https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3). Core ML conversion
+    by FluidInference (https://huggingface.co/FluidInference/parakeet-ultra-coreml,
+    revision 95eaa59a39d4394f047a4dc5cce480388a60d1b6, CC BY 4.0) for the
+    FluidAudio library (Apache 2.0).
+  - Silero VAD by Silero Team, MIT license, Core ML conversion by
+    FluidInference (https://huggingface.co/FluidInference/silero-vad-coreml,
+    revision b419383c55c110e2c9271fa6ee0ea83d03c70d96).

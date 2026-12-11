@@ -1,0 +1,52 @@
+.sidebar-top { position: relative; }
+.apex-chats-toggle { position: absolute; top: 8px; right: 12px; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 7px; font-size: 11.5px; color: var(--muted); transition: background-color 120ms ease, color 120ms ease; }
+.apex-chats-toggle:hover, .apex-chats-toggle[aria-expanded="true"] { color: var(--text); background: var(--active); }
+.apex-chats-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.apex-chats-toggle .dot.working, .apex-chat-tabs .dot.working { background: var(--accent); }
+
+/* The panel grows out of its button and shrinks back into it. Only transform and opacity move. */
+.apex-chats.popover { position: fixed; left: 10px; top: 43px; z-index: 40; display: flex; flex-direction: column; width: min(720px, calc(100vw - 20px)); height: min(700px, calc(100dvh - 55px)); max-height: calc(100dvh - 55px); padding: 0; overflow: hidden; border-radius: 14px; background: var(--bg); -webkit-app-region: no-drag; transform-origin: var(--apex-chats-origin, 24px) 0; animation: apex-chats-in 200ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+.apex-chats.popover[data-state="closing"] { animation: apex-chats-out 140ms cubic-bezier(0.4, 0, 1, 1) both; pointer-events: none; }
+@keyframes apex-chats-in { from { opacity: 0; transform: translateY(-6px) scale(0.97); } }
+@keyframes apex-chats-out { to { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+
+/* Same frame as a conversation's own header: 52 px, one hairline, the account on the right. */
+.apex-chats-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 52px; flex-shrink: 0; padding: 0 10px 0 14px; border-bottom: 1px solid var(--border); }
+.apex-chat-tabs { display: flex; gap: 2px; min-width: 0; padding: 3px; border-radius: 9px; background: var(--hover); }
+.apex-chat-tabs > button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 5px 12px; border-radius: 7px; color: var(--muted); font-size: 12.5px; white-space: nowrap; transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease; }
+.apex-chat-tabs > button:hover { color: var(--text); }
+.apex-chat-tabs > button[aria-selected="true"] { background: var(--bg); color: var(--text); font-weight: 600; box-shadow: 0 0 0 1px var(--border), 0 1px 2px var(--active); }
+.apex-chat-tabs > button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.apex-chats-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.apex-chat-account { min-width: 0; margin-right: 4px; }
+.apex-chat-account > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.apex-chat-content { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.apex-chat-context { display: flex; align-items: center; min-width: 0; padding: 6px 18px 0; }
+.apex-chat-context .conv-path:hover { color: var(--muted); }
+.apex-chats .conversation { position: relative; flex: 1; min-height: 0; animation: apex-chat-swap 160ms ease-out both; }
+@keyframes apex-chat-swap { from { opacity: 0; } }
+.apex-chats .messages-inner { max-width: 100%; padding: 14px 22px 18px; }
+.apex-chats .composer-wrap { max-width: none; padding: 0 14px 14px; flex-shrink: 0; max-height: 55%; overflow-y: auto; }
+.apex-chats .composer textarea { max-height: min(180px, 25vh); }
+.apex-chats .conversation-status { padding-inline: 18px; }
+
+.apex-chat-empty, .apex-chat-notice { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; padding: 24px; text-align: center; color: var(--muted); }
+.apex-chat-empty { min-height: 180px; }
+.apex-chat-empty strong { font-size: 17px; color: var(--text); font-weight: 500; }
+.apex-chat-empty span { font-size: 12px; }
+.apex-chat-notice { flex: 1; }
+.apex-chat-notice > div { display: flex; gap: 8px; }
+.apex-chat-spinner { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--border-strong); border-top-color: var(--muted); animation: apex-chat-spin 700ms linear infinite; }
+@keyframes apex-chat-spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 560px) {
+  .apex-chat-account { display: none; }
+  .apex-chat-tabs > button { padding-inline: 9px; }
+  .apex-chats .composer-wrap { padding-inline: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .apex-chats.popover, .apex-chats.popover[data-state="closing"], .apex-chats .conversation { animation: none; }
+  .apex-chats-toggle, .apex-chat-tabs > button { transition: none; }
+  .apex-chat-spinner { animation-duration: 2s; }
+}

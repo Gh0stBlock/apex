@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""Launch a task in a Google Antigravity Remote Agents cloud project.
+
+Uses the unmodified official Antigravity CLI with `--remote-agent` under a pseudo-terminal
+(`--remote-agent` has no `--print` mode): the screen is emulated (vt_screen.py) and the report is
+read between two marker lines. Runs from a neutral empty directory so local `.env*` files and
+secrets never leave the machine.
+
+Accounts and projects come from the Google accounts registry (settings `google.accountsFile`,
+default `<stateDir>/google-accounts.json`; shape in `google-accounts.example.json`).
+
+Multi-account isolation:
+- Detects the active Google account from `ANTIGRAVITY_APP_DATA_DIR` when the CLI runs inside a
+  desktop shell that keeps one profile per account (`.../google-accounts/<id>/home/...`), else
+  uses the registry's `defaultAccount`, else its only account; `--account <id|label|email>` wins.
+- Sets `HOME` to the account's isolated mirror HOME (`mirrorHome`) or the real HOME, and strips
+  the parent's `ANTIGRAVITY_*` session variables.
+- Fails closed if the resolved account or project is not in the registry (never silently falls
+  back to another Google account's quota).
+
+CLI binary: `ANTIGRAVITY_BIN`, else settings `google.cliPath` (a glob; the newest semver match
+wins), else `antigravity` on PATH.
+
+Examples:
+  run-in-google-cloud.py --project my-app --branch main "Run the type check and report."
+  run-in-google-cloud.py --account work --project my-app --branch fix/my-pr --prompt-file review.md
+  run-in-google-cloud.py --project my-app --dry-run "Check gates"
+"""
+from __future__ import annotations
+
+import argparse
+import atexit
+import fcntl
+import glob
+import json
+import os
+import pty
+import pwd
+import re
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import termios
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+SCRIPTS_DIR = ROOT.parent
+for _p in (ROOT, SCRIPTS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from ship_config import load_config  # noqa: E402
+from vt_screen import VTScreen  # noqa: E402
+
+NEUTRAL_CWD = Path("/tmp/ship-google-launch")
+
+
+def registry_path() -> Path:
+    """The Google accounts registry named by the /ship settings (read at call time, never cached here)."""
+    return Path(load_config()["google"]["accountsFile"])
+
+
+def tasks_dir() -> Path:
+    return Path(load_config()["tasksDir"]) / "google"
+
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+GOOGLE_ACCOUNT_DIR_RE = re.compile(r"/google-accounts/([^/]+)/home(?:/|$)", re.I)
+ACTIVE_TUI_RE = re.compile(
+    r"esc to cancel|Managing subagents|Setting up environment|Cloning repositor"
+    r"|\b[1-9]\d*\s+task\(s\)\s+·\s+/tasks",
+    re.I,
+)
+SPINNER_ACTIVE_RE = re.compile(r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s*(?:Working|Generating|Thinking|Running|Managing|Cloning|Setting up)")
+# Strictly anchored to the 2-line Antigravity CLI stream-drop banner so echoed prompts/diffs never trigger it.
+LOST_CONNECTION_RE = re.compile(
+    r"^[ \t]*⚠\ufe0f?[ \t]+Lost connection to agent updates[ \t]*\n[ \t]*⎿[ \t]+Stopped receiving updates for this conversation\b",
+    re.M,
+)
+SEMVER_DIR_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
+
+PTY_ROWS = 600
+PTY_COLS = 220
+
+_active_procs_lock = threading.Lock()
+_active_procs: dict[int, subprocess.Popen] = {}
+_shutting_down = threading.Event()
+
+
+def _snapshot_active_procs() -> list[tuple[int, subprocess.Popen]]:
+    for _ in range(5):
+        try:
+            return list(_active_procs.items())
+        except RuntimeError:
+            continue
+    return []
+
+
+def terminate_active_tasks(grace_s: float = 1.5, *, shutting_down: bool = False) -> None:
+    """Terminate all active child antigravity process groups (safe from atexit and signal handlers)."""
+    if shutting_down:
+        _shutting_down.set()
+    items = _snapshot_active_procs()
+    if not items:
+        return
+    alive: list[tuple[int, subprocess.Popen]] = []
+    for pid, proc in items:
+        if proc.poll() is not None:
+            _active_procs.pop(pid, None)
+            continue
+        try:
+            os.killpg(pid, signal.SIGTERM)
+            alive.append((pid, proc))
+        except (ProcessLookupError, PermissionError):
+            _active_procs.pop(pid, None)
+    if alive and grace_s > 0:
+        deadline = time.monotonic() + grace_s
+        while alive and time.monotonic() < deadline:
+            still: list[tuple[int, subprocess.Popen]] = []
+            for pid, proc in alive:
+                if proc.poll() is None:
+                    still.append((pid, proc))
+                else:
+                    _active_procs.pop(pid, None)
+            alive = still
+            if alive:
+                time.sleep(0.05)
+    for pid, proc in alive:
+        if proc.poll() is None:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        _active_procs.pop(pid, None)
+
+
+def _cleanup_on_signal(signum: int, _frame: object) -> None:
+    terminate_active_tasks(shutting_down=True)
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
+
+
+def install_signal_cleanup() -> None:
+    try:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(signum, _cleanup_on_signal)
+    except ValueError:
+        pass  # not the main thread
+
+
+atexit.register(terminate_active_tasks)
+
+
+@dataclass
+class RemoteTaskResult:
+    status: str  # COMPLETED | LOST_CONNECTION | NEEDS_FIRST_RUN_SETUP | INCOMPLETE
+    account_id: str
+    account_label: str
+    account_email: str
+    project_key: str
+    project_id: str
+    cloud_url: str
+    log_path: Path
+    report: str | None
+    full_text: str
+
+
+def _antigravity_semver_key(bin_path: str) -> tuple[int, int, int, int, tuple[tuple[int, int, str], ...], str]:
+    p = Path(bin_path)
+    for part in reversed(p.parts):
+        m = SEMVER_DIR_RE.match(part)
+        if m:
+            major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            pre = m.group(4)
+            is_stable = 1 if pre is None else 0
+            pre_parts = (
+                tuple((0, int(tok), "") if tok.isdigit() else (1, 0, tok) for tok in pre.split("."))
+                if pre
+                else ()
+            )
+            return (major, minor, patch, is_stable, pre_parts, bin_path)
+    nums = tuple(int(part) for part in re.findall(r"\d+", p.parent.parent.name))
+    major, minor, patch = (nums + (0, 0, 0))[:3]
+    return (major, minor, patch, 0, (), bin_path)
+
+
+def has_lost_connection(text: str) -> bool:
+    return bool(LOST_CONNECTION_RE.search(text or ""))
+
+
+def resolve_task_outcome(
+    rendered: str,
+    *,
+    live_report: str | None,
+    onboarding_required: bool,
+    lost_connection: bool,
+) -> tuple[str, str | None]:
+    """Fail-closed status and report resolution. A dropped stream is never treated as COMPLETED."""
+    if not lost_connection and has_lost_connection(_tui_footer(rendered)):
+        lost_connection = True
+    if onboarding_required:
+        return "NEEDS_FIRST_RUN_SETUP", None
+    if lost_connection:
+        return "LOST_CONNECTION", None
+    final_report = extract_report(rendered, final=True) or live_report
+    if final_report:
+        return "COMPLETED", final_report
+    return "INCOMPLETE", None
+
+
+def find_antigravity_bin(env: dict[str, str] | None = None) -> str:
+    source_env = os.environ if env is None else env
+    explicit = source_env.get("ANTIGRAVITY_BIN", "").strip()
+    if explicit:
+        path = os.path.expanduser(explicit)
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            raise SystemExit(f"ERROR: ANTIGRAVITY_BIN is not an executable file: {path}")
+        return path
+    pattern = str(load_config()["google"].get("cliPath") or "").strip()
+    if pattern:
+        candidates = sorted(
+            (c for c in glob.glob(os.path.expanduser(pattern)) if os.access(c, os.X_OK)),
+            key=_antigravity_semver_key,
+        )
+        if not candidates:
+            raise SystemExit(f"ERROR: settings google.cliPath matches no executable file: {pattern}")
+        return candidates[-1]
+    found = shutil.which("antigravity")
+    if found:
+        return found
+    raise SystemExit(
+        "ERROR: Antigravity CLI not found. Set ANTIGRAVITY_BIN, or google.cliPath in the /ship settings, "
+        "or put `antigravity` on PATH."
+    )
+
+
+def real_user_home() -> str:
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return os.path.expanduser("~")
+
+
+def detect_active_account_id(data: dict, env: dict[str, str] | None = None) -> str:
+    """The account the calling session runs as, or "" when nothing says it.
+
+    A desktop shell that keeps one Antigravity profile per Google account exposes it in
+    `ANTIGRAVITY_APP_DATA_DIR`: `.../google-accounts/<id>/home/...` names the account, and its main
+    profile (`.../antigravity-profile`) is the registry's `defaultAccount`."""
+    source_env = os.environ if env is None else env
+    app_data = source_env.get("ANTIGRAVITY_APP_DATA_DIR", "")
+    match = GOOGLE_ACCOUNT_DIR_RE.search(app_data)
+    if match:
+        return match.group(1)
+    return str(data.get("defaultAccount") or "")
+
+
+def load_account(
+    requested: str | None,
+    registry: Path | None = None,
+    env: dict[str, str] | None = None,
+) -> tuple[str, dict]:
+    registry = registry or registry_path()
+    if not registry.is_file():
+        raise SystemExit(
+            f"ERROR: no Google accounts registry at {registry}. Copy scripts/google/google-accounts.example.json "
+            "there (or set google.accountsFile in the /ship settings) and fill in your account and project."
+        )
+    data = json.loads(registry.read_text("utf-8"))
+    accounts = data.get("accounts")
+    if not isinstance(accounts, dict) or not accounts:
+        raise SystemExit(f"ERROR: {registry} has no `accounts` object (see google-accounts.example.json).")
+
+    selector = (requested or "").strip() or detect_active_account_id(data, env=env)
+    if not selector:
+        if len(accounts) == 1:
+            only = next(iter(accounts))
+            return only, accounts[only]
+        raise SystemExit(
+            f"ERROR: several Google accounts in {registry} and none selected: pass --account <id|label|email> "
+            "or set `defaultAccount`. Refusing to guess."
+        )
+    if selector in accounts:
+        return selector, accounts[selector]
+
+    needle = selector.lower()
+    for acc_id, acc in accounts.items():
+        if (
+            acc_id.lower() == needle
+            or str(acc.get("label", "")).lower() == needle
+            or str(acc.get("email", "")).lower() == needle
+        ):
+            return acc_id, acc
+
+    known = ", ".join(
+        f"{k} ({v.get('label', '')} / {v.get('email', '')})" for k, v in accounts.items()
+    )
+    raise SystemExit(
+        f"ERROR: Google account '{selector}' is not configured in {registry}. "
+        f"Known accounts: {known}. Refusing to fall back to another account."
+    )
+
+
+def load_project(account_id: str, account: dict, name_or_id: str | None = None) -> tuple[str, dict]:
+    projects = account.get("projects", {}) or {}
+    name_or_id = (name_or_id or "").strip() or str(load_config()["google"].get("project") or "").strip()
+    if not name_or_id:
+        if len(projects) == 1:
+            only = next(iter(projects))
+            return only, projects[only]
+        raise SystemExit(
+            f"ERROR: no project selected for Google account {account_id}: pass --project or set google.project "
+            f"in the /ship settings. Configured projects: {', '.join(projects) or '(none)'}."
+        )
+    if name_or_id in projects:
+        return name_or_id, projects[name_or_id]
+    for key, val in projects.items():
+        if val.get("projectId") == name_or_id or val.get("repo") == name_or_id:
+            return key, val
+    if UUID_RE.match(name_or_id):
+        return name_or_id, {
+            "projectId": name_or_id,
+            "repo": "",
+            "url": f"https://antigravity.google.com/remote?project={name_or_id}",
+        }
+    known = ", ".join(projects.keys()) or "(none)"
+    raise SystemExit(
+        f"ERROR: Project '{name_or_id}' is not configured for Google account "
+        f"{account_id} ({account.get('email', '')}) in {registry_path()}. "
+        f"Configured projects: {known}."
+    )
+
+
+def build_child_env(
+    account_id: str,
+    account: dict,
+    *,
+    base_env: dict[str, str] | None = None,
+) -> tuple[dict[str, str], str]:
+    mirror_home = account.get("mirrorHome")
+    real_home = real_user_home()
+    if mirror_home:
+        home_path = Path(mirror_home)
+        if not home_path.is_dir():
+            raise SystemExit(
+                f"ERROR: Isolated mirror HOME for {account_id} does not exist: {home_path}. "
+                "Sign this account in once with the Antigravity CLI run with HOME set to that folder."
+            )
+        target_home = str(home_path)
+    else:
+        target_home = real_home
+
+    isolated = Path(target_home).resolve() != Path(real_home).resolve()
+    source_env = os.environ if base_env is None else base_env
+    env = {
+        k: v
+        for k, v in source_env.items()
+        if not k.startswith("ANTIGRAVITY_")
+    }
+    env["HOME"] = target_home
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
+    env["TERM"] = "xterm-256color"
+    env["COLUMNS"] = str(PTY_COLS)
+    env["LINES"] = str(PTY_ROWS)
+    # An isolated mirror HOME has no ~/Library/Keychains; setting WSL_INTEROP tells the
+    # Antigravity CLI to use file-based token storage directly instead of calling macOS
+    # /usr/bin/security (which opens a modal "Keychain not found" dialog on token refresh).
+    if isolated:
+        env["WSL_INTEROP"] = "disabled"
+    else:
+        env.pop("WSL_INTEROP", None)
+    return env, target_home
+
+
+def build_prompt(task: str, repo: str, branch: str | None) -> str:
+    protected = ", ".join(load_config().get("protectedBranches") or []) or "the base branches"
+    header_lines = [
+        "Google Antigravity Cloud remote task.",
+        f"Hard rules: no secrets or .env* reads; never push to {protected}; never merge or force-push; never push or open a PR unless the task explicitly asks; no em dash (U+2014).",
+    ]
+    if repo:
+        header_lines.append(f"Expected cloned repository: {repo}.")
+    if branch:
+        header_lines.append(
+            f"First, inside the cloned repository, fetch and check out the published branch `{branch}` cleanly "
+            f"(`git fetch origin +refs/heads/{branch}:refs/remotes/origin/{branch} && git checkout -B {branch} origin/{branch}`) before inspecting or running checks. "
+            f"If the branch does not exist on origin, stop and report that immediately."
+        )
+    header_lines.append(
+        "Put your complete final response between the exact standalone marker lines `FINAL_REPORT_START` and `FINAL_REPORT_END`."
+    )
+    return "\n".join(header_lines) + "\n\nTask:\n" + task.strip()
+
+
+REPORT_START_LINE_RE = re.compile(r"^[ \t]*FINAL_REPORT_START[ \t]*$")
+# The TUI can leave a cursor or an emphasis mark glued to the closing marker ("FINAL_REPORT_END*").
+REPORT_END_LINE_RE = re.compile(r"^[ \t]*FINAL_REPORT_END[^\w\n]{0,3}[ \t]*$")
+REPORT_LAST_LINE_RE = re.compile(r"^[ \t]*END OF REPORT[ \t]*$")
+
+
+def _is_prompt_echo(body: str) -> bool:
+    return body == "` and `" or "standalone marker lines" in body or "\nTask:\n" in body
+
+
+# A start line painted over an older line keeps that line's tail ("FINAL_REPORT_START261 : ...").
+REPORT_START_RESIDUE_RE = re.compile(r"^[ \t]*FINAL_REPORT_START")
+
+
+def _report_block(lines: list[str], start: int, stop: int) -> str:
+    """The report between two line numbers, without the draft a repaint left at its head.
+
+    A start line with another line's tail glued to it is no marker of its own (a sentence can begin
+    with the word), but inside a block it is where the model started again: what precedes it there
+    is the draft it gave up."""
+    for i in range(stop - 1, start, -1):
+        if REPORT_START_RESIDUE_RE.match(lines[i]):
+            start = i
+            break
+    return "\n".join(lines[start + 1 : stop]).strip()
+
+
+def extract_report(text: str, final: bool = False) -> str | None:
+    """Extract the last real assistant block bounded by standalone marker lines.
+
+    A block runs from a `FINAL_REPORT_START` line to a `FINAL_REPORT_END` line after it. The TUI
+    repaints while the model writes, so the start line can show twice: the block is taken from the
+    start line nearest its closing line, never from the first one, which would bring the repainted
+    head back inside the report.
+
+    While the task runs (`final` false), a start line with no closing line after it is a report
+    being written: nothing is returned, even when an earlier report is whole on the screen. The
+    model wrote that one, then started again to correct it, and the caller stops the task as soon
+    as it holds a report. Rows under the new start line can still show the old report's last line,
+    so `END OF REPORT` proves nothing yet either.
+
+    Once the task is over (`final` true), the screen will not change: a last report whose closing
+    marker never showed ends on its own last line (`END OF REPORT`), and failing that the last
+    whole report is returned. Without this the caller would keep only the last characters of the
+    screen and lose the head of the report, where the kept findings and the LEDGER line are."""
+    # Leading TUI margin whitespace is allowed on marker lines so indented assistant output matches.
+    lines = text.split("\n")
+    starts = [i for i, line in enumerate(lines) if REPORT_START_LINE_RE.match(line)]
+    ends = [i for i, line in enumerate(lines) if REPORT_END_LINE_RE.match(line)]
+    if not starts:
+        return None
+    last_start = starts[-1]
+    if not any(end > last_start for end in ends):
+        if not final:
+            return None
+        last_line = max(
+            (i for i in range(last_start + 1, len(lines)) if REPORT_LAST_LINE_RE.match(lines[i])), default=None
+        )
+        if last_line is not None:
+            body = _report_block(lines, last_start, last_line + 1)
+            if body and not _is_prompt_echo(body):
+                return body
+    for end in reversed(ends):
+        start = max((i for i in starts if i < end), default=None)
+        if start is None:
+            continue
+        body = _report_block(lines, start, end)
+        if body and not _is_prompt_echo(body):
+            return body
+    return None
+
+
+def _tui_footer(viewport: str, max_lines: int = 35) -> str:
+    lines = [line for line in viewport.splitlines() if line.strip()]
+    return "\n".join(lines[-max_lines:])
+
+
+def _is_tui_active(viewport: str) -> bool:
+    footer = _tui_footer(viewport)
+    return bool(ACTIVE_TUI_RE.search(footer) or SPINNER_ACTIVE_RE.search(footer))
+
+
+def _is_tui_idle(viewport: str) -> bool:
+    footer = _tui_footer(viewport)
+    return "? for shortcuts" in footer and not _is_tui_active(viewport)
+
+
+def run_remote_task(
+    *,
+    task_text: str,
+    account_selector: str | None = None,
+    project: str | None = None,
+    branch: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
+    timeout: int = 900,
+    raw_prompt: bool = False,
+    log_prefix: str | None = None,
+) -> RemoteTaskResult:
+    account_id, account = load_account(account_selector)
+    account_email = account.get("email", "")
+    account_label = account.get("label", account_id)
+    proj_key, proj = load_project(account_id, account, project)
+    project_id = proj["projectId"]
+    repo = proj.get("repo", "")
+    url = proj.get("url", f"https://antigravity.google.com/remote?project={project_id}")
+    binary = find_antigravity_bin()
+    env, _target_home = build_child_env(account_id, account)
+    full_prompt = task_text.strip() if raw_prompt else build_prompt(task_text, repo, branch)
+
+    cmd = [
+        binary,
+        "--remote-agent",
+        "--project",
+        project_id,
+        "--mode",
+        "auto",
+    ]
+    if model:
+        cmd.extend(["--model", model])
+    if effort:
+        cmd.extend(["--effort", effort])
+    cmd.extend(["-i", full_prompt])
+
+    NEUTRAL_CWD.mkdir(parents=True, exist_ok=True)
+    task_dir = tasks_dir()
+    task_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    safe_label = re.sub(r"[^a-zA-Z0-9_-]+", "-", account_label).strip("-").lower() or "google"
+    tag = f"{log_prefix}-" if log_prefix else ""
+    log_path = task_dir / f"{ts}-{os.getpid()}-{tag}{safe_label}-{proj_key}.log"
+
+    if _shutting_down.is_set():
+        raise InterruptedError("Google Cloud launcher is shutting down.")
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", PTY_ROWS, PTY_COLS, 0, 0))
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(NEUTRAL_CWD),
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception:
+        os.close(slave)
+        os.close(master)
+        raise
+    os.close(slave)
+    with _active_procs_lock:
+        _active_procs[proc.pid] = proc
+
+    screen = VTScreen(rows=PTY_ROWS, cols=PTY_COLS)
+    trusted = False
+    onboarding_required = False
+    lost_connection = False
+    saw_active = False
+    saw_subagents = False
+    idle_since: float | None = None
+    report_seen_since: float | None = None
+    report: str | None = None
+    deadline = time.time() + timeout
+
+    try:
+        if _shutting_down.is_set():
+            raise InterruptedError("Google Cloud launcher is shutting down.")
+        while time.time() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.5)
+            now = time.time()
+            if ready:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                screen.feed(chunk)
+                viewport = screen.screen_text()
+                if "Choose your color scheme:" in viewport or "Terms of Service & Data Use" in viewport:
+                    onboarding_required = True
+                    break
+                if has_lost_connection(_tui_footer(viewport)):
+                    lost_connection = True
+                    break
+                if not trusted and "Do you trust the contents of this project?" in viewport:
+                    time.sleep(0.3)
+                    os.write(master, b"\r")
+                    trusted = True
+                if _is_tui_active(viewport):
+                    saw_active = True
+                    idle_since = None
+                    if "Managing subagents" in viewport:
+                        saw_subagents = True
+                full_now = screen.full_text()
+                found = extract_report(full_now)
+                if found:
+                    report = found
+                    if report_seen_since is None:
+                        report_seen_since = now
+                    if _is_tui_idle(viewport):
+                        time.sleep(1.0)
+                        break
+            elif proc.poll() is not None:
+                break
+            else:
+                viewport = screen.screen_text()
+                full_now = screen.full_text()
+                found = extract_report(full_now)
+                if found:
+                    report = found
+                    if report_seen_since is None:
+                        report_seen_since = now
+                    # Wait briefly for TUI to settle on idle, or finish after 4s of silence once markers are intact.
+                    if _is_tui_idle(viewport) or (now - report_seen_since >= 4.0 and not _is_tui_active(viewport)):
+                        break
+                    continue
+
+                if saw_active and _is_tui_idle(viewport):
+                    if idle_since is None:
+                        idle_since = now
+                    # Subagent turns pause at the prompt briefly between reactive wakeups: give generous grace.
+                    grace = 60.0 if saw_subagents else 15.0
+                    if now - idle_since >= grace:
+                        # The task is over: a report without its closing marker is read now, before the tail.
+                        report = extract_report(full_now, final=True)
+                        if not report:
+                            marker = full_now.find("> Google Antigravity Cloud remote task.")
+                            tail_src = full_now[marker:] if marker != -1 else full_now
+                            report = tail_src[-8000:].strip() or None
+                        break
+                else:
+                    idle_since = None
+    finally:
+        for sig, wait in ((signal.SIGINT, 2), (signal.SIGTERM, 3), (signal.SIGKILL, 1)):
+            if proc.poll() is not None:
+                break
+            try:
+                os.killpg(proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                break
+            try:
+                proc.wait(wait)
+            except subprocess.TimeoutExpired:
+                pass
+        with _active_procs_lock:
+            _active_procs.pop(proc.pid, None)
+        try:
+            os.close(master)
+        except OSError:
+            pass
+
+    screen.flush()
+    rendered = screen.full_text()
+    log_path.write_text(rendered, encoding="utf-8")
+    status, final_report = resolve_task_outcome(
+        rendered,
+        live_report=report,
+        onboarding_required=onboarding_required,
+        lost_connection=lost_connection,
+    )
+
+    return RemoteTaskResult(
+        status=status,
+        account_id=account_id,
+        account_label=account_label,
+        account_email=account_email,
+        project_key=proj_key,
+        project_id=project_id,
+        cloud_url=url,
+        log_path=log_path,
+        report=final_report,
+        full_text=rendered,
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run a task in a Google Antigravity Cloud project.")
+    parser.add_argument(
+        "--account",
+        help="Google account ID, label, or email from the Google accounts registry (default: the detected or default account)",
+    )
+    parser.add_argument(
+        "--project",
+        help="Project key from the registry or remote project UUID (default: settings google.project, else the account's only project)",
+    )
+    parser.add_argument("--branch", help="Published GitHub branch to fetch and checkout inside the cloud sandbox")
+    parser.add_argument("--model", help="Optional model override")
+    parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="Optional reasoning effort")
+    parser.add_argument("--timeout", type=int, default=900, help="Timeout in seconds (default: 900)")
+    parser.add_argument("--prompt-file", help="Path to a secret-free prompt file")
+    parser.add_argument("--dry-run", action="store_true", help="Print resolved command and prompt without launching")
+    parser.add_argument("prompt", nargs="?", help="Inline task prompt")
+    args = parser.parse_args()
+
+    if args.prompt_file:
+        task_text = Path(args.prompt_file).read_text("utf-8")
+    elif args.prompt:
+        task_text = args.prompt
+    else:
+        parser.error("Provide either a prompt argument or --prompt-file.")
+
+    account_id, account = load_account(args.account)
+    account_email = account.get("email", "")
+    account_label = account.get("label", account_id)
+    proj_key, proj = load_project(account_id, account, args.project)
+    project_id = proj["projectId"]
+    repo = proj.get("repo", "")
+    url = proj.get("url", f"https://antigravity.google.com/remote?project={project_id}")
+    binary = find_antigravity_bin()
+    _env, target_home = build_child_env(account_id, account)
+    full_prompt = build_prompt(task_text, repo, args.branch)
+
+    if args.dry_run:
+        print(f"ACCOUNT_ID={account_id}")
+        print(f"ACCOUNT_LABEL={account_label}")
+        print(f"ACCOUNT_EMAIL={account_email}")
+        print(f"HOME={target_home}")
+        print(f"PROJECT_KEY={proj_key}")
+        print(f"PROJECT_ID={project_id}")
+        print(f"CLOUD_URL={url}")
+        print(f"BINARY={binary}")
+        print("--- PROMPT ---")
+        print(full_prompt)
+        return 0
+
+    install_signal_cleanup()
+    res = run_remote_task(
+        task_text=task_text,
+        account_selector=args.account,
+        project=args.project,
+        branch=args.branch,
+        model=args.model,
+        effort=args.effort,
+        timeout=args.timeout,
+    )
+
+    print(f"ACCOUNT_ID={res.account_id}")
+    print(f"ACCOUNT_EMAIL={res.account_email}")
+    print(f"PROJECT_ID={res.project_id}")
+    print(f"CLOUD_URL={res.cloud_url}")
+    print(f"LOG={res.log_path}")
+    if res.status == "COMPLETED" and res.report:
+        print("STATUS=COMPLETED")
+        print("--- REPORT ---")
+        print(res.report)
+        return 0
+    if res.status == "LOST_CONNECTION":
+        print("STATUS=LOST_CONNECTION")
+        print(
+            f"ERROR: Antigravity CLI ({binary}) lost the remote agent update stream "
+            f"for {res.account_id} ({res.account_email}). Check CLI version / remote backend health and log: {res.log_path}"
+        )
+        return 3
+    if res.status == "NEEDS_FIRST_RUN_SETUP":
+        print("STATUS=NEEDS_FIRST_RUN_SETUP")
+        print(
+            f"ERROR: Google account {res.account_id} ({res.account_email}) has not completed the "
+            "official Antigravity CLI first-run Terms/Theme setup yet. Run the Antigravity CLI once in a "
+            "terminal, with HOME set to this account's mirrorHome when it has one, and finish that setup."
+        )
+        return 2
+    print("STATUS=INCOMPLETE")
+    print("--- TAIL ---")
+    print(res.full_text[-3000:])
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

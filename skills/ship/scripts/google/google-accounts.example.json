@@ -1,0 +1,21 @@
+{
+  "_comment": "Google accounts registry of the /ship Google path. Copy to <stateDir>/google-accounts.json (or set google.accountsFile). Keys starting with _ are ignored. mirrorHome: null uses your real HOME; a folder path runs the Antigravity CLI with HOME set to it (one isolated sign-in per extra account). projectId: the Antigravity Remote Agents project of the repository, from its URL.",
+  "defaultAccount": "main",
+  "accounts": {
+    "main": {
+      "label": "Main",
+      "email": "you@example.com",
+      "plan": "<plan name>",
+      "githubAccount": "<github-login>",
+      "mirrorHome": null,
+      "projects": {
+        "my-app": {
+          "projectId": "<project-uuid>",
+          "repo": "owner/repo",
+          "url": "https://antigravity.google.com/remote?project=<project-uuid>",
+          "verified": false
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,46 @@
+.projects-page { flex: 1; min-height: 0; overflow: auto; background: var(--bg); }
+.projects-traffic { height: 48px; position: sticky; top: 0; background: var(--bg); }
+.projects-content { width: min(100%, 864px); margin: 0 auto; padding: 24px 32px 64px; }
+.projects-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+.projects-header h1 { font-size: 24px; font-weight: 500; letter-spacing: -.5px; margin: 4px 0; }
+.projects-header p { margin: 0; }
+.projects-header .btn { display: inline-flex; align-items: center; gap: 8px; }
+.project-form { display: grid; gap: 16px; margin-top: 24px; }
+.project-form label { display: grid; gap: 8px; font-size: 13px; }
+.project-form p { margin: 0; line-height: 1.6; }
+.project-form .field,.project-add-existing .field { width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--border-strong); padding: 8px 12px; border-radius: 6px; }
+.project-form textarea { resize: vertical; min-height: 160px; line-height: 1.6; }
+.project-folder { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-width: 0; }
+.project-folder > span { min-width: 0; overflow-wrap: anywhere; }
+.project-folder .btn { flex-shrink: 0; }
+.project-form-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.project-empty { border: 1px dashed var(--border-strong); padding: 24px; margin: 24px 0; border-radius: 8px; }
+.project-empty h2,.project-memory h2 { font-size: 15px; font-weight: 500; }
+.project-conversations { list-style: none; padding: 0; margin: 24px 0; }
+.project-conversations li { border-bottom: 1px solid var(--border); }
+.project-conversations button { display: flex; justify-content: space-between; gap: 16px; text-align: left; width: 100%; padding: 16px 8px; }
+.project-conversations button:hover { background: var(--hover); }
+.project-conversations small { flex-shrink: 0; }
+.project-add-existing { margin-top: 24px; }
+.project-add-existing summary,.project-memory summary { cursor: pointer; margin-bottom: 12px; }
+.project-add-existing > input { margin-bottom: 12px; }
+.project-memory { border-top: 1px solid var(--border); padding-top: 16px; margin-top: 32px; }
+.project-memory pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; font-size: 11px; padding: 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; }
+.project-memory li button { text-align: left; padding: 4px 0; text-decoration: underline; text-underline-offset: 3px; }
+.project-remove { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 32px; }
+.project-membership { display: inline-flex; flex-shrink: 1; min-width: 0; gap: 4px; align-items: center; font-size: 11px; color: var(--muted); }
+.project-membership > span { display: none; }
+.project-membership select { min-width: 0; max-width: 128px; height: 26px; border: 1px solid transparent; border-radius: 7px; background: color-mix(in srgb, var(--hover) 65%, transparent); color: var(--muted); padding: 0 7px; font-size: 11.5px; cursor: pointer; transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease; }
+.project-membership select:hover, .project-membership select:focus-visible { background: var(--hover); border-color: var(--border); color: var(--text); outline: none; }
+.project-nav-heading { position: relative; display: flex; align-items: center; gap: 4px; padding: 4px; }
+.project-nav-heading[draggable="true"] > button:first-child { cursor: grab; }
+.project-nav-heading.dragging { opacity: .45; }
+.project-nav-heading.drop-before::before, .project-nav-heading.drop-after::after { content: ''; position: absolute; inset-inline: 8px; height: 2px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+.project-nav-heading.drop-before::before { top: -1px; }
+.project-nav-heading.drop-after::after { bottom: -1px; }
+.project-nav-heading > button:first-child { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 8px; border-radius: 6px; text-align: left; }
+.project-nav-heading > button:first-child span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-nav-heading > button[aria-current="page"] { background: var(--hover); }
+.project-nav-conversations { margin-left: 16px; padding-left: 4px; border-left: 1px solid var(--border); }
+.projects-new-button { margin: 8px; }
+@media(max-width: 900px) { .projects-content { padding: 16px 24px 48px; } .project-membership > span { display: none; } }

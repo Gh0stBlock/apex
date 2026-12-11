@@ -1,0 +1,78 @@
+.modal.setup-modal { display: block; width: min(720px, calc(100vw - 48px)); max-height: calc(100vh - 64px); overflow: auto; color: var(--text); }
+.modal.setup-modal:not([open]), .setup-accounts:empty { display: none; }
+.setup-modal::backdrop { background: rgba(0, 0, 0, 0.35); }
+.setup-modal .modal-head { gap: 12px; }
+.setup-modal .modal-head > div { min-width: 0; flex: 1; }
+.setup-modal .modal-head p { margin: 0 0 4px; }
+.setup-modal .setup-language { width: auto; flex: 0 0 auto; margin-left: auto; }
+.setup-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 16px 0 20px; }
+.setup-intro { margin: 0 0 14px; font-size: 13px; line-height: 1.5; }
+.setup-modules-note { margin: 14px 0 0; line-height: 1.5; }
+.setup-relaunch-note { margin: 14px 0 0; line-height: 1.5; }
+.setup-steps button { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; text-align: left; font-size: 12px; }
+.setup-steps [aria-current] { border-color: var(--accent); background: var(--hover); }
+.setup-steps button span { color: var(--muted); font-variant-numeric: tabular-nums; }
+.setup-accounts { padding: 0; list-style: none; }
+.setup-account { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.setup-account > div { display: grid; flex: 1; min-width: 0; gap: 3px; }
+.setup-account span, .setup-account small, .setup-services, .setup-personal-folders { overflow-wrap: anywhere; }
+.setup-use-email { justify-self: start; text-decoration: underline; font-size: 11px; color: var(--muted); padding: 0; }
+.setup-add-card, .setup-cloud-box { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.setup-add-card { margin-top: 12px; padding: 14px; }
+.setup-add-card .setup-add { margin-top: 0; }
+.setup-cloud-box { padding: 10px 14px; }
+.setup-cloud-box > summary { font-weight: 600; color: var(--text); }
+.setup-ready-banner {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+  padding: 9px 12px; margin: 10px 0 6px; border-radius: 8px; font-size: 12px;
+  border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--border)); background: color-mix(in srgb, var(--ok) 8%, var(--panel));
+}
+.setup-ready-banner strong, .setup-provider-count { color: var(--ok); }
+.setup-ready-banner span { color: var(--muted); }
+.setup-provider-count { font-size: 10.5px; font-weight: 600; }
+.setup-account-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.setup-account-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px 4px 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); color: var(--muted); font-size: 12px; }
+.setup-account-pill[aria-pressed="true"] { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
+.setup-service-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.setup-services .account-tools-pills { margin-top: 10px; }
+.setup-add { display: grid; gap: 12px; margin-top: 12px; }
+.setup-add label, .setup-label { display: grid; gap: 6px; font-size: 12px; }
+.setup-add .field, .setup-modal select { width: 100%; background: var(--panel); color: var(--text); }
+.setup-add p { margin: 0; }
+.setup-add > .btn, .setup-add fieldset > .btn, .setup-login-help > .btn { justify-self: start; }
+.setup-add fieldset { display: grid; gap: 12px; min-width: 0; border: 0; padding: 0; margin: 0; }
+.setup-add legend { padding: 0; margin-bottom: 12px; font-size: 13px; font-weight: 600; }
+.setup-optional { margin: 8px 0; }
+.setup-optional > summary { padding: 8px 0; }
+.setup-optional > label, .setup-optional > section, .setup-optional > .setup-engines, .setup-personal-folders { margin-top: 12px; }
+.setup-add .setup-optional { margin: 0; }
+.setup-add .setup-optional > p, .setup-add .setup-optional > .provider-tabs { margin: 12px 0; }
+.setup-login-status { line-height: 1.5; }
+.setup-default-account { margin: 16px 0 24px; }
+.setup-engines, .setup-status, .setup-folder, .setup-download { padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.setup-engines > div, .setup-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin: 8px 0; }
+.setup-engines strong, .setup-status strong { font-size: 13px; font-weight: 500; flex: 1; }
+.setup-engines span, .setup-status span { color: var(--muted); font-size: 12px; }
+.setup-status { margin-top: 16px; }
+.setup-folder { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.setup-folder code { overflow-wrap: anywhere; min-width: 0; }
+.setup-folder .btn { flex-shrink: 0; }
+.setup-footer { display: flex; gap: 12px; margin-top: 24px; border-top: 1px solid var(--border); padding-top: 16px; }
+.setup-modal summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+.setup-download { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px 12px; margin: 12px 0; font-size: 12px; }
+.setup-download progress { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.setup-login-help { display: grid; gap: 12px; padding: 12px 0; font-size: 12px; }
+.setup-login-help form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 12px; }
+.setup-login-help label, .setup-folder-name { display: grid; gap: 6px; flex: 1; min-width: 0; }
+.setup-folder-name { font-size: 12px; }
+.setup-login-help .field, .setup-folder-name .field { width: 100%; }
+.setup-personal-folders .field-row { align-items: end; }
+.setup-modal .provider-tabs { flex-wrap: wrap; }
+.setup-modal .provider-tabs button { white-space: normal; }
+.setup-modal :focus-visible, .setup-login-help :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 600px) {
+  .modal.setup-modal { width: calc(100vw - 24px); max-height: calc(100vh - 24px); padding: 16px; }
+  .setup-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .setup-modal .modal-head, .setup-modal .setup-account { flex-wrap: wrap; }
+  .setup-account > .btn { margin-left: 40px; }
+}

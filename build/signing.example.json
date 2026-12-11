@@ -1,0 +1,6 @@
+{
+  "identity": "0000000000000000000000000000000000000000",
+  "teamId": "TEAMID0000",
+  "bundleId": "com.apex.desktop",
+  "requirement": "identifier \"com.apex.desktop\" and anchor apple generic and certificate leaf[subject.CN] = \"Apple Development: Your Name (XXXXXXXXXX)\" and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */"
+}

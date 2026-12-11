@@ -1,0 +1,445 @@
+import { randomUUID } from 'node:crypto'
+import { RESUME_INTERRUPTED_PROMPT } from '../shared/recovery'
+import { providerReserveStatus, supportsAutoRouting, type AutoRoutedProvider } from '../shared/quota'
+import { providerOf, type LimitInfo, type RelaisEvent, type SessionSummary } from '../shared/types'
+import type { ConversationNotificationKind } from './notificationText'
+import type { Store } from './store'
+
+type LimitPauseReason = 'reserve' | 'limit'
+
+export interface ReservePauseInput {
+  id: string
+  provider: AutoRoutedProvider
+  accountId: string
+  model: string
+  reason: LimitPauseReason
+  windowLabel?: string
+  usedPercent?: number
+  limitPercent?: number
+  /** Prompt waiting to be sent once credits reopen. When omitted, RESUME_INTERRUPTED_PROMPT is used. */
+  pendingPrompt?: string
+  /** Accounts that returned a live rate limit before their cached usage refreshed. */
+  failedAccounts?: string[]
+  dueAt: number | null
+}
+
+export interface LimitPause extends ReservePauseInput {
+  pausedAt: number
+  nextCheckAt: number
+  attempts: number
+  state: 'paused' | 'resuming'
+}
+
+interface Deps {
+  store: Store
+  summary: (id: string) => SessionSummary | undefined
+  pending: (id: string) => boolean
+  refresh: (accountId: string) => Promise<void>
+  switchAccount: (id: string, accountId: string, routing: 'auto' | 'manual') => Promise<void>
+  resumeSend: (id: string, text: string, valid: () => boolean) => Promise<void>
+  emit: (event: RelaisEvent) => void
+  changed: () => void
+  notify?: (id: string, title: string, body: string, kind: ConversationNotificationKind) => void
+  resetBufferMs?: number
+  retryDelaysMs?: readonly number[]
+}
+
+const DEFAULT_RESET_BUFFER_MS = 5_000
+const DEFAULT_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 300_000] as const
+const UNKNOWN_RESET_POLL_MS = 60_000
+const STALE_REFRESH_MS = 20_000
+
+const isBusy = (s: SessionSummary): boolean =>
+  s.status === 'running' || s.status === 'starting' || s.status === 'waiting' || !!s.background?.count || !!s.pendingMessages?.queued
+
+function formatPauseMessage(pause: LimitPause, accountLabel?: string): string {
+  const who = accountLabel ? ` (${accountLabel})` : ''
+  if (pause.reason === 'reserve') {
+    const detail = pause.windowLabel && typeof pause.usedPercent === 'number' && typeof pause.limitPercent === 'number'
+      ? ` : ${pause.windowLabel} à ${Math.round(pause.usedPercent)} % (seuil ${pause.limitPercent} %)`
+      : ''
+    return `Marge préservée${who}${detail}. Reprise automatique dès que les crédits se libèrent.`
+  }
+  return `Limite atteinte sur tous les comptes${who}. Reprise automatique dès que les crédits se libèrent.`
+}
+
+export function savedLimitPauses(input: unknown): Record<string, LimitPause> {
+  const out: Record<string, LimitPause> = {}
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out
+  for (const [id, raw] of Object.entries(input).slice(-256)) {
+    const r = raw as Partial<LimitPause> | null
+    if (
+      !r || r.id !== id || !id || id.length > 256
+      || (r.provider !== 'claude' && r.provider !== 'antigravity')
+      || typeof r.accountId !== 'string' || !r.accountId || r.accountId.length > 256
+      || typeof r.model !== 'string' || !r.model || r.model.length > 200
+      || (r.reason !== 'reserve' && r.reason !== 'limit')
+      || !Number.isFinite(r.pausedAt) || !Number.isFinite(r.nextCheckAt)
+      || (r.dueAt !== null && !Number.isFinite(r.dueAt))
+      || !Number.isInteger(r.attempts) || (r.attempts as number) < 0
+      // Never blindly replay a continuation whose prior dispatch was interrupted mid-flight.
+      || r.state !== 'paused'
+    ) continue
+    out[id] = {
+      id,
+      provider: r.provider,
+      accountId: r.accountId,
+      model: r.model,
+      reason: r.reason,
+      ...(typeof r.windowLabel === 'string' ? { windowLabel: r.windowLabel.slice(0, 80) } : {}),
+      ...(typeof r.usedPercent === 'number' && Number.isFinite(r.usedPercent) ? { usedPercent: r.usedPercent } : {}),
+      ...(typeof r.limitPercent === 'number' && Number.isFinite(r.limitPercent) ? { limitPercent: r.limitPercent } : {}),
+      ...(typeof r.pendingPrompt === 'string' && r.pendingPrompt.length <= 64_000 ? { pendingPrompt: r.pendingPrompt } : {}),
+      ...(Array.isArray(r.failedAccounts) ? { failedAccounts: r.failedAccounts.filter((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= 256).slice(0, 32) } : {}),
+      pausedAt: r.pausedAt as number,
+      dueAt: r.dueAt as number | null,
+      nextCheckAt: r.nextCheckAt as number,
+      attempts: r.attempts as number,
+      state: 'paused'
+    }
+  }
+  return out
+}
+
+/**
+ * Integrated reserve and limit manager: keeps 90% (5h) / 95% (7d, Fable) headroom across
+ * auto-routed Claude and Google accounts, pauses work instead of burning to 100%, and
+ * resumes automatically the moment any eligible account reopens under reserve.
+ */
+export class LimitManager {
+  private timer?: NodeJS.Timeout
+  private running = false
+  private stopped = true
+  private pendingCheck = false
+
+  constructor(private deps: Deps) {}
+
+  private get records(): Record<string, LimitPause> {
+    return this.deps.store.state.limitPauses ??= {}
+  }
+
+  private limitEvent(id: string, limit: LimitInfo | null): void {
+    this.deps.emit({ type: 'session', sessionId: id, event: { type: 'limit', limit } })
+  }
+
+  private notice(id: string, tone: 'info' | 'warn', text: string): void {
+    this.deps.emit({ type: 'session', sessionId: id, event: { type: 'items', patches: [{ id: `n-${randomUUID()}`, kind: 'notice', tone, text }] } })
+  }
+
+  private resetBufferMs(): number { return this.deps.resetBufferMs ?? DEFAULT_RESET_BUFFER_MS }
+  private retryDelaysMs(): readonly number[] { return this.deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS }
+
+  start(): void {
+    if (!this.stopped) return
+    this.stopped = false
+    this.arm()
+    // Re-evaluate immediately if any paused conversation's deadline passed while Apex was closed.
+    if (Object.values(this.records).some(row => row.state === 'paused' && row.nextCheckAt <= Date.now())) {
+      void this.runDue().catch(() => undefined)
+    }
+  }
+
+  dispose(): void {
+    this.stopped = true
+    clearTimeout(this.timer)
+    this.timer = undefined
+  }
+
+  hasPaused(): boolean {
+    return Object.values(this.records).some(row => row.state === 'paused')
+  }
+
+  get(id: string): LimitPause | undefined {
+    const row = this.records[id]
+    return row?.state === 'paused' ? row : undefined
+  }
+
+  limitInfo(id: string): LimitInfo | undefined {
+    const row = this.get(id)
+    if (!row) return undefined
+    const account = this.deps.store.account(row.accountId)
+    const resumeSec = row.dueAt ? Math.round(row.dueAt / 1000) : undefined
+    return {
+      accountId: row.accountId,
+      model: row.model,
+      message: formatPauseMessage(row, account?.label),
+      resetsAt: resumeSec,
+      resumeAt: resumeSec,
+      lastPrompt: row.pendingPrompt,
+      reserve: row.reason === 'reserve',
+      autoResume: true
+    }
+  }
+
+  pause(input: ReservePauseInput): LimitPause {
+    const now = Date.now()
+    const dueAt = input.dueAt && input.dueAt > now ? input.dueAt : null
+    const nextCheckAt = dueAt ? dueAt + this.resetBufferMs() : now + UNKNOWN_RESET_POLL_MS
+    const row: LimitPause = {
+      id: input.id,
+      provider: input.provider,
+      accountId: input.accountId,
+      model: input.model,
+      reason: input.reason,
+      ...(input.windowLabel ? { windowLabel: input.windowLabel } : {}),
+      ...(typeof input.usedPercent === 'number' ? { usedPercent: input.usedPercent } : {}),
+      ...(typeof input.limitPercent === 'number' ? { limitPercent: input.limitPercent } : {}),
+      ...(input.pendingPrompt !== undefined ? { pendingPrompt: input.pendingPrompt } : {}),
+      ...(input.failedAccounts?.length ? { failedAccounts: [...new Set(input.failedAccounts)].slice(0, 32) } : {}),
+      pausedAt: now,
+      dueAt,
+      nextCheckAt,
+      attempts: 0,
+      state: 'paused'
+    }
+    this.records[input.id] = row
+    this.deps.store.flush()
+    const info = this.limitInfo(input.id)!
+    this.deps.emit({ type: 'session', sessionId: input.id, event: { type: 'status', status: 'idle' } })
+    this.limitEvent(input.id, info)
+    this.deps.changed()
+    this.arm()
+    return row
+  }
+
+  cancel(id: string, clearBanner = true): boolean {
+    if (this.records[id]?.state !== 'paused') return false
+    delete this.records[id]
+    this.deps.store.flush()
+    if (clearBanner) this.limitEvent(id, null)
+    this.deps.changed()
+    this.arm()
+    return true
+  }
+
+  /** Explicit user opt-in to spend the remaining 5-10% reserve immediately on the current account. */
+  async override(id: string): Promise<void> {
+    const row = this.records[id]
+    if (!row) return
+    const summary = this.deps.summary(id)
+    if (!summary) { this.cancel(id); return }
+    const prompt = row.pendingPrompt ?? RESUME_INTERRUPTED_PROMPT
+    const accountId = summary.accountId ?? row.accountId
+    delete this.records[id]
+    this.deps.store.flush()
+    this.limitEvent(id, null)
+    this.deps.changed()
+    this.arm()
+    await this.deps.switchAccount(id, accountId, 'manual')
+    await this.deps.resumeSend(id, prompt, () => !this.stopped && !this.deps.store.session(id).deleted)
+  }
+
+  private staleFailedIds(row: LimitPause): Set<string> | undefined {
+    if (row.reason !== 'limit') return undefined
+    const ids = new Set<string>([row.accountId, ...(row.failedAccounts ?? [])])
+    const stale = new Set<string>()
+    for (const accountId of ids) {
+      const account = this.deps.store.account(accountId)
+      if (!account) continue
+      const updatedAt = account.usage?.updatedAt ?? 0
+      if (updatedAt <= row.pausedAt) stale.add(accountId)
+    }
+    return stale.size ? stale : undefined
+  }
+
+  /** Called whenever any account's quota updates: immediately wakes paused chats if headroom appeared. */
+  onAccountsUpdated(): void {
+    if (this.stopped || !this.hasPaused()) return
+    const now = Date.now()
+    let wakeNow = false
+    let updated = false
+    for (const row of Object.values(this.records)) {
+      if (row.state !== 'paused') continue
+      const summary = this.deps.summary(row.id)
+      const model = summary?.model ?? row.model
+      const excludeIds = this.staleFailedIds(row)
+      const status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, excludeIds })
+      const resetStatus = excludeIds
+        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId })
+        : status
+      if (status.available && status.available.tier === 'under_reserve') {
+        row.nextCheckAt = now
+        wakeNow = true
+        updated = true
+      } else if (resetStatus.nextResetAtMs && (!row.dueAt || resetStatus.nextResetAtMs < row.dueAt)) {
+        row.dueAt = resetStatus.nextResetAtMs
+        row.nextCheckAt = Math.min(row.nextCheckAt, resetStatus.nextResetAtMs + this.resetBufferMs())
+        this.limitEvent(row.id, this.limitInfo(row.id) ?? null)
+        updated = true
+      }
+    }
+    if (updated) {
+      this.deps.store.save()
+      this.deps.changed()
+    }
+    if (wakeNow) {
+      if (this.running) this.pendingCheck = true
+      else void this.runDue().catch(() => undefined)
+    } else {
+      this.arm()
+    }
+  }
+
+  private arm(): void {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    if (this.stopped || this.running) return
+    const times = Object.values(this.records).filter(row => row.state === 'paused').map(row => row.nextCheckAt)
+    if (!times.length) return
+    const next = Math.min(...times)
+    const delay = Math.min(2_147_483_647, Math.max(0, next - Date.now()))
+    this.timer = setTimeout(() => { void this.runDue().catch(() => undefined) }, delay)
+    this.timer.unref()
+  }
+
+  private isEligibleTarget(row: LimitPause): SessionSummary | undefined {
+    const summary = this.deps.summary(row.id)
+    const rec = this.deps.store.session(row.id)
+    if (!summary || rec.deleted || summary.archived || summary.heldElsewhere || summary.transition || summary.scheduledAccountId) return undefined
+    if (rec.accountRouting === 'manual') return undefined
+    if (rec.accountRouting !== 'auto' && !this.deps.store.state.prefs.autoSwitch) return undefined
+    if (rec.preparedMission) return undefined
+    if (!supportsAutoRouting(summary.provider ?? 'claude') || (summary.provider ?? 'claude') !== row.provider) return undefined
+    if (isBusy(summary) || this.deps.pending(row.id)) return undefined
+    return summary
+  }
+
+  private scheduleRetry(row: LimitPause, statusResetMs: number | null): void {
+    const now = Date.now()
+    if (statusResetMs && statusResetMs > now + this.resetBufferMs()) {
+      row.dueAt = statusResetMs
+      row.nextCheckAt = statusResetMs + this.resetBufferMs()
+      row.attempts = 0
+    } else {
+      const delays = this.retryDelaysMs()
+      const delay = delays[Math.min(row.attempts, delays.length - 1)] ?? UNKNOWN_RESET_POLL_MS
+      row.attempts += 1
+      row.nextCheckAt = now + delay
+    }
+    this.deps.store.flush()
+    const info = this.limitInfo(row.id)
+    if (info) this.limitEvent(row.id, info)
+    this.deps.changed()
+  }
+
+  private async refreshStaleProviderAccounts(provider: AutoRoutedProvider, now: number, staleFailed?: ReadonlySet<string>): Promise<void> {
+    const candidates = this.deps.store.state.accounts.filter(account => {
+      if (providerOf(account) !== provider || !account.loggedIn || account.loginPending) return false
+      if (staleFailed?.has(account.id)) return true
+      const u = account.usage
+      if (!u) return true
+      const resets = [
+        u.fiveHour?.resetsAt,
+        u.sevenDay?.resetsAt,
+        ...(u.scoped?.map(w => w.resetsAt) ?? []),
+        u.resetsAt
+      ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t) && t > 0)
+      const resetPassed = resets.some(t => t * 1000 <= now && t * 1000 > (u.updatedAt ?? 0))
+      const stale = !u.updatedAt || now - u.updatedAt > STALE_REFRESH_MS
+      return resetPassed || stale
+    })
+    for (const account of candidates) {
+      if (this.stopped) return
+      await this.deps.refresh(account.id).catch(() => undefined)
+    }
+  }
+
+  private async processRow(id: string, row: LimitPause): Promise<void> {
+    if (this.stopped || this.records[id] !== row || row.state !== 'paused') return
+    const summary = this.isEligibleTarget(row)
+    if (!summary) {
+      // Remove stale pauses for deleted, archived, manual, provider-changed or already active chats.
+      const currentSummary = this.deps.summary(id)
+      const rec = this.deps.store.session(id)
+      if (!currentSummary || rec.deleted || rec.archived || rec.accountRouting === 'manual' || (currentSummary.provider ?? 'claude') !== row.provider) {
+        this.cancel(id, false)
+      } else {
+        this.scheduleRetry(row, row.dueAt)
+      }
+      return
+    }
+    const model = summary.model ?? row.model
+    const now = Date.now()
+    let excludeIds = this.staleFailedIds(row)
+    let status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary.accountId, excludeIds })
+    if (!status.available || status.available.tier !== 'under_reserve') {
+      await this.refreshStaleProviderAccounts(row.provider, Date.now(), excludeIds)
+      if (this.stopped || this.records[id] !== row || row.state !== 'paused') return
+      excludeIds = this.staleFailedIds(row)
+      status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId, excludeIds })
+    }
+    if (!status.available || status.available.tier !== 'under_reserve') {
+      const resetStatus = excludeIds
+        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId })
+        : status
+      this.scheduleRetry(row, resetStatus.nextResetAtMs)
+      return
+    }
+    // Re-verify target eligibility after async refresh.
+    const live = this.isEligibleTarget(row)
+    if (!live) {
+      if (!this.deps.summary(id) || this.deps.store.session(id).deleted || this.deps.store.session(id).archived || this.deps.store.session(id).accountRouting === 'manual') {
+        this.cancel(id, false)
+      }
+      return
+    }
+    const targetAccount = status.available.account
+    row.state = 'resuming'
+    this.deps.store.flush()
+    const valid = (): boolean => {
+      if (this.stopped) return false
+      const current = this.deps.summary(id)
+      const rec = this.deps.store.session(id)
+      return !!current && !rec.deleted && !current.archived && !current.heldElsewhere && rec.accountRouting !== 'manual' && !this.deps.pending(id)
+    }
+    try {
+      if (live.accountId !== targetAccount.id) {
+        await this.deps.switchAccount(id, targetAccount.id, 'auto')
+      }
+      if (!valid()) {
+        delete this.records[id]
+        this.deps.store.flush()
+        this.deps.changed()
+        return
+      }
+      this.limitEvent(id, null)
+      this.notice(id, 'info', `Crédits de nouveau disponibles sur ${targetAccount.label} : reprise automatique.`)
+      const prompt = row.pendingPrompt ?? RESUME_INTERRUPTED_PROMPT
+      await this.deps.resumeSend(id, prompt, valid)
+      if (this.records[id] === row) {
+        delete this.records[id]
+        this.deps.store.flush()
+        this.deps.changed()
+        this.deps.notify?.(id, live.title, `Reprise automatique sur ${targetAccount.label}`, 'result')
+      }
+    } catch {
+      // Never blindly retry an ambiguous dispatch after crossing the engine boundary.
+      if (this.records[id] === row) {
+        delete this.records[id]
+        this.deps.store.flush()
+      }
+      this.notice(id, 'warn', 'Reprise automatique après pause réserve non confirmée. Vérifie le fil avant de relancer.')
+      this.deps.changed()
+    }
+  }
+
+  async runDue(): Promise<void> {
+    if (this.running || this.stopped) return
+    this.running = true
+    try {
+      do {
+        this.pendingCheck = false
+        const due = Object.entries(this.records)
+          .filter(([, row]) => row.state === 'paused' && row.nextCheckAt <= Date.now())
+          .sort((a, b) => a[1].pausedAt - b[1].pausedAt)
+        for (const [id, row] of due) {
+          if (this.stopped) break
+          await this.processRow(id, row)
+        }
+      } while (this.pendingCheck && !this.stopped)
+    } finally {
+      this.running = false
+      this.arm()
+    }
+  }
+}

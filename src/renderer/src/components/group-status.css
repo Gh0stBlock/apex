@@ -1,0 +1,36 @@
+.group-status-card.popover { position: fixed; z-index: 60; display: flex; flex-direction: column; width: 740px; max-width: calc(100vw - 24px); max-height: min(72vh, calc(100vh - 24px)); padding: 0; overflow: hidden; outline: none; }
+.group-status-head { position: relative; display: flex; flex-direction: column; gap: 4px; flex-shrink: 0; padding: 12px 44px 12px 16px; border-bottom: 1px solid var(--border); }
+.group-status-kicker { color: var(--muted); font-size: 10px; }
+.group-status-head strong { overflow: hidden; font-size: 13px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.group-status-summary { color: var(--muted); font-size: 11px; }
+.group-status-close { position: absolute; top: 12px; right: 12px; display: grid; place-items: center; width: 24px; height: 24px; color: var(--muted); border-radius: 5px; }
+.group-status-close:hover { color: var(--text); background: var(--hover); }
+.group-status-table-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.group-status-table { width: 100%; min-width: 0; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 11px; line-height: 1.5; text-align: left; }
+.group-status-table th,.group-status-table td { padding: 12px; vertical-align: top; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.group-status-table th:last-child,.group-status-table td:last-child { border-right: 0; }
+.group-status-table tbody tr:last-child > * { border-bottom: 0; }
+.group-status-table thead th { position: sticky; top: 0; z-index: 2; padding-top: 8px; padding-bottom: 8px; color: var(--muted); background: var(--sidebar); font-size: 10.5px; font-weight: 500; }
+.group-status-table tr > :first-child { position: sticky; left: 0; z-index: 1; padding-left: 16px; background: var(--panel); }
+.group-status-table thead tr > :first-child { z-index: 3; background: var(--sidebar); }
+.group-status-table tbody tr:hover > * { background: color-mix(in srgb, var(--text) 3%, var(--panel)); }
+.group-status-title { padding: 0; color: var(--text); font-size: 12px; font-weight: 500; text-align: left; line-height: 1.5; border-radius: 3px; overflow-wrap: anywhere; }
+.group-status-title:hover { text-decoration: underline; text-underline-offset: 2px; }
+.group-status-label { color: var(--muted); font-size: 10px; font-weight: 400; }
+.group-status-member[data-tone=attention] .group-status-label { color: var(--warn); }
+.group-status-member[data-tone=ready] .group-status-label { color: var(--accent); }
+.group-status-member[data-tone=done] .group-status-label { color: var(--ok); }
+.group-status-pr { flex-shrink: 0; padding: 0; color: var(--muted); font-size: 10px; border-radius: 3px; }
+.group-status-pr:hover { color: var(--text); }
+.group-status-foot { display: flex; flex-shrink: 0; flex-wrap: wrap; gap: 4px 12px; padding: 8px 16px; color: var(--muted); font-size: 9.5px; border-top: 1px solid var(--border); }
+.group-status-card button:focus-visible,.group-status-table-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.group-status-table th:first-child { width: 44%; }
+.group-status-table td small { display: block; margin-top: 3px; color: var(--muted); }
+.group-status-table .group-status-pr { display: block; text-align: left; font-variant-numeric: tabular-nums; }
+.group-status-pr[data-state=merged] { color: var(--ok); }
+.group-merge-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.group-merge-progress progress { appearance: none; height: 4px; width: 76px; border: 0; border-radius: 4px; overflow: hidden; }
+.group-merge-progress progress::-webkit-progress-bar { background: var(--border); }
+.group-merge-progress progress::-webkit-progress-value { background: var(--ok); }
+.organizer-progress:not(:empty) { padding: 5px 20px; }
+.group-status-table td .group-status-excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

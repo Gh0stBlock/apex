@@ -1,0 +1,18 @@
+.apex-view { margin: 4px 0 14px; }
+.apex-view-frame { display: block; width: 100%; border: 0; background: transparent; }
+.apex-view-pending { padding: 14px; border: 1px dashed var(--border-strong); border-radius: 8px; color: var(--muted); font-size: 12.5px; }
+.apex-view-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.4; }
+.apex-view-bar > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.apex-view-error { color: var(--warn); }
+.apex-view-toggle { flex-shrink: 0; padding: 2px 7px; border-radius: 5px; color: var(--muted); font-size: 11px; opacity: 0; transition: opacity 120ms ease-out; }
+.apex-view:hover .apex-view-toggle, .apex-view-toggle:focus-visible, .apex-view-toggle[aria-pressed='true'] { opacity: 1; }
+.apex-view-toggle:hover { background: var(--hover); color: var(--text); }
+.apex-view-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.apex-view-code { margin: 0; max-height: 420px; overflow: auto; background: var(--code-bg); border: 1px solid var(--border); border-radius: 9px; padding: 11px 13px; font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.md .apex-view-code code { background: none; padding: 0; font-size: inherit; }
+@media (prefers-reduced-motion: reduce) { .apex-view-toggle { transition: none; } }
+.apex-view-link { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-left: auto; padding: 2px 8px; border: 1px solid var(--border-strong); border-radius: 5px; color: var(--accent); font-size: 11px; }
+.apex-view-link:hover { background: var(--hover); }
+.apex-view-link:focus-visible, .apex-view-run:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.apex-view-run { padding: 4px 10px; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); font-size: 12px; }
+.apex-view-run:hover { background: var(--hover); }

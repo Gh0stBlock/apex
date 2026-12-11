@@ -1,0 +1,40 @@
+.modules-list,
+.module-inline-form { display: grid; gap: 8px; }
+.module-card {
+  border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; background: var(--panel);
+  display: grid; gap: 8px; transition: border-color 140ms ease, background-color 140ms ease;
+}
+.module-card[data-enabled="true"] { border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); background: color-mix(in srgb, var(--accent) 2.5%, var(--panel)); }
+.module-card-head { display: flex; align-items: flex-start; gap: 10px; }
+.module-toggle {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; flex: 1; min-width: 0;
+  cursor: pointer;
+}
+.module-toggle .switch-input { margin-top: 2px; }
+.module-copy { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.module-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.module-name { font-size: 13px; font-weight: 600; color: var(--text); }
+.module-badge {
+  font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border);
+  color: var(--muted); white-space: nowrap;
+}
+.module-badge.active {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.module-badge.dev { border-style: dashed; }
+.module-tagline,
+.module-note { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.module-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--muted); }
+.module-body { padding-top: 10px; margin-top: 2px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.module-body .jarvis-settings-embedded,
+.module-body .remote-panel-embedded { display: flex; flex-direction: column; gap: 8px; }
+.module-error { margin: 0; font-size: 12px; color: var(--danger); }
+.module-inline-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; }
+.module-inline-field { display: grid; gap: 4px; font-size: 11.5px; color: var(--muted); }
+.module-inline-field .field {
+  width: 100%; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 7px;
+  background: var(--bg); color: var(--text); font-size: 12.5px;
+}
+.module-inline-field .field:focus { outline: none; border-color: var(--accent); }
+.module-inline-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

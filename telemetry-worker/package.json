@@ -1,0 +1,5 @@
+{
+  "name": "apex-telemetry-worker",
+  "private": true,
+  "type": "module"
+}

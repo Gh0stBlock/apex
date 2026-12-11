@@ -1,0 +1,61 @@
+/* Appearance setting: three miniature Apex windows, each drawn in its own theme's colors. */
+
+.appearance-settings { border-top: 1px solid var(--border); padding-top: 14px; }
+.appearance-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.appearance-option {
+  display: flex; flex-direction: column; gap: 8px; padding: 0; color: var(--muted); font-size: 12.5px;
+  text-align: left; cursor: pointer;
+}
+.appearance-preview {
+  position: relative; display: block; aspect-ratio: 8 / 5; border-radius: 10px; overflow: hidden;
+  box-shadow: 0 0 0 1px var(--border-strong);
+  transition: box-shadow 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+.appearance-option:hover .appearance-preview { box-shadow: 0 0 0 1px var(--faint); }
+.appearance-option:active .appearance-preview { transform: scale(0.98); }
+.appearance-option[aria-checked='true'] { color: var(--text); }
+.appearance-option[aria-checked='true'] .appearance-preview { box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px color-mix(in srgb, var(--accent) 18%, transparent); }
+.appearance-option:focus-visible { outline: none; }
+.appearance-option:focus-visible .appearance-preview { box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px color-mix(in srgb, var(--accent) 30%, transparent); }
+.appearance-name { padding-left: 2px; font-weight: 500; }
+
+/* The miniature: its colors are the themes' own tokens, fixed so a light preview stays light in dark mode. */
+.appearance-mini { position: absolute; inset: 0; display: flex; background: var(--m-bg); }
+.appearance-mini-light {
+  --m-bg: #faf9f5; --m-side: #f3f1ea; --m-line: #e6e3d9; --m-ink: #d6d2c4; --m-bubble: #f0eee6;
+  --m-panel: #ffffff;
+}
+.appearance-mini-dark {
+  --m-bg: #262624; --m-side: #1f1e1d; --m-line: #3a3936; --m-ink: #4a4945; --m-bubble: #383835;
+  --m-panel: #30302e;
+}
+.appearance-mini-sidebar {
+  flex: 0 0 26%; display: flex; flex-direction: column; gap: 6%; padding: 14% 5% 0; background: var(--m-side);
+  border-right: 1px solid var(--m-line);
+}
+.appearance-mini-sidebar i { display: block; height: 5px; border-radius: 3px; background: var(--m-ink); opacity: 0.7; }
+.appearance-mini-sidebar i:first-child { width: 70%; background: #d97757; opacity: 0.9; }
+.appearance-mini-main { flex: 1; position: relative; display: flex; flex-direction: column; gap: 7%; padding: 12% 10% 0; }
+.appearance-mini-bubble { align-self: flex-end; width: 46%; height: 13%; border-radius: 6px; background: var(--m-bubble); }
+.appearance-mini-text { width: 82%; height: 5px; border-radius: 3px; background: var(--m-ink); }
+.appearance-mini-text-short { width: 54%; }
+.appearance-mini-composer {
+  position: absolute; inset: auto 10% 9%; height: 17%; border-radius: 6px; background: var(--m-panel);
+  box-shadow: 0 0 0 1px var(--m-line);
+}
+.appearance-mini-composer b {
+  position: absolute; right: 5%; top: 50%; width: 10px; height: 10px; margin-top: -5px; border-radius: 3px;
+  background: #d97757;
+}
+
+/* "Match macOS": the dark window takes over along the diagonal. */
+.appearance-split { position: absolute; inset: 0; clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+
+/* The new theme spreads in a circle from the click (see appearance.ts); the old one stays still underneath. */
+html.theme-reveal::view-transition-old(root),
+html.theme-reveal::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+
+@media (max-width: 520px) {
+  .appearance-options { gap: 8px; }
+  .appearance-option { font-size: 12px; }
+}

@@ -1,0 +1,26 @@
+/* Jarvis (spec 5.12). States are colours only: no infinite animation. */
+.jarvis-toggle { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.jarvis-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); flex-shrink: 0; }
+.jarvis-listening .jarvis-dot, .jarvis-starting .jarvis-dot { background: var(--accent); }
+.jarvis-heard .jarvis-dot, .jarvis-speaking .jarvis-dot { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.jarvis-paused .jarvis-dot, .jarvis-call .jarvis-dot, .jarvis-standby .jarvis-dot { background: var(--muted); }
+.jarvis-error .jarvis-dot { background: var(--danger); }
+.jarvis-toggle[aria-pressed="true"] { color: var(--accent); }
+.jarvis-bar { position: fixed; top: 56px; right: 24px; z-index: 40; width: min(560px, calc(100vw - 48px)); display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg, Canvas); box-shadow: 0 6px 24px rgb(0 0 0 / 12%); font-size: 13px; }
+.jarvis-caption { color: var(--muted); }
+.jarvis-error { color: var(--danger); }
+.jarvis-card { display: flex; flex-direction: column; gap: 4px; }
+.jarvis-card-target { font-weight: 600; }
+.jarvis-card-settings { color: var(--muted); font-size: 12px; }
+.jarvis-card-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--accent) 7%, transparent); }
+.jarvis-card-actions, .jarvis-choices { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.jarvis-countdown { margin-right: auto; font-variant-numeric: tabular-nums; color: var(--accent); }
+.jarvis-digest { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.jarvis-digest .linklike { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+.jarvis-digest-close { list-style: none; align-self: flex-end; }
+.jarvis-settings .field-row { display: flex; align-items: center; gap: 8px; margin: 4px 0; flex-wrap: wrap; }
+.jarvis-settings input[type="number"] { width: 64px; }
+.jarvis-announce { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 6px 0; display: flex; flex-direction: column; gap: 2px; background: color-mix(in srgb, var(--bg) 55%, transparent); }
+.jarvis-announce legend { padding: 0 4px; color: var(--muted); font-weight: 500; }
+.jarvis-registry { max-height: 220px; overflow: auto; padding-left: 18px; }
+@media (prefers-reduced-motion: reduce) { .jarvis-bar { transition: none; } }
