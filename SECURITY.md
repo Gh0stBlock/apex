@@ -30,3 +30,5 @@ before reporting.
 
 - What an engine itself does once you approve an action (that is the engine's own permission model).
 - Attacks that need an already compromised Mac or user account.
+
+For warranty disclaimers, limitation of liability, and user responsibilities, see [DISCLAIMER.md](DISCLAIMER.md) and [LICENSE](LICENSE).

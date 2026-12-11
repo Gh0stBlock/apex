@@ -2,6 +2,9 @@
 
 This folder contains the agent skills used to plan, audit, review, orchestrate and release software with **Claude Code** and **Google Antigravity (Gemini)** inside Apex. They are open-source, generic templates stripped of any private repository details so you can inspect how the workflow works or adapt it to your own repositories.
 
+> [!IMPORTANT]
+> These workflow skills automate git, pull request, cloud review, and release actions. They are provided **"AS IS"** at your own risk and are not affiliated with Anthropic, OpenAI, Google, or any cloud host. Always review and adapt them before running against your repositories or production environments. See [../DISCLAIMER.md](../DISCLAIMER.md).
+
 ## What is included
 
 | Skill | Purpose | Ready out of the box? |

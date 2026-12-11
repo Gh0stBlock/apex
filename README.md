@@ -4,6 +4,9 @@ Apex is a Mac app that puts **Claude Code**, **OpenAI Codex (ChatGPT)** and **Go
 
 Everything runs on your own Mac with your own accounts. Your prompts, code and conversations only go to the AI provider you chose. In official packaged releases, Apex can send one anonymous daily update check (version and Mac type, zero identifiers, one-click off) and, only if you opt in, an anonymous daily usage summary. Source builds and forks send nothing. Exact payloads, source code and details: [PRIVACY.md](PRIVACY.md).
 
+> [!IMPORTANT]
+> **Independent, unofficial software. Use at your own risk.** Apex is an independent project and is **not** affiliated with, endorsed by, or officially connected to Anthropic, OpenAI, Google, Apple, Tailscale, GitHub, or any other provider. This software (and optional modules, scripts, skills, and Voix) is provided **"AS IS"** without warranty of any kind and with zero liability. AI agents can modify or delete files, run shell commands, and incur third-party charges; you are solely responsible for permissions, backups, billing, and compliance with each provider's Terms of Service. Read the full [DISCLAIMER.md](DISCLAIMER.md) before use.
+
 | Guide | For |
 | --- | --- |
 | [Install on your Mac](#install-on-your-mac) (below) | Everyone. 1-command installer or manual ZIP download. |
@@ -12,6 +15,7 @@ Everything runs on your own Mac with your own accounts. Your prompts, code and c
 | [Agent workflow harness (`skills/`)](skills/README.md) | Optional. `/spec`, `/audit`, `/ship`, `/orchestrate` and `/release` skills. |
 | [Apex on your iPhone](docs/IPHONE.md) | Optional. 1-command USB installer, sideloadable `.ipa`, guided Tailscale setup and QR pairing. |
 | [Privacy and telemetry](PRIVACY.md) | Exact zero-ID payloads, `DO_NOT_TRACK`, and AI engine telemetry opt-out. |
+| [Disclaimer and risk notice](DISCLAIMER.md) | Unofficial status, "AS IS" warranty disclaimer, AI agent risks, provider ToS and billing. |
 | [Build & extend on top of Apex](CONTRIBUTING.md) | Fork-friendly Core + `src/modules/local.ts` extension architecture and local builds. |
 
 ## What you need
@@ -142,6 +146,15 @@ Optional environment variables:
 - **Sign-in seems stuck**: finish the sign-in in the browser tab Apex opened, then come back. In Settings, use **Reconnect** on the account if needed. A Claude sign-in may show a code: paste it in the **Claude is showing a sign-in code?** box.
 - **An engine download failed**: check your connection, then click **Sign in** again.
 - **iPhone cannot connect**: see [docs/IPHONE.md](docs/IPHONE.md#troubleshooting).
+
+## Disclaimer
+
+- **Unofficial and independent**: Apex and Voix are independent projects, not affiliated with, sponsored by, or endorsed by Anthropic (Claude / Claude Code), OpenAI (ChatGPT / Codex), Google (Gemini / Antigravity), Apple, Tailscale, GitHub, VoiceInk, or any other third party. All trademarks belong to their respective owners.
+- **"AS IS", use at your own risk**: All software, binaries, scripts, skills, and documentation in this repository are provided strictly **"AS IS"** without warranties of any kind. Authors and contributors accept no liability for data loss, unintended edits or commands, account restrictions, third-party bills, security incidents, or loss of funds.
+- **AI agents and third-party terms**: Agents can edit or delete files, execute commands, and interact with authenticated sessions (risk increases in permissive modes such as **Auto** or **No approvals**). You are solely responsible for permission modes, backups, provider Terms of Service compliance, and any metered API/cloud costs.
+- **High-risk optional features**: The optional **EVM Test Wallet** is an experimental developer tool for small test amounts only (on-chain transactions are irreversible). **Voix** is a separate GPL v3 build of VoiceInk distributed unsigned / ad-hoc signed (not notarized).
+
+See the full [DISCLAIMER.md](DISCLAIMER.md) and [LICENSE](LICENSE) for complete terms.
 
 ## License
 

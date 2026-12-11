@@ -2,6 +2,9 @@
 
 The iPhone app shows your Apex conversations from your Mac and lets you continue them, start new ones, switch account or model, answer approvals and dictate, from anywhere. It talks **only to your own Mac**, over your own private **Tailscale** network, with an encrypted connection pinned to your Mac's key. Accounts, files and settings stay on the Mac.
 
+> [!IMPORTANT]
+> Apex for iPhone is independent, unofficial software, not affiliated with or endorsed by Apple or Tailscale, and is provided **"AS IS"** at your own risk. You are solely responsible for securing your devices, Apple ID, Tailscale account, and tailnet access controls. See [DISCLAIMER.md](../DISCLAIMER.md).
+
 Setup takes a few minutes, once:
 
 1. [Tailscale on the Mac and the iPhone](#1-tailscale-on-the-mac-and-the-iphone)

@@ -2,6 +2,9 @@
 
 Apex works with your own subscriptions. Each account signs in through the provider's **official** page and runs the provider's **official** engine on your Mac. You never type a password into Apex.
 
+> [!IMPORTANT]
+> Apex is an independent, unofficial client and is not affiliated with or endorsed by Anthropic, OpenAI, Google, GitHub, or any API/cloud provider. You are solely responsible for ensuring your usage complies with each provider's Terms of Service and rate limits, and for any metered charges incurred through API keys, fast modes, or cloud runtimes. See [DISCLAIMER.md](../DISCLAIMER.md).
+
 - [Where to manage accounts](#where-to-manage-accounts)
 - [Claude (Anthropic)](#claude-anthropic)
 - [ChatGPT and Codex (OpenAI)](#chatgpt-and-codex-openai)

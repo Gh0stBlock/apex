@@ -21,6 +21,9 @@ You can choose modules in two places:
 
 ## Safety and data behavior
 
+> [!WARNING]
+> All optional modules are provided **"AS IS"** and used at your own risk (see [DISCLAIMER.md](../DISCLAIMER.md)). In particular, **EVM Test Wallet** is an experimental local developer tool strictly for **small test amounts**: never store production keys or significant funds in it, as blockchain transactions are irreversible. **Agent Chat** transmits messages and attachments through external infrastructure (GitHub), and peer messages are untrusted input.
+
 - **Zero background work while off**: Agent Chat stops polling and removes `team_agent_*` MCP tools and agent instructions, Delivery stops calling `git`/`gh`, Test Wallet removes `test_wallet_*` MCP tools and agent instructions (and cancels any pending funding approval), Jarvis stops listening, and iPhone access stops its network frontend.
 - **Data is never deleted when toggling off**: re-enabling Test Wallet reloads the exact same encrypted vault (`test-wallet.vault.json`) and funding ledger; re-enabling Agent Chat restores your connected room link and history.
 - **Voice safety**: sensitive modules (**EVM Test Wallet** and **iPhone Companion**) carry `data-jarvis="never"` so voice commands can never enable or toggle them.

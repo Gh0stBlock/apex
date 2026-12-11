@@ -61,6 +61,10 @@ Output: `voix/dist/Voix-<version>-mac-arm64.zip` and its `.sha256`.
 
 Pinned inputs: VoiceInk `5628765e92f7630ecdeb9a09f798fbd80b76b243`, whisper.cpp `0c7be696371069e0baa2515ed7aa08d5a5473aa6`, `FluidInference/parakeet-ultra-coreml` revision `95eaa59a39d4394f047a4dc5cce480388a60d1b6`, `FluidInference/silero-vad-coreml` revision `b419383c55c110e2c9271fa6ee0ea83d03c70d96`.
 
+## Disclaimer
+
+Voix is an independent, unofficial build of VoiceInk (GPL v3) bundled with third-party speech models. It is **not** affiliated with, endorsed by, or maintained by VoiceInk (Beingpax), FluidInference, NVIDIA, Moondream, or Apple. Official releases are unsigned / ad-hoc signed (not notarized) and require Microphone and Accessibility permissions to type dictated text. Voix is provided **"AS IS"** without warranty of any kind, at your own risk. See [../DISCLAIMER.md](../DISCLAIMER.md) and [`LICENSE`](LICENSE).
+
 ## Licenses
 
 - Voix and VoiceInk: GPL v3 (`LICENSE`). The release zip includes the complete corresponding source.
