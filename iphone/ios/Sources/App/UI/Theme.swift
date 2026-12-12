@@ -155,14 +155,16 @@ struct CheckmarkRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack {
+            HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(Theme.text)
+                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
                     if let detail, !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(Theme.muted).lineLimit(2) }
                 }
-                Spacer()
-                if selected { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+                Spacer(minLength: 8)
+                if selected { Image(systemName: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.accent) }
             }
+            .padding(.vertical, 1)
+            .contentShape(Rectangle())
         }
     }
 }

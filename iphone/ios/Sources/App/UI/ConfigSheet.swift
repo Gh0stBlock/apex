@@ -40,15 +40,17 @@ struct ConfigSheet: View {
                         .accessibilityIdentifier("config.failure")
                 }
                 Section(L("Compte", "Account")) {
-                    let accounts = store.accounts.filter(\.loggedIn)
-                    if store.supportsAccountRouting {
-                        let claude = accounts.filter(\.isClaude), google = accounts.filter(\.isAntigravity)
-                        if !claude.isEmpty { autoGroup("claude", title: "Claude", accounts: claude) }
-                        ForEach(accounts.filter { !$0.autoRouted && !$0.isAPI }) { accountButton($0) }
-                        if !google.isEmpty { autoGroup("antigravity", title: "Google", accounts: google) }
-                        ForEach(accounts.filter(\.isAPI)) { accountButton($0) }
-                    } else {
-                        ForEach(accounts) { accountButton($0) }
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
+                        let accounts = store.accounts.filter(\.loggedIn)
+                        if store.supportsAccountRouting {
+                            let claude = accounts.filter(\.isClaude), google = accounts.filter(\.isAntigravity)
+                            if !claude.isEmpty { autoGroup("claude", title: "Claude", accounts: claude, now: context.date) }
+                            ForEach(accounts.filter { !$0.autoRouted && !$0.isAPI }) { accountButton($0, showProvider: true, now: context.date) }
+                            if !google.isEmpty { autoGroup("antigravity", title: "Google", accounts: google, now: context.date) }
+                            ForEach(accounts.filter(\.isAPI)) { accountButton($0, showProvider: true, now: context.date) }
+                        } else {
+                            ForEach(accounts) { accountButton($0, showProvider: true, now: context.date) }
+                        }
                     }
                 }
                 if let account {
@@ -64,10 +66,10 @@ struct ConfigSheet: View {
                         Section(L("Versions précédentes", "Previous versions")) { ForEach(rows.previous, id: \.value) { modelRow($0) } }
                     }
                     Section(L("Réflexion", "Reasoning")) {
-                        Picker(L("Réflexion", "Reasoning"), selection: Binding(get: { effort ?? "xhigh" }, set: { apply(effort: $0) })) {
+                        Picker(L("Niveau", "Level"), selection: Binding(get: { effort ?? "xhigh" }, set: { apply(effort: $0) })) {
                             ForEach(DraftChoices.efforts(account, model: model), id: \.self) { Text(Efforts.label($0)).tag($0) }
                         }
-                        .pickerStyle(.menu).accessibilityIdentifier("config.effort").listRowBackground(Color.clear)
+                        .pickerStyle(.menu).accessibilityIdentifier("config.effort")
                     }
                     Section {
                         ForEach(Modes.options(supportsAuto: account.supportsAutoMode), id: \.value) { m in
@@ -90,24 +92,28 @@ struct ConfigSheet: View {
         }
     }
 
-    @ViewBuilder private func autoGroup(_ provider: String, title: String, accounts list: [Account]) -> some View {
+    @ViewBuilder private func autoGroup(_ provider: String, title: String, accounts list: [Account], now: Date) -> some View {
         let selected = routing == "auto" && account?.provider == provider
         Button { pickAuto(provider) } label: {
             AutoRow(title: title, badge: selected ? account : list.first, current: selected && conversationId != nil ? account : nil, selected: selected)
         }
         .buttonStyle(.plain).accessibilityIdentifier("config.auto.\(provider)")
         DisclosureGroup(isExpanded: Binding(get: { expanded.contains(provider) }, set: { if $0 { expanded.insert(provider) } else { expanded.remove(provider) } })) {
-            ForEach(list) { accountButton($0) }
+            ForEach(list) { accountButton($0, showProvider: false, now: now) }
         } label: {
-            Text(provider == "antigravity" ? L("Choisir un compte Google", "Choose a Google account") : L("Choisir un compte Claude", "Choose a Claude account"))
-                .font(.subheadline).foregroundStyle(Theme.muted)
+            HStack(spacing: 6) {
+                Text(provider == "antigravity" ? L("Choisir un compte Google", "Choose a Google account") : L("Choisir un compte Claude", "Choose a Claude account"))
+                    .font(.subheadline).foregroundStyle(Theme.muted).lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(list.count)").font(.caption.monospacedDigit()).foregroundStyle(Theme.faint)
+            }
         }
         .accessibilityIdentifier("config.expand.\(provider)")
     }
 
-    private func accountButton(_ a: Account) -> some View {
+    private func accountButton(_ a: Account, showProvider: Bool, now: Date) -> some View {
         Button { pickAccount(a) } label: {
-            AccountRow(account: a, selected: a.id == accountId && routing == "manual", routed: a.id == accountId && routing == "auto")
+            AccountRow(account: a, selected: a.id == accountId && routing == "manual", routed: a.id == accountId && routing == "auto", showProvider: showProvider, now: now)
         }
         .buttonStyle(.plain).accessibilityIdentifier("config.account.\(a.id)")
     }
@@ -166,57 +172,103 @@ struct ConfigSheet: View {
     }
 }
 
+private struct StatusPill: View {
+    let text: String
+    let color: Color
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .overlay(Capsule().stroke(color.opacity(0.45)))
+            .fixedSize()
+    }
+}
+
 private struct AutoRow: View {
     let title: String; let badge: Account?; let current: Account?; let selected: Bool
     var body: some View {
         HStack(spacing: 12) {
             AccountBadge(account: badge, size: 28)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(title).foregroundStyle(Theme.text)
-                    Text("Auto").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
-                        .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().stroke(Theme.border))
+                    Text(title).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
+                    StatusPill(text: "Auto", color: Theme.muted)
                 }
                 Text(current.map { L("Compte actuel · \($0.label)", "Current account · \($0.label)") } ?? L("Apex choisit le compte selon les quotas", "Apex picks the account by quota"))
-                    .font(.caption2).foregroundStyle(Theme.faint)
+                    .font(.caption).foregroundStyle(Theme.faint).lineLimit(1)
             }
-            Spacer()
-            if selected { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
+            Spacer(minLength: 8)
+            if selected { Image(systemName: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.accent) }
         }
+        .padding(.vertical, 2)
         .contentShape(Rectangle()).accessibilityElement(children: .combine).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 private struct AccountRow: View {
-    let account: Account; let selected: Bool; var routed = false
+    let account: Account; let selected: Bool; var routed = false; var showProvider = true; var now: Date = Date()
     var body: some View {
-        HStack(spacing: 12) {
-            AccountBadge(account: account, size: 28)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                    Text(account.label).foregroundStyle(Theme.text)
-                    Text(account.providerName).font(.caption).foregroundStyle(Theme.faint)
-                    if routed { Text("auto").font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted) }
-                    if account.usage?.isLimited == true { Text(L("limite", "limited")).font(.caption2.weight(.semibold)).foregroundStyle(Theme.danger) }
+        let gauges = account.gauges
+        let hasCountdown = gauges.contains { $0.countdown(now: now) != nil }
+        HStack(alignment: .top, spacing: 12) {
+            AccountBadge(account: account, size: 28).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(account.label)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .layoutPriority(1)
+                    if showProvider {
+                        Text(account.providerName)
+                            .font(.caption)
+                            .foregroundStyle(Theme.faint)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if routed { StatusPill(text: "Auto", color: Theme.muted) }
+                    if account.usage?.isLimited == true { StatusPill(text: L("Limite", "Limited"), color: Theme.danger) }
+                    Spacer(minLength: 4)
+                    if selected { Image(systemName: "checkmark").font(.footnote.weight(.semibold)).foregroundStyle(Theme.accent) }
                 }
                 if account.isAPI {
-                    Text(L("Clé API vérifiée · usage sur crédits", "Verified API key · credit-based usage")).font(.caption2).foregroundStyle(Theme.faint)
-                } else if account.usage != nil {
-                    HStack(spacing: 10) {
-                        ForEach(account.gauges) { g in
-                            HStack(spacing: 4) {
-                                Text(g.label).font(.caption2).foregroundStyle(Theme.faint)
-                                UsageBar(value: g.value).frame(width: 40)
-                                Text(g.value.map { "\(Int(($0 * 100).rounded())) %" } ?? "–").font(.caption2.monospacedDigit()).foregroundStyle(Theme.muted)
-                                if let c = g.countdown() { Text(c).font(.caption2.monospacedDigit()).foregroundStyle(Theme.faint) }
+                    Text(L("Clé API vérifiée · usage sur crédits", "Verified API key · credit-based usage"))
+                        .font(.caption2).foregroundStyle(Theme.faint).lineLimit(1)
+                } else if !gauges.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(gauges) { g in
+                            HStack(spacing: 8) {
+                                Text(g.label)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(Theme.faint)
+                                    .lineLimit(1)
+                                    .frame(width: 44, alignment: .leading)
+                                UsageBar(value: g.value)
+                                Text(g.value.map { "\(Int(($0 * 100).rounded()))%" } ?? "–")
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(1)
+                                    .frame(width: 34, alignment: .trailing)
+                                if hasCountdown {
+                                    Text(g.countdown(now: now) ?? "")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(Theme.faint)
+                                        .lineLimit(1)
+                                        .frame(width: 48, alignment: .trailing)
+                                }
                             }
                         }
                     }
+                } else if account.usage == nil {
+                    Text(L("Quotas en cours de lecture…", "Reading quotas…"))
+                        .font(.caption2).foregroundStyle(Theme.faint).lineLimit(1)
                 }
             }
-            Spacer()
-            if selected { Image(systemName: "checkmark").foregroundStyle(Theme.accent) }
         }
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
     }
 }

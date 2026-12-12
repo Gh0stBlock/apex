@@ -136,14 +136,26 @@ struct Account: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    /// Claude: 5 hours and 7 days (+ scoped/Fable); Codex: the windows it reports. Past reset reads 0.
+    /// Reported usage windows (same rules as Mac `accountUsageWindows`): no empty rows for unreported windows.
     var gauges: [Gauge] {
         guard let u = usage else { return [] }
         let now = Date().timeIntervalSince1970
         let current = { (v: Double, r: Double) in r > 0 && r <= now ? 0 : v }
-        let short = { (l: String) in l == "5 heures" ? "5 h" : l == "7 jours" ? "7 j" : l.replacingOccurrences(of: " heures", with: " h") }
-        if isCodex { return (u.windows ?? []).map { Gauge(label: short($0.label), value: current($0.utilization, $0.resetsAt), resetsAt: $0.resetsAt) } }
-        var list = [("5 h", u.fiveHour), ("7 j", u.sevenDay)].map { l, w in Gauge(label: l, value: w.map { current($0.utilization, $0.resetsAt) }, resetsAt: w?.resetsAt) }
+        let short = { (l: String) in
+            if l == "5 heures" || l == "5 hours" { return "5 h" }
+            if l == "7 jours" || l == "7 days" { return L("7 j", "7 d") }
+            return l.replacingOccurrences(of: " heures", with: " h").replacingOccurrences(of: " hours", with: " h")
+        }
+        if isCodex || (isAntigravity && !(u.windows ?? []).isEmpty) {
+            return (u.windows ?? []).map { Gauge(label: short($0.label), value: current($0.utilization, $0.resetsAt), resetsAt: $0.resetsAt) }
+        }
+        var list: [Gauge] = []
+        if let w = u.fiveHour, (!isAntigravity || w.resetsAt > now) {
+            list.append(Gauge(label: "5 h", value: current(w.utilization, w.resetsAt), resetsAt: w.resetsAt))
+        }
+        if let w = u.sevenDay, (!isAntigravity || w.resetsAt > now) {
+            list.append(Gauge(label: L("7 j", "7 d"), value: current(w.utilization, w.resetsAt), resetsAt: w.resetsAt))
+        }
         list += (u.scoped ?? []).map { Gauge(label: short($0.label), value: current($0.utilization, $0.resetsAt), resetsAt: $0.resetsAt) }
         return list
     }

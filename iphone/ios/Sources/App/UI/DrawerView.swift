@@ -928,12 +928,12 @@ private struct AccountUsageLine: View {
             } else if detailed && account.loggedIn {
                 ForEach(account.gauges) { g in
                     HStack(spacing: 8) {
-                        Text(g.label).font(.caption2).foregroundStyle(Theme.sidebarSecondary).frame(width: 30, alignment: .leading)
+                        Text(g.label).font(.caption2).foregroundStyle(Theme.sidebarSecondary).lineLimit(1).frame(width: 44, alignment: .leading)
                         UsageBar(value: g.value)
-                        Text(g.value.map { "\(Int(($0 * 100).rounded())) %" } ?? "–").font(.caption2.monospacedDigit()).foregroundStyle(Theme.sidebarSecondary)
-                            .frame(width: 40, alignment: .trailing)
+                        Text(g.value.map { "\(Int(($0 * 100).rounded()))%" } ?? "–").font(.caption2.monospacedDigit()).foregroundStyle(Theme.sidebarSecondary)
+                            .lineLimit(1).frame(width: 34, alignment: .trailing)
                         Text(g.countdown(now: now) ?? "").font(.caption2.monospacedDigit()).foregroundStyle(Theme.sidebarSecondary)
-                            .frame(width: 52, alignment: .trailing)
+                            .lineLimit(1).frame(width: 48, alignment: .trailing)
                     }
                     .padding(.leading, 24)
                     .accessibilityElement(children: .combine)
