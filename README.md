@@ -5,7 +5,7 @@
 # Apex
 
 **Claude Code, OpenAI Codex and Google Antigravity in one native Mac &amp; iPhone app.**<br/>
-One workspace, multiple accounts with automatic failover, a built-in agent browser, and a private iPhone companion.
+One workspace, multi-account failover, built-in agent browser, and private iPhone companion.
 
 <p>
   <a href="https://github.com/Gh0stBlock/apex/releases/latest"><img src="https://img.shields.io/github/v/release/Gh0stBlock/apex?label=macOS&color=D97736" alt="Latest macOS release" /></a>
@@ -20,7 +20,7 @@ One workspace, multiple accounts with automatic failover, a built-in agent brows
   <a href="#quick-start">Quick Start</a> &middot;
   <a href="#voix-voice-dictation">Voix</a> &middot;
   <a href="#documentation">Docs</a> &middot;
-  <a href="#disclaimer">Disclaimer</a>
+  <a href="#disclaimer--license">Disclaimer</a>
 </p>
 
 </div>
@@ -29,9 +29,9 @@ One workspace, multiple accounts with automatic failover, a built-in agent brows
 
 ## Download
 
-<table width="100%">
+<table>
   <tr>
-    <td width="52%" align="center" valign="top">
+    <td width="460" align="center" valign="top">
       <h3>Apex for Mac</h3>
       <p>
         <a href="https://github.com/Gh0stBlock/apex/releases/latest">
@@ -45,10 +45,10 @@ One workspace, multiple accounts with automatic failover, a built-in agent brows
           <li>Unzip and drag <strong>Apex</strong> into <strong>Applications</strong>.</li>
           <li>Open it and sign in to Claude, ChatGPT, or Google.</li>
         </ol>
-        <p><sub>Or install from a clone in one command: <code>./scripts/install-apex.sh</code></sub></p>
       </div>
+      <p><sub>Terminal install (from a clone): <code>./scripts/install-apex.sh</code></sub></p>
     </td>
-    <td width="48%" align="center" valign="top">
+    <td width="440" align="center" valign="top">
       <h3>Apex for iPhone</h3>
       <p>
         <a href="https://testflight.apple.com/join/bC5wg7WY">
@@ -241,7 +241,7 @@ npm run pack               # build dist/mac-arm64/Apex.app (unsigned)
 
 ---
 
-## Security, Disclaimer & License
+## Disclaimer & License
 
 - **Official sign-ins & local storage:** Apex uses each provider's official login flow and official engine. Credentials stay on your Mac (encrypted with macOS `safeStorage` and blocked from agent tool/upload paths).
 - **Disclaimer:** Apex and Voix are independent, unofficial projects not affiliated with Anthropic, OpenAI, Google, Apple, Tailscale, GitHub, or VoiceInk. All software, scripts, skills, and binaries are provided **"AS IS"** at your own risk with zero warranty or liability. Optional experimental features such as **EVM Test Wallet** (small test amounts only; on-chain transactions are irreversible) and unsigned **Voix** binaries carry additional risks. See [DISCLAIMER.md](DISCLAIMER.md).
