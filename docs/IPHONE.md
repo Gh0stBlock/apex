@@ -8,7 +8,7 @@ The iPhone app shows your Apex conversations from your Mac and lets you continue
 Setup takes a few minutes, once:
 
 1. [Tailscale on the Mac and the iPhone](#1-tailscale-on-the-mac-and-the-iphone)
-2. [Install the iPhone app](#2-install-the-iphone-app) (1-command USB installer, sideloadable `.ipa`, or manual Xcode)
+2. [Install the iPhone app](#2-install-the-iphone-app) (1-tap TestFlight, USB installer, sideloadable `.ipa`, or manual Xcode)
 3. [Turn on iPhone access on the Mac](#3-turn-on-iphone-access-on-the-mac)
 4. [Pair the iPhone](#4-pair-the-iphone)
 
@@ -18,20 +18,19 @@ For maintainers and contributors comparing distribution paths (Public TestFlight
 
 ## What you need
 
-- Apex installed and working on your Mac ([README](../README.md#install-on-your-mac-5-minutes)).
+- Apex installed and working on your Mac ([README](../README.md#download)).
 - An iPhone with **iOS 26** or later, with Face ID (or Touch ID).
 - A free **Tailscale** account (tailscale.com).
-- An **Apple ID** to install the iPhone app:
-  - **No Xcode needed** if you sideload the prebuilt `ApexShare-*-unsigned.ipa` with **SideStore** (7-day automatic Wi-Fi refresh on the iPhone), **AltStore**, or **Sideloadly**.
-  - **1-command USB install** if you have **Xcode 26** or later on your Mac (`./iphone/setup-iphone.sh`).
-  - A free Apple ID works for both, with a 7-day refresh cycle. A paid **Apple Developer Program** membership (99 USD per year) makes installs last a year and enables push notifications.
+- To install the iPhone app:
+  - **TestFlight (easiest, recommended)**: install Apple's free **TestFlight** app and open [testflight.apple.com/join/bC5wg7WY](https://testflight.apple.com/join/bC5wg7WY). No Xcode, cable, or 7-day refresh needed.
+  - **Self-build / sideload alternatives**: **1-command USB install** with Xcode 26 (`./iphone/setup-iphone.sh`), or sideloading `ApexShare-*-unsigned.ipa` with **SideStore** / **AltStore** / **Sideloadly**. A free Apple ID works with a 7-day refresh; a paid Apple Developer membership (99 USD/year) lasts a year and enables push notifications.
 
 ## 1. Tailscale on the Mac and the iPhone
 
 Tailscale creates a private network between your devices. Apex only accepts connections through it.
 
 1. **On the Mac**: download Tailscale from [tailscale.com/download/mac](https://tailscale.com/download/mac) (or the Mac App Store). It must be installed in **Applications**. Open it and sign in (Google, Apple, Microsoft or GitHub account).
-   - Tip: when you enable iPhone access in Apex (**Settings > Optional modules > iPhone Companion**), Apex detects whether Tailscale is missing, stopped, signed out, or has MagicDNS off, and shows a 1-click button to fix it.
+   - Tip: when you enable iPhone access in Apex (**Settings > Modules > iPhone Companion**), Apex detects whether Tailscale is missing, stopped, signed out, or has MagicDNS off, and shows a 1-click button to fix it.
 2. **On the iPhone**: install **Tailscale** from the [App Store](https://apps.apple.com/app/tailscale/id1470499037) and sign in with the **same** account. Allow the VPN configuration when asked.
 3. Check that both devices appear as **Connected** in the Tailscale app (or at login.tailscale.com/admin/machines).
 4. In the Tailscale admin console, open **DNS** and make sure **MagicDNS** is enabled (it is by default on new networks). Apex uses the Mac's MagicDNS name, like `my-mac.tail1a2b3c.ts.net`.
@@ -44,9 +43,20 @@ Recommended so it keeps working without you:
 
 ## 2. Install the iPhone app
 
-Choose whichever method fits your setup.
+### Option A: TestFlight (recommended, 1 tap, no Xcode)
 
-### Option A: 1-command USB installer on your Mac (recommended if you have Xcode)
+Scan this QR code with your iPhone camera or open **[testflight.apple.com/join/bC5wg7WY](https://testflight.apple.com/join/bC5wg7WY)** on your iPhone:
+
+<p>
+  <a href="https://testflight.apple.com/join/bC5wg7WY">
+    <img src="assets/testflight-qr.png" width="160" height="160" alt="Scan QR code to install Apex on iPhone via TestFlight" />
+  </a>
+</p>
+
+1. If Apple's free **TestFlight** app is not installed yet, tap the prompt to install it from the App Store.
+2. Tap **Accept**, then **Install**. Updates arrive automatically through TestFlight with no 7-day refresh.
+
+### Option B: 1-command USB installer on your Mac (with Xcode)
 
 No Xcode GUI configuration needed. The installer auto-detects your plugged-in iPhone, finds your Apple signing Team ID, generates a collision-free bundle identifier (stable across 7-day refreshes so your pairing is kept), builds `ApexShare`, installs it, and checks Tailscale.
 
@@ -61,7 +71,7 @@ No Xcode GUI configuration needed. The installer auto-detects your plugged-in iP
 
 To refresh after 7 days (free Apple ID), plug in your iPhone and run `./iphone/setup-iphone.sh` again; your pairing and keys are preserved.
 
-### Option B: Sideload an unsigned `.ipa` (no Xcode needed)
+### Option C: Sideload an unsigned `.ipa` (no Xcode needed)
 
 If you do not want to install Xcode (~10 GB), use **SideStore** (recommended: refreshes automatically every 7 days over Wi-Fi without a Mac), **AltStore**, or **Sideloadly** with a prebuilt `ApexShare-<version>-unsigned.ipa` (from GitHub Releases when published, or built on any Mac with `./iphone/build-ipa.sh --unsigned`):
 
@@ -69,7 +79,7 @@ If you do not want to install Xcode (~10 GB), use **SideStore** (recommended: re
 2. Import it into SideStore, AltStore, or Sideloadly and sign it with your free Apple ID.
 3. On the iPhone, trust the developer profile once under **Settings > General > VPN & Device Management**.
 
-### Option C: Manual build in Xcode (fallback)
+### Option D: Manual build in Xcode (fallback)
 
 <details>
 <summary>Manual Xcode steps</summary>
@@ -87,7 +97,7 @@ If you do not want to install Xcode (~10 GB), use **SideStore** (recommended: re
 
 ## 3. Turn on iPhone access on the Mac
 
-1. In Apex on the Mac, open **Settings > Optional modules** and turn on **iPhone Companion**.
+1. In Apex on the Mac, open **Settings > Modules** and turn on **iPhone Companion**.
 2. Check the status line:
    - **On at `<mac>.ts.net`**: ready to pair.
    - **Waiting for Tailscale**: follow the 1-click button shown in Apex (**Install Tailscale**, **Open Tailscale**, **Sign in to Tailscale**, or **Enable MagicDNS**), then click **Check again**.
@@ -95,12 +105,12 @@ If you do not want to install Xcode (~10 GB), use **SideStore** (recommended: re
 
 ## 4. Pair the iPhone
 
-1. On the Mac, in **Settings > Optional modules > iPhone Companion**, click **Connect an iPhone**. A QR code appears (single use, valid a few minutes).
+1. On the Mac, in **Settings > Modules > iPhone Companion**, click **Connect an iPhone**. A QR code appears (single use, valid a few minutes).
 2. On the iPhone, open **Apex**, tap **Scan the QR code** and allow the camera.
 3. Confirm with **Face ID**. A **6-digit code** appears on the iPhone and on the Mac.
 4. On the Mac, click **Allow** only if the two codes are identical.
 
-The iPhone now shows your conversations. Paired devices are listed in Settings > Optional modules > iPhone Companion, each with **Revoke**.
+The iPhone now shows your conversations. Paired devices are listed in Settings > Modules > iPhone Companion, each with **Revoke**.
 
 ## Daily use
 
@@ -118,7 +128,7 @@ The iPhone now shows your conversations. Paired devices are listed in Settings >
 
 ## Troubleshooting
 
-- **"Mac unreachable"**: check that Tailscale is connected on both devices with the same account, that Apex is open on the Mac and that **Settings > Optional modules > iPhone Companion** says **On at ...**. On the iPhone, **Settings > Reconnect**.
+- **"Mac unreachable"**: check that Tailscale is connected on both devices with the same account, that Apex is open on the Mac and that **Settings > Modules > iPhone Companion** says **On at ...**. On the iPhone, **Settings > Reconnect**.
 - **"This is not Apex's QR code, or the Mac is not on your Tailscale network"**: the iPhone is not on the same Tailscale network, or MagicDNS is off.
 - **QR code expired or pairing refused**: click **Connect an iPhone** again for a new code.
 - **The app stopped opening after a week**: free Apple ID installs expire after 7 days. Re-run `./iphone/setup-iphone.sh` (or refresh in SideStore/AltStore); your pairing is kept.
@@ -140,7 +150,7 @@ Push notifications need a paid Apple Developer membership and the full **Apex** 
    launchctl setenv APEX_IOS_BUNDLE_ID com.yourname.apex
    ```
    These values are forgotten when the Mac restarts: run the two lines again before opening Apex after a restart, otherwise notifications silently stop.
-4. In **Settings > Optional modules > iPhone Companion**, click **Choose the .p8 file...** and select the key.
+4. In **Settings > Modules > iPhone Companion**, click **Choose the .p8 file...** and select the key.
 5. On the iPhone, open **Settings > Notifications** in Apex and tap **Turn on notifications**; **Sending from the Mac** should say **Ready**.
 
 Notification contents are encrypted end to end between your Mac and your iPhone.

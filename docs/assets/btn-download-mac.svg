@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="232" height="44" viewBox="0 0 232 44" role="img" aria-label="Download Apex for Mac">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#E07D42"/>
+      <stop offset="100%" stop-color="#C86228"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="231" height="43" rx="10" fill="url(#bg)" stroke="#F0A574" stroke-opacity="0.35"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(36 12.5)">
+    <path d="M9 2v10.5"/>
+    <path d="M4.8 8.8 9 13l4.2-4.2"/>
+    <path d="M2.5 16h13"/>
+  </g>
+  <text x="64" y="27" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14.5" font-weight="600" letter-spacing="-0.1">Download for Mac</text>
+</svg>

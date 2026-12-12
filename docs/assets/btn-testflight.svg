@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="212" height="40" viewBox="0 0 212 40" role="img" aria-label="Install iPhone App via TestFlight">
+  <defs>
+    <linearGradient id="tf" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.5" y="0.5" width="211" height="39" rx="10" fill="url(#tf)" stroke="#93C5FD" stroke-opacity="0.35"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" transform="translate(26 10.5)">
+    <rect x="3" y="1" width="11" height="17" rx="2.2"/>
+    <path d="M7.5 15h2"/>
+  </g>
+  <text x="51" y="24.5" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13.5" font-weight="600" letter-spacing="-0.1">Install via TestFlight</text>
+</svg>

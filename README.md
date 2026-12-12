@@ -1,164 +1,248 @@
+<div align="center">
+
+<img src="build/icon.iconset/icon_128x128@2x.png" width="88" height="88" alt="Apex icon" />
+
 # Apex
 
-Apex is a Mac app that puts **Claude Code**, **OpenAI Codex (ChatGPT)** and **Google Antigravity (Gemini)** in one window, using your own subscriptions. One conversation list, several accounts, automatic switching when an account hits its limit, an integrated browser, and an optional **iPhone app** to follow and continue your conversations from anywhere.
+**Claude Code, OpenAI Codex and Google Antigravity in one native Mac &amp; iPhone app.**<br/>
+One workspace, multiple accounts with automatic failover, a built-in agent browser, and a private iPhone companion.
 
-Everything runs on your own Mac with your own accounts. Your prompts, code and conversations only go to the AI provider you chose. In official packaged releases, Apex can send one anonymous daily update check (version and Mac type, zero identifiers, one-click off) and, only if you opt in, an anonymous daily usage summary. Source builds and forks send nothing. Exact payloads, source code and details: [PRIVACY.md](PRIVACY.md).
+<p>
+  <a href="https://github.com/Gh0stBlock/apex/releases/latest"><img src="https://img.shields.io/github/v/release/Gh0stBlock/apex?label=macOS&color=D97736" alt="Latest macOS release" /></a>
+  <a href="https://github.com/Gh0stBlock/apex/releases/latest"><img src="https://img.shields.io/badge/Apple_Silicon-Signed_%26_Notarized-2EA043" alt="Apple Silicon Signed and Notarized" /></a>
+  <a href="https://testflight.apple.com/join/bC5wg7WY"><img src="https://img.shields.io/badge/iPhone-TestFlight-2563EB" alt="iPhone TestFlight" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-FSL--1.1--ALv2-555555" alt="License FSL-1.1-ALv2" /></a>
+</p>
+
+<p>
+  <a href="#download">Download</a> &middot;
+  <a href="#features">Features</a> &middot;
+  <a href="#quick-start">Quick Start</a> &middot;
+  <a href="#voix-voice-dictation">Voix</a> &middot;
+  <a href="#documentation">Docs</a> &middot;
+  <a href="#disclaimer">Disclaimer</a>
+</p>
+
+</div>
+
+---
+
+## Download
+
+<table width="100%">
+  <tr>
+    <td width="52%" align="center" valign="top">
+      <h3>Apex for Mac</h3>
+      <p>
+        <a href="https://github.com/Gh0stBlock/apex/releases/latest">
+          <img src="docs/assets/btn-download-mac.svg" width="232" height="44" alt="Download Apex for Mac" />
+        </a>
+      </p>
+      <p><sub>Apple Silicon (M1+) &middot; macOS 13+ &middot; Signed &amp; Notarized</sub></p>
+      <div align="left">
+        <ol>
+          <li>Download <code>Apex-*-mac-arm64.zip</code> from <a href="https://github.com/Gh0stBlock/apex/releases/latest">Latest Release</a>.</li>
+          <li>Unzip and drag <strong>Apex</strong> into <strong>Applications</strong>.</li>
+          <li>Open it and sign in to Claude, ChatGPT, or Google.</li>
+        </ol>
+        <p><sub>Or install from a clone in one command: <code>./scripts/install-apex.sh</code></sub></p>
+      </div>
+    </td>
+    <td width="48%" align="center" valign="top">
+      <h3>Apex for iPhone</h3>
+      <p>
+        <a href="https://testflight.apple.com/join/bC5wg7WY">
+          <img src="docs/assets/testflight-qr.png" width="148" height="148" alt="Scan QR code to install Apex on iPhone via TestFlight" />
+        </a>
+      </p>
+      <p><sub><strong>Scan with your iPhone camera</strong></sub></p>
+      <p>
+        <a href="https://testflight.apple.com/join/bC5wg7WY">
+          <img src="docs/assets/btn-testflight.svg" width="212" height="40" alt="Install via TestFlight" />
+        </a>
+      </p>
+      <p><sub>iOS 26+ &middot; Free via TestFlight &middot; No Xcode needed</sub></p>
+    </td>
+  </tr>
+</table>
+
+**What you need:** an Apple Silicon Mac (macOS 13+) and at least one paid subscription: **Claude** Pro/Max, **ChatGPT** Plus/Pro/Business/Enterprise (Codex), or **Google AI** Pro/Ultra (Antigravity). The optional iPhone companion also uses a free **Tailscale** account.
 
 > [!IMPORTANT]
-> **Independent, unofficial software. Use at your own risk.** Apex is an independent project and is **not** affiliated with, endorsed by, or officially connected to Anthropic, OpenAI, Google, Apple, Tailscale, GitHub, or any other provider. This software (and optional modules, scripts, skills, and Voix) is provided **"AS IS"** without warranty of any kind and with zero liability. AI agents can modify or delete files, run shell commands, and incur third-party charges; you are solely responsible for permissions, backups, billing, and compliance with each provider's Terms of Service. Read the full [DISCLAIMER.md](DISCLAIMER.md) before use.
+> **Independent, unofficial software. Use at your own risk.** Apex is not affiliated with, endorsed by, or officially connected to Anthropic, OpenAI, Google, Apple, Tailscale, GitHub, or any other provider. Everything in this repository is provided **"AS IS"** without warranty and with zero liability. AI agents can edit or delete files, run shell commands, and incur third-party charges; you are solely responsible for permissions, backups, billing, and compliance with each provider's Terms of Service. Read [DISCLAIMER.md](DISCLAIMER.md) before use.
 
-| Guide | For |
-| --- | --- |
-| [Install on your Mac](#install-on-your-mac) (below) | Everyone. 1-command installer or manual ZIP download. |
-| [Connect your accounts, clouds and tools](docs/ACCOUNTS.md) | Claude, ChatGPT / Codex, Google Antigravity, API keys, cloud environments, MCP & connectors. |
-| [Optional modules](docs/MODULES.md) | One-click toggles for Agent Chat, iPhone Companion, Delivery, EVM Test Wallet and Jarvis voice. |
-| [Agent workflow harness (`skills/`)](skills/README.md) | Optional. `/spec`, `/audit`, `/ship`, `/orchestrate` and `/release` skills. |
-| [Apex on your iPhone](docs/IPHONE.md) | Optional. 1-command USB installer, sideloadable `.ipa`, guided Tailscale setup and QR pairing. |
-| [Privacy and telemetry](PRIVACY.md) | Exact zero-ID payloads, `DO_NOT_TRACK`, and AI engine telemetry opt-out. |
-| [Disclaimer and risk notice](DISCLAIMER.md) | Unofficial status, "AS IS" warranty disclaimer, AI agent risks, provider ToS and billing. |
-| [Build & extend on top of Apex](CONTRIBUTING.md) | Fork-friendly Core + `src/modules/local.ts` extension architecture and local builds. |
+---
 
-## What you need
+## Features
 
-- A Mac with **Apple Silicon** (M1 or later) and **macOS 13 or later**.
-- At least one paid plan among:
-  - **Claude** Pro or Max (claude.ai),
-  - **ChatGPT** Plus, Pro, Business or Enterprise (Codex is included),
-  - **Google AI** Pro or Ultra (for Antigravity / Gemini).
+<table width="100%">
+  <tr>
+    <td width="50%" valign="top">
+      <strong>3 AI engines, 1 native window</strong><br/>
+      Run <strong>Claude Code</strong>, <strong>OpenAI Codex (ChatGPT)</strong>, and <strong>Google Antigravity (Gemini)</strong> side by side using your own subscriptions. Switch account, model, or reasoning effort mid-thread with automatic context handoff.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Multi-account &amp; automatic failover</strong><br/>
+      Connect multiple accounts per provider with live usage gauges and reset timers. Automatically continue on another account or provider when one hits its rate limit (opt-in).
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Private iPhone companion</strong><br/>
+      Follow running agents, reply, approve commands, switch models, and dictate from anywhere. Direct encrypted link to your own Mac over Tailscale with TLS 1.3 key pinning, Secure Enclave keys, and Face ID.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Built-in agent browser</strong><br/>
+      Integrated desktop browser controlled by your agents (real clicks, typing, screenshots, DOM reads, console and network logs) without stealing focus from your main browser.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Granular permissions &amp; crash recovery</strong><br/>
+      Per-thread permission modes (<strong>Manual</strong>, <strong>Accept edits</strong>, <strong>Plan</strong>, <strong>Auto</strong>, <strong>No approvals</strong>), unified <strong>Activity</strong> view, <strong>Interrupted</strong> recovery after restarts, and <strong>Relaunch at startup</strong> for standing tasks.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Local-first &amp; zero lock-in</strong><br/>
+      Runs entirely on your Mac with official provider logins and engines. Prompts, code, and credentials never pass through an Apex server. Zero-ID optional update check, one-click off. See <a href="PRIVACY.md">PRIVACY.md</a>.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>Optional modules, all off by default</strong><br/>
+      Toggle <strong>Agent Chat</strong>, <strong>iPhone Companion</strong>, <strong>Delivery</strong>, <strong>EVM Test Wallet</strong>, and <strong>Jarvis</strong> voice in one click under <strong>Settings &gt; Modules</strong>. Zero UI, tools, or background timers while off.
+    </td>
+    <td width="50%" valign="top">
+      <strong>Workflow skills &amp; local dictation</strong><br/>
+      Ships the optional <code>/spec</code>, <code>/audit</code>, <code>/ship</code>, <code>/orchestrate</code>, and <code>/release</code> skills (<a href="skills/README.md"><code>skills/</code></a>), plus optional <strong>Voix</strong> system-wide offline dictation with Parakeet Ultra.
+    </td>
+  </tr>
+</table>
 
-## Install on your Mac
+---
 
-### Option A: 1-command installer (no Gatekeeper prompt)
+## Quick Start
 
-From a clone of this repository (uses `curl` on public releases or signed-in `gh` on private releases, verifies SHA-256, installs to `/Applications/Apex.app` and opens Apex):
+### 1. Mac setup (2 minutes)
+
+1. **Connect an account:** open Apex, pick your language, and sign in to Claude, ChatGPT, or Google in your browser. Apex downloads and verifies the official engine automatically.
+2. **Choose a workspace:** keep the suggested folder or select your own, review optional privacy toggles (all off by default with live JSON preview), and click **Start**.
+
+Open **Settings** anytime (**Accounts**, **General**, **Modules**, **Safety & Privacy**, **About**) to add more accounts, inspect connected MCP tools, or enable optional modules without restarting.
+
+### 2. Pair your iPhone (optional)
+
+1. **Install Tailscale** (free) on both your Mac and your iPhone using the same account, and make sure it is connected.
+2. **Install Apex on iPhone** by scanning the **TestFlight QR code** above (or via [USB / SideStore](docs/IPHONE.md#2-install-the-iphone-app)).
+3. **Pair once:** on the Mac, open **Settings > Modules > iPhone Companion**, turn it on, and click **Connect an iPhone**. Scan the QR code from the iPhone app, verify the 6-digit code matches, and click **Allow**.
+
+Full iPhone guide, remote availability tips, and sideloading instructions: **[docs/IPHONE.md](docs/IPHONE.md)**.
+
+---
+
+## Voix: Voice Dictation
+
+**Voix** is a separate, optional free Mac app (a GPL v3 build of VoiceInk): press a key, speak, and text is typed wherever your cursor is, in any app. Transcription runs 100% locally on Apple Silicon (macOS 15+) using **Parakeet Ultra** (25 languages including English and French), bundled in the installer.
 
 ```bash
-./scripts/install-apex.sh
+# One-command install from a clone (downloads release, verifies SHA-256, runs installer)
+./voix/install.sh
 ```
 
-### Option B: Manual download
+Or download `Voix-*-mac-arm64.zip` from the [Voix release](https://github.com/Gh0stBlock/apex/releases?q=voix&expanded=true), unzip, and run **Install Voix.pkg** (Voix is unsigned/ad-hoc signed, so macOS asks for **Open Anyway** in **System Settings > Privacy & Security** on first launch). Details and source build steps: [voix/README.md](voix/README.md).
 
-1. **Download** `Apex-<version>-mac-arm64.zip` from the [latest release](../../releases/latest) (in the **Assets** list).
-2. **Unzip** it (double-click), then **drag Apex into Applications**.
-3. **Open it.** Open Apex from Applications. Official releases are signed with a Developer ID and notarized by Apple, so the first time macOS only confirms that Apex was downloaded from the internet: click **Open**.
+---
 
-### First-run setup (2 quick steps)
+## Documentation
 
-1. **Connect your account**: pick your language, sign in to Claude, ChatGPT or Google in your browser and come back. Apex downloads and verifies the official engine automatically, and lets you chain additional accounts right away.
-2. **Workspace & Start**: keep the suggested working folder or pick your own, review optional privacy settings (off by default, with live JSON preview), and click **Start**.
+| Guide | What it covers |
+| --- | --- |
+| [Accounts, Clouds & Tools](docs/ACCOUNTS.md) | Multi-account setup, automatic rate-limit failover, API keys, MCP servers & connectors |
+| [iPhone Companion](docs/IPHONE.md) | TestFlight, Tailscale setup, QR pairing, sideloading, background keep-alive & push notifications |
+| [Optional Modules](docs/MODULES.md) | Agent Chat, iPhone Companion, Delivery, EVM Test Wallet, Jarvis voice & custom extensions |
+| [Agent Workflow Skills](skills/README.md) | `/spec`, `/audit`, `/ship`, `/orchestrate` and `/release` workflow harness |
+| [Privacy & Telemetry](PRIVACY.md) | Exact zero-ID update check payload, `DO_NOT_TRACK`, and engine telemetry controls |
+| [Disclaimer & Risk Notice](DISCLAIMER.md) | Unofficial status, "AS IS" terms, agent permissions, provider ToS & billing responsibility |
+| [Contributing & Architecture](CONTRIBUTING.md) | Core vs optional module isolation (`src/modules/local.ts`) and local development |
+| [Security Policy](SECURITY.md) | Credential storage, sensitive-path protections, and vulnerability reporting |
 
-You are done. Open **Settings** (5 tabs: **Accounts**, **General**, **Modules**, **Safety & Privacy**, **About**) anytime to add accounts, inspect connected tools per account, or toggle optional modules without restarting.
+---
 
-If macOS offers to install the command line developer tools, you can accept (useful for git) or choose **Not Now**. If macOS asks whether Apex may access a folder, click **Allow**.
+## Updating, Building & Troubleshooting
 
-### Everyday basics
-
-- **Permissions.** Each conversation has a permission mode next to the message box: **Manual** (asks before edits and commands), **Accept edits**, **Plan** (explores and plans, changes nothing), **Auto** (Claude only: a classifier checks each action) or **No approvals**. Default permissions live in **Settings > General**.
-- **Several accounts, clouds and tools.** Manage them in **Settings > Accounts**. Each account card shows live usage limits, connected tools (Slack, Notion, Gmail, local MCP servers) and quick links to configure its cloud and connectors. Switch account, model or effort mid-conversation and Apex hands over the context.
-- **Usage limits.** Settings shows each account's usage and reset times. Apex can continue automatically on another account when one hits its limit (off by default, see [docs/ACCOUNTS.md](docs/ACCOUNTS.md#automatic-switching-when-a-limit-is-reached)).
-- **Activity & Restart recovery.** The **Activity** button in the sidebar lists running, waiting, interrupted and recently finished threads. After a restart, the compact **Interrupted** pill lets you inspect, select, resume or dismiss interrupted agents individually.
-- **Relaunch at startup.** Tell any conversation "relaunch these agents every time I open Apex" (or use **Relaunch every time Apex opens** in its **⋯** menu). Apex restarts them once per launch and flags in the thread any it had to skip.
-- **Optional modules (all off by default).** Agent Chat, iPhone Companion, Delivery, EVM Test Wallet and Jarvis start completely off (zero UI, MCP tools or background timers) and toggle on or off in one click in **Settings > Modules**. See [docs/MODULES.md](docs/MODULES.md).
-- **Fork-friendly modularity.** Core stays clean and isolated from optional modules; build custom modules under `src/modules/custom/` and register them in `src/modules/local.ts` to pull upstream updates cleanly. See [CONTRIBUTING.md](CONTRIBUTING.md).
-- **Agent workflow harness (optional).** The [`skills/`](skills/README.md) directory ships the full `/spec`, `/audit`, `/ship`, `/orchestrate` and `/release` workflow skills used to build Apex.
+<details>
+<summary><strong>Updating and uninstalling Apex</strong></summary>
 
 ### Updating
-
-Download the new release, quit Apex, drag the new Apex into Applications and choose **Replace**, then repeat step 3 if macOS asks. Your accounts and conversations are kept.
+Apex checks for updates automatically (optional) or you can download the newest `Apex-*-mac-arm64.zip` from [Latest Release](https://github.com/Gh0stBlock/apex/releases/latest), quit Apex, drag the new app into **Applications** and choose **Replace**. Your accounts and conversations are kept.
 
 ### Uninstalling
-
-Quit Apex and move it to the Trash. Apex also installs a small watchdog agent (it only acts while iPhone access is on); remove it in Terminal:
+Quit Apex and move it to the Trash. To remove the optional iPhone watchdog launch agent:
 
 ```bash
 launchctl bootout gui/$(id -u)/com.apex.desktop.watchdog
 rm ~/Library/LaunchAgents/com.apex.desktop.watchdog.plist
 ```
 
-Your data stays in `~/Library/Application Support/Relais` and `~/Library/Application Support/Apex`; delete those folders to remove everything (sign-ins included). Your working folder is kept.
+App data lives in `~/Library/Application Support/Relais` and `~/Library/Application Support/Apex`; delete both folders to wipe all local data and sign-ins. Your project folders are untouched.
 
-## Voix: voice dictation for any app (optional)
+</details>
 
-Voix is a separate, free app (a build of the open-source VoiceInk): press a key, speak, and the text is typed wherever your cursor is, in any app. Transcription runs entirely on your Mac with **Parakeet Ultra**, the best local speech model available for it (25 languages including English and French), included in the installer. Apple Silicon and macOS 15 or later.
+<details>
+<summary><strong>Build from source, environment variables &amp; repository layout</strong></summary>
 
-**Install in one command** (from a clone of this repo, with the [GitHub CLI](https://cli.github.com) signed in):
-
-```bash
-./voix/install.sh
-```
-
-It downloads the latest Voix release, checks its SHA-256, runs the installer (your Mac password is asked once) and opens Voix.
-
-**Or by hand**: download `Voix-<version>-mac-arm64.zip` from the [Voix release](../../releases?q=voix&expanded=true), unzip, double-click **Install Voix.pkg** (the first time, macOS asks you to click **Open Anyway** in **System Settings > Privacy & Security**).
-
-Then, in Voix's assistant: allow **Microphone** and **Accessibility**, skip the API key, and press **Left Option** as the shortcut. Left Option starts dictation, Left Option again types the text. Details and build instructions: [voix/README.md](voix/README.md).
-
-## Privacy, security and license
-
-- Sign-ins use each provider's **official** login page and **official** engine (Claude Code, Codex, Antigravity). Apex never asks for a password.
-- Credentials, OAuth tokens and API keys stay on your Mac (keys are encrypted with macOS `safeStorage` and blocked from all tool/upload paths by a unified sensitive-path filter).
-- The iPhone app talks only to your own Mac over your own Tailscale network with TLS 1.3 leaf-key pinning, Secure Enclave keys and Face ID.
-- Telemetry is strictly zero-ID and zero-IP, disabled in source builds/forks, and documented byte-for-byte in [PRIVACY.md](PRIVACY.md).
-- **License**: Apex is licensed under the Functional Source License **`FSL-1.1-ALv2`** ([LICENSE](LICENSE)): free for personal and internal commercial use, converting to Apache 2.0 after two years per release. See [TRADEMARK.md](TRADEMARK.md) for fork branding rules. `voix/` is distributed separately under GPL-3.0.
-
-## Build from source (developers)
-
-Requirements: Apple Silicon Mac on **macOS 26** or later with **Xcode 26** (the native voice helper is built with the macOS 26 SDK), **Node.js 22**, optionally **XcodeGen** (`brew install xcodegen`) if you edit `iphone/ios/project.yml`. The built app itself runs on macOS 13 or later; only voice control needs macOS 26.
+**Requirements:** Apple Silicon Mac on **macOS 26+** with **Xcode 26** (for the native voice helper), **Node.js 22**, and optionally **XcodeGen** (`brew install xcodegen`) if editing `iphone/ios/project.yml`. Built apps run on **macOS 13+** (only native voice control requires macOS 26).
 
 ```bash
-npm ci                # install dependencies
-npm run dev           # run Apex in development mode
-npm run check:all     # typecheck + Mac tests + iPhone bridge tests + iOS logic checks
-npm run pack          # build dist/mac-arm64/Apex.app (unsigned)
-./scripts/install-app.sh   # test, build and install into /Applications (quit Apex first)
+npm ci                     # install dependencies
+npm run dev                # launch Apex in development mode
+npm run check:all          # typecheck + Mac tests + iPhone bridge tests + iOS logic checks
+npm run pack               # build dist/mac-arm64/Apex.app (unsigned)
+./scripts/install-app.sh   # test, build, and install into /Applications (quit Apex first)
 ```
 
-- `npm run pack` produces an unsigned app (`identity: null` in `electron-builder.yml`). To run it from another location, ad-hoc sign it: `codesign --force --deep --sign - dist/mac-arm64/Apex.app`.
-- To sign with your own Apple Development certificate, copy `build/signing.example.json` to `build/signing.local.json` (gitignored) and fill it in: `identity` = the SHA-1 shown by `security find-identity -v -p codesigning`, `teamId` = your Team ID, keep `bundleId` `com.apex.desktop` unless you change `appId` in `electron-builder.yml`, and `requirement` = the output of `codesign -d -r- dist/mac-arm64/Apex.app` once signed.
+- `npm run pack` produces an unsigned app (`identity: null` in `electron-builder.yml`). Ad-hoc sign it to run from another path: `codesign --force --deep --sign - dist/mac-arm64/Apex.app`.
+- To sign with your own Apple Development certificate, copy `build/signing.example.json` to `build/signing.local.json` (gitignored) and fill in `identity`, `teamId`, `bundleId`, and `requirement`.
 
-Optional environment variables:
+**Optional environment variables:**
 
 | Variable | Purpose |
 | --- | --- |
 | `APEX_DATA_DIR` | Data directory (default `~/Library/Application Support/Apex`). |
-| `APEX_RULES_PATH` | Shared agent instructions file (default: `~/Library/Application Support/Apex/RULES.md` if it exists, otherwise the bundled `RULES.md`). |
-| `APEX_APPLE_TEAM_ID` | Your 10-character Apple Developer Team ID, only for iPhone push notifications. |
-| `APEX_IOS_BUNDLE_ID` | Bundle identifier of your iPhone app, used as the push topic (default `com.apex.mobile`). |
+| `APEX_RULES_PATH` | Shared agent instructions file (default: `~/Library/Application Support/Apex/RULES.md` if present, otherwise bundled `RULES.md`). |
+| `APEX_APPLE_TEAM_ID` | Your 10-character Apple Developer Team ID (iPhone push notifications only). |
+| `APEX_IOS_BUNDLE_ID` | Bundle ID of your iPhone app, used as push topic (default `com.apex.mobile`). |
 
-### Repository layout
+**Repository layout:**
 
 | Path | Contents |
 | --- | --- |
-| `src/main/` | Electron main process: Claude Code, Codex and Antigravity engines, accounts and quotas, integrated browser, local MCP tools, iPhone bridge, watchdog. |
-| `src/preload/`, `src/renderer/` | Preload bridge and the React desktop UI. |
-| `src/shared/` | Shared TypeScript models and logic. |
-| `native/voice/` | Native Swift helper for local voice control. |
-| `iphone/mac/` | Mac side of the iPhone link (Tailscale, TLS, pairing, projections, push). |
-| `iphone/ios/` | Native SwiftUI iPhone app (XcodeGen `project.yml`). See [iphone/README.md](iphone/README.md). |
-| `test/` | Vitest unit and DOM tests. |
-| `scripts/`, `build/` | Packaging, signing, icons, bundled `RULES.md` (`build/portable-rules.md`). |
-| `skills/` | Claude Code skills for the agent workflow used to build Apex: `/spec`, `/audit`, `/ship` (with its cloud review harness), `/orchestrate`, `/release`. See [skills/README.md](skills/README.md). |
-| `voix/` | Voix, a separate GPL v3 app: local voice dictation (VoiceInk build) with the Parakeet Ultra model bundled. See [voix/README.md](voix/README.md). |
+| `src/main/` | Electron main process: Claude Code, Codex & Antigravity engines, accounts, quotas, browser, MCP tools, iPhone bridge |
+| `src/preload/`, `src/renderer/` | Preload bridge and React desktop UI |
+| `src/shared/` | Shared TypeScript models and engine runtime metadata |
+| `native/voice/` | Native Swift helper for local voice control |
+| `iphone/mac/` | Mac-side iPhone bridge (Tailscale, TLS pinning, pairing, projections, push) |
+| `iphone/ios/` | Native SwiftUI iPhone app (XcodeGen `project.yml`, see [iphone/README.md](iphone/README.md)) |
+| `test/` | Vitest unit and DOM test suites |
+| `scripts/`, `build/` | Packaging, signing, icons, and bundled rules |
+| `skills/` | Optional agent workflow skills (`/spec`, `/audit`, `/ship`, `/orchestrate`, `/release`) |
+| `voix/` | Separate GPL v3 local voice dictation app (VoiceInk + Parakeet Ultra) |
 
-## Troubleshooting
+</details>
 
-- **"Apex is damaged and can't be opened"** or **"cannot verify the developer"**: the download is incomplete or is not an official notarized release (official releases from 0.5.145 on are notarized). Download the latest release again from this repository and replace Apex in Applications. For a build you made yourself, see [Build from source](#build-from-source-developers).
-- **Sign-in seems stuck**: finish the sign-in in the browser tab Apex opened, then come back. In Settings, use **Reconnect** on the account if needed. A Claude sign-in may show a code: paste it in the **Claude is showing a sign-in code?** box.
-- **An engine download failed**: check your connection, then click **Sign in** again.
-- **iPhone cannot connect**: see [docs/IPHONE.md](docs/IPHONE.md#troubleshooting).
+<details>
+<summary><strong>Troubleshooting</strong></summary>
 
-## Disclaimer
+- **"Apex is damaged and can't be opened"** or **"cannot verify the developer"**: incomplete download or non-official build (official releases from 0.5.145+ are Apple notarized). Re-download the latest release and replace Apex in Applications.
+- **Sign-in seems stuck**: complete sign-in in the browser tab Apex opened and return to Apex. If Claude displays a manual auth code, paste it in the **Claude is showing a sign-in code?** field. Use **Reconnect** on the account card in Settings if a session expired.
+- **Engine download failed**: check your internet connection and click **Sign in** again.
+- **iPhone cannot connect**: verify Tailscale is connected on both devices with the same account and **Settings > Modules > iPhone Companion** shows **On at ...**. See [docs/IPHONE.md](docs/IPHONE.md#troubleshooting).
 
-- **Unofficial and independent**: Apex and Voix are independent projects, not affiliated with, sponsored by, or endorsed by Anthropic (Claude / Claude Code), OpenAI (ChatGPT / Codex), Google (Gemini / Antigravity), Apple, Tailscale, GitHub, VoiceInk, or any other third party. All trademarks belong to their respective owners.
-- **"AS IS", use at your own risk**: All software, binaries, scripts, skills, and documentation in this repository are provided strictly **"AS IS"** without warranties of any kind. Authors and contributors accept no liability for data loss, unintended edits or commands, account restrictions, third-party bills, security incidents, or loss of funds.
-- **AI agents and third-party terms**: Agents can edit or delete files, execute commands, and interact with authenticated sessions (risk increases in permissive modes such as **Auto** or **No approvals**). You are solely responsible for permission modes, backups, provider Terms of Service compliance, and any metered API/cloud costs.
-- **High-risk optional features**: The optional **EVM Test Wallet** is an experimental developer tool for small test amounts only (on-chain transactions are irreversible). **Voix** is a separate GPL v3 build of VoiceInk distributed unsigned / ad-hoc signed (not notarized).
+</details>
 
-See the full [DISCLAIMER.md](DISCLAIMER.md) and [LICENSE](LICENSE) for complete terms.
+---
 
-## License
+## Security, Disclaimer & License
 
-Apex is released under the Functional Source License, [`FSL-1.1-ALv2`](LICENSE). `voix/` is a separate app under the GNU GPL v3, and a few
-bundled third-party files keep their own licenses: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-Contributions are welcome, see [CONTRIBUTING.md](CONTRIBUTING.md); report security problems as described in
-[SECURITY.md](SECURITY.md).
+- **Official sign-ins & local storage:** Apex uses each provider's official login flow and official engine. Credentials stay on your Mac (encrypted with macOS `safeStorage` and blocked from agent tool/upload paths).
+- **Disclaimer:** Apex and Voix are independent, unofficial projects not affiliated with Anthropic, OpenAI, Google, Apple, Tailscale, GitHub, or VoiceInk. All software, scripts, skills, and binaries are provided **"AS IS"** at your own risk with zero warranty or liability. Optional experimental features such as **EVM Test Wallet** (small test amounts only; on-chain transactions are irreversible) and unsigned **Voix** binaries carry additional risks. See [DISCLAIMER.md](DISCLAIMER.md).
+- **License:** Apex is licensed under the Functional Source License **[`FSL-1.1-ALv2`](LICENSE)** (free for personal and internal commercial use; converts to Apache 2.0 two years after each release). Fork branding guidelines: [TRADEMARK.md](TRADEMARK.md). `voix/` is licensed separately under GNU GPL v3. Third-party attributions: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
