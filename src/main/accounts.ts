@@ -47,6 +47,8 @@ export { ACCOUNT_COLORS }
 
 interface AuthStatus {
   loggedIn: boolean
+  expired?: boolean
+  loginExpiresAt?: number
   email?: string
   orgId?: string
   orgName?: string
@@ -341,7 +343,10 @@ export class Accounts {
     if (!bin) return null
     const json = await execJson(bin, ['auth', 'status', '--json'], await childEnv(configDir), 20000)
     if (!json) return null
-    const status: AuthStatus = { loggedIn: json.loggedIn === true }
+    const rawExpires = typeof json.loginExpiresAt === 'string' ? Date.parse(json.loginExpiresAt) : NaN
+    const loginExpiresAt = Number.isFinite(rawExpires) ? rawExpires : undefined
+    const expired = json.loggedIn === true && loginExpiresAt !== undefined && loginExpiresAt <= Date.now()
+    const status: AuthStatus = { loggedIn: json.loggedIn === true && !expired, ...(expired ? { expired: true } : {}), ...(loginExpiresAt !== undefined ? { loginExpiresAt } : {}) }
     for (const key of ['email', 'orgId', 'orgName', 'subscriptionType', 'projectsDirectory'] as const) {
       status[key] = typeof json[key] === 'string' ? json[key] : undefined
     }
@@ -371,7 +376,12 @@ export class Accounts {
       this.changed()
       return this.get(id)
     }
-    const patch: Partial<Account> = { loggedIn: st.loggedIn, checkedAt: Date.now(), error: undefined }
+    const patch: Partial<Account> = {
+      loggedIn: st.loggedIn,
+      loginExpiresAt: st.loggedIn ? st.loginExpiresAt : undefined,
+      checkedAt: Date.now(),
+      error: st.expired ? 'Session expirée. Clique sur Se reconnecter.' : undefined
+    }
     if(!st.loggedIn || st.email!==a.email || st.orgId!==a.orgId) patch.fastMode=undefined
     if(st.loggedIn && ((a.email && st.email!==a.email) || (a.orgId && st.orgId!==a.orgId)))patch.cloudEnvId=undefined
     if (st.loggedIn) {
@@ -382,6 +392,8 @@ export class Accounts {
         subscriptionType: st.subscriptionType,
         accountUuid: this.readAccountUuid(a.configDir) ?? a.accountUuid
       })
+    } else if (st.expired && st.email) {
+      patch.email = st.email
     }
     this.store.patchAccount(id, patch)
     this.changed()
@@ -463,6 +475,10 @@ export class Accounts {
     if (a && providerOf(a) === 'codex') return this.codex!.refresh(id)
     if (a?.provider === 'antigravity') { if (a.loggedIn && !a.loginPending) await this.antigravity?.refreshUsage(id); return }
     if (!a || !a.loggedIn) return
+    if (a.loginExpiresAt !== undefined && a.loginExpiresAt <= Date.now()) {
+      await this.check(id)
+      return
+    }
     const revision=this.authRevision(id),identity=JSON.stringify([a.email,a.orgId,a.configDir])
     const valid=()=>{const current=this.get(id);return !this.disposed && this.authRevision(id)===revision && !!current?.loggedIn && providerOf(current)==='claude' && JSON.stringify([current.email,current.orgId,current.configDir])===identity}
     const bin = await claudeBin()
@@ -545,6 +561,10 @@ export class Accounts {
 
   async refreshAllUsage(force = false): Promise<void> {
     for (const a of this.list()) {
+      if (providerOf(a) === 'claude' && a.loggedIn && a.loginExpiresAt !== undefined && a.loginExpiresAt <= Date.now()) {
+        await this.check(a.id).catch(() => undefined)
+        continue
+      }
       const checked=isApiAccount(a)?a.checkedAt:a.usage?.updatedAt
       if (a.loggedIn && (force || !checked || Date.now() - checked >= 60000)) await this.refreshUsage(a.id).catch(() => undefined)
     }

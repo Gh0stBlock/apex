@@ -32,3 +32,21 @@ it('stops on GitHub rate limits rather than retrying older releases',async()=>{
   await expect(eligibleCodexRelease({fetch:fetcher,now:NOW,arch:'arm64'})).rejects.toThrow('HTTP 403')
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
+it('attaches verified codex-code-mode-host companion and repairs an installed version missing it',async()=>{
+  const compName='codex-code-mode-host-aarch64-apple-darwin.tar.gz',compUrl=`https://github.com/openai/codex/releases/download/rust-v0.166.0/${compName}`
+  const withCompanion=(compChange:Record<string,unknown>={})=>vi.fn<typeof fetch>(async input=>{
+    if(String(input)===registry)return new Response(JSON.stringify({'dist-tags':{latest:'0.166.0'},versions:{'0.166.0':{}},time:{'0.166.0':OLD}}),{headers:{date:new Date(NOW).toUTCString()}})
+    return new Response(JSON.stringify({tag_name:'rust-v0.166.0',draft:false,prerelease:false,published_at:OLD,assets:[
+      {name,browser_download_url:url,size:100,digest:`sha256:${'a'.repeat(64)}`,created_at:OLD,updated_at:OLD},
+      {name:compName,browser_download_url:compUrl,size:50,digest:`sha256:${'b'.repeat(64)}`,created_at:OLD,updated_at:OLD,...compChange}
+    ]}))
+  })
+  const release=await eligibleCodexRelease({fetch:withCompanion(),now:NOW,arch:'arm64'})
+  expect(release?.companions).toEqual([{name:'codex-code-mode-host',url:compUrl,sha256:'b'.repeat(64),bytes:50,member:'codex-code-mode-host-aarch64-apple-darwin'}])
+  expect(await eligibleCodexRelease({fetch:withCompanion({updated_at:FRESH}),now:NOW,arch:'arm64'})).toBeUndefined()
+  expect(await eligibleCodexRelease({fetch:withCompanion({digest:'sha256:bad'}),now:NOW,arch:'arm64'})).toBeUndefined()
+  const installed=vi.fn(),install=vi.fn(async()=>'/engines/codex/0.166.0/arm64/codex')
+  const updater=new CodexEngineUpdates({fetch:withCompanion(),now:()=>NOW,arch:'arm64',platform:'darwin',currentVersion:async()=>'0.166.0',needsRepair:()=>true,install,installed})
+  expect(await updater.check()).toMatchObject({status:'installed',version:'0.166.0',previous:'0.166.0'})
+  expect(install).toHaveBeenCalledTimes(1);expect(installed).toHaveBeenCalledTimes(1)
+})

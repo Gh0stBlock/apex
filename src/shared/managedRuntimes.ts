@@ -1,6 +1,7 @@
 export type EngineKind='claude'|'codex'|'antigravity'
 export interface RuntimeInstall {engine:EngineKind;phase:'downloading'|'verifying'|'ready'|'error'|'cancelled';downloaded:number;total:number;error?:string}
-export interface RuntimeArtifact {version:string;publishedAt:string;url:string;sha256:string;bytes:number;member?:string}
+export interface RuntimeCompanion {name:string;url:string;sha256:string;bytes:number;member:string}
+export interface RuntimeArtifact {version:string;publishedAt:string;url:string;sha256:string;bytes:number;member?:string;companions?:RuntimeCompanion[]}
 const claude=(arch:'arm64'|'x64',sha256:string,bytes:number):RuntimeArtifact=>({version:'2.1.281',publishedAt:'2026-09-23T02:33:18Z',url:`https://downloads.claude.ai/claude-code-releases/2.1.281/darwin-${arch}/claude`,sha256,bytes})
 const codex=(arch:'aarch64'|'x86_64',sha256:string,bytes:number):RuntimeArtifact=>({version:'0.162.1',publishedAt:'2026-10-09T19:44:51Z',url:`https://github.com/openai/codex/releases/download/rust-v0.162.1/codex-${arch}-apple-darwin.tar.gz`,sha256,bytes,member:`codex-${arch}-apple-darwin`})
 const antigravity=(arch:'arm64'|'x64',sha256:string,bytes:number):RuntimeArtifact=>({

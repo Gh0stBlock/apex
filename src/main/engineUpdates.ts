@@ -79,14 +79,24 @@ export async function eligibleCodexRelease(options:{fetch?:typeof fetch;now?:num
   const candidates=Object.entries(registry?.time ?? {})
     .filter((entry):entry is [string,string]=>/^\d+\.\d+\.\d+$/.test(entry[0]) && typeof entry[1]==='string' && Date.parse(entry[1])<=cutoff && registry.versions?.[entry[0]] && !registry.versions[entry[0]].deprecated && (typeof latest!=='string' || compareVersions(entry[0],latest)<=0))
     .sort((a,b)=>compareVersions(b[0],a[0])).slice(0,8)
-  const member=`codex-${arch==='arm64'?'aarch64':'x86_64'}-apple-darwin`,name=`${member}.tar.gz`
+  const triple=`${arch==='arm64'?'aarch64':'x86_64'}-apple-darwin`,member=`codex-${triple}`,name=`${member}.tar.gz`
+  const companionMember=`codex-code-mode-host-${triple}`,companionName=`${companionMember}.tar.gz`
   for(const [version,published] of candidates) {
     const release=await readJson(fetcher,`https://api.github.com/repos/openai/codex/releases/tags/rust-v${version}`,4*1024*1024,false).catch(skipMissing)
-    const body=release?.body,asset=Array.isArray(body?.assets)?body.assets.find((row:any)=>row.name===name):undefined
+    const body=release?.body,assets=Array.isArray(body?.assets)?body.assets:[],asset=assets.find((row:any)=>row.name===name)
     const dates=[published,body?.published_at,asset?.created_at,asset?.updated_at].map(value=>Date.parse(String(value)))
     const url=`https://github.com/openai/codex/releases/download/rust-v${version}/${name}`
     if(body?.tag_name!==`rust-v${version}` || body.draft!==false || body.prerelease!==false || !dates.every(at=>at<=cutoff) || asset?.browser_download_url!==url || !/^sha256:[a-f0-9]{64}$/.test(asset?.digest ?? '') || !Number.isSafeInteger(asset?.size) || asset.size<=0 || asset.size>1024*1024*1024)continue
-    return {version,publishedAt:new Date(Math.max(...dates)).toISOString(),url,sha256:asset.digest.slice(7),bytes:asset.size,member}
+    const companionAsset=assets.find((row:any)=>row.name===companionName)
+    let companions:RuntimeArtifact['companions']
+    if(companionAsset) {
+      const companionUrl=`https://github.com/openai/codex/releases/download/rust-v${version}/${companionName}`
+      const companionDates=[companionAsset.created_at,companionAsset.updated_at].map(value=>Date.parse(String(value)))
+      if(!companionDates.every(at=>at<=cutoff) || companionAsset.browser_download_url!==companionUrl || !/^sha256:[a-f0-9]{64}$/.test(companionAsset.digest ?? '') || !Number.isSafeInteger(companionAsset.size) || companionAsset.size<=0 || companionAsset.size>1024*1024*1024)continue
+      dates.push(...companionDates)
+      companions=[{name:'codex-code-mode-host',url:companionUrl,sha256:companionAsset.digest.slice(7),bytes:companionAsset.size,member:companionMember}]
+    }
+    return {version,publishedAt:new Date(Math.max(...dates)).toISOString(),url,sha256:asset.digest.slice(7),bytes:asset.size,member,...(companions?{companions}:{})}
   }
   return undefined
 }
@@ -104,6 +114,8 @@ interface Deps {
   currentVersion:()=>Promise<string|null>
   /** Called once a newer engine is ready: rediscover the binary, reread each account's models, tidy up. */
   installed:(version:string,previous:string)=>void
+  /** Optional check when currentVersion === release.version to install missing companion binaries. */
+  needsRepair?:(artifact:RuntimeArtifact)=>Promise<boolean>|boolean
   fetch?:typeof fetch
   now?:()=>number
   arch?:string
@@ -127,7 +139,8 @@ class EngineUpdates {
     // No readable engine: setup prepares one (or one is being prepared). Never compete with it.
     const current=await this.deps.currentVersion()
     if(!current)return {status:'none'}
-    if(compareVersions(release.version,current)<=0)return {status:'current',version:current}
+    const cmp=compareVersions(release.version,current)
+    if(cmp<0 || (cmp===0 && !(await this.deps.needsRepair?.(release))))return {status:'current',version:current}
     const path=await this.deps.install(release)
     if(!path.split('/').includes(release.version))throw Error('Le moteur préparé ne correspond pas à la version attendue.')
     this.deps.installed(release.version,current)

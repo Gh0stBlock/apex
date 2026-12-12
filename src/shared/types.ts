@@ -149,6 +149,8 @@ export interface Account {
   accountUuid?: string
   subscriptionType?: string
   loggedIn: boolean
+  /** Epoch ms when the provider's OAuth session reaches its hard renewal limit (Claude `loginExpiresAt`). */
+  loginExpiresAt?: number
   checkedAt?: number
   models?: ModelOption[]
   usage?: AccountUsage

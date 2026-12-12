@@ -973,6 +973,9 @@ export class SessionManager {
     } else if (!r.reservePausing && m.is_error && m.terminal_reason !== 'api_error' && typeof m.result === 'string' && m.result) {
       failure = m.result
       this.notice(r.id, 'error', m.result.slice(0, 600))
+      if (/Failed to authenticate|reached its time limit and cannot be renewed|claude auth login/i.test(m.result) && r.procAccountId) {
+        void this.deps.accounts.check(r.procAccountId).catch(() => undefined)
+      }
     }
     if (!r.pending.size && !r.outstanding.length) this.setStatus(r, 'idle')
     this.deps.store.patchSession(r.id, { lastActivityAt: Date.now() })

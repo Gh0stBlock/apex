@@ -14,6 +14,7 @@ const EN: Record<string, string> = {
   'Le client Claude n’a pas pu démarrer.':'The Claude client could not start. Try again.',
   'La connexion Claude n’a pas abouti. Réessaie.':'Claude sign-in did not complete. Try again.',
   'La connexion a expiré. Réessaie.':'Sign-in expired. Try again.',
+  'Session expirée. Clique sur Se reconnecter.':'Session expired. Click Reconnect.',
   'Impossible d’ouvrir la connexion Claude dans le navigateur.':'Claude sign-in could not open in your browser.',
   'La connexion n’a pas pu être vérifiée. Réessaie.':'Sign-in could not be verified. Try again.',
   'Aucune connexion n’attend de code.':'No active sign-in is waiting for a code.',

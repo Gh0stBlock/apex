@@ -3,7 +3,7 @@ import {chmodSync,existsSync,lstatSync,mkdirSync,readdirSync,realpathSync,rename
 import {open} from 'node:fs/promises'
 import {join,dirname} from 'node:path'
 import {spawn,execFile} from 'node:child_process'
-import {RUNTIME_ARTIFACTS,compareVersions,type EngineKind,type RuntimeArtifact,type RuntimeInstall} from '../shared/managedRuntimes'
+import {RUNTIME_ARTIFACTS,compareVersions,type EngineKind,type RuntimeArtifact,type RuntimeCompanion,type RuntimeInstall} from '../shared/managedRuntimes'
 
 const hosts=new Set(['downloads.claude.ai','storage.googleapis.com','github.com','release-assets.githubusercontent.com','objects.githubusercontent.com'])
 async function writeAll(file:Awaited<ReturnType<typeof open>>,data:Uint8Array):Promise<void> {for(let offset=0;offset<data.byteLength;){const written=await file.write(data,offset,data.byteLength-offset);if(!written.bytesWritten)throw Error('Écriture du moteur interrompue.');offset+=written.bytesWritten}}
@@ -35,6 +35,11 @@ export async function runningManagedVersions(root:string,engine:EngineKind,list:
 }
 export function installedManagedRuntime(root:string,engine:EngineKind):string|undefined {
   return installedManagedRuntimes(root,engine)[0]?.path
+}
+/** Required companion binaries (e.g. codex-code-mode-host) that are missing or unusable beside `binPath`. */
+export function missingManagedCompanions(binPath:string,artifact:Pick<RuntimeArtifact,'companions'>):RuntimeCompanion[] {
+  const directory=dirname(binPath)
+  return (artifact.companions ?? []).filter(c=>/^[a-z0-9-]+$/.test(c.name) && !usableRuntime(join(directory,c.name)))
 }
 /** Find an engine; if it is missing (for example after a newer Apex pins another version), prepare it once. */
 export async function binaryWithPreparation(find:()=>Promise<string|null>,prepare:()=>Promise<void>):Promise<string|null> {
@@ -95,38 +100,63 @@ export class ManagedRuntimes {
     for(const part of [join(this.root,'engines'),join(this.root,'engines',engine),join(this.root,'engines',engine,spec.version),directory]) {
       mkdirSync(part,{recursive:true,mode:0o700});if(lstatSync(part).isSymbolicLink() || !lstatSync(part).isDirectory())throw Error('Dossier du moteur invalide.');chmodSync(part,0o700)
     }
-    if(usableRuntime(path)){this.progress.set(engine,{engine,phase:'ready',downloaded:spec.bytes,total:spec.bytes});return path}
-    const downloaded=join(directory,`.download-${randomUUID()}`),binary=join(directory,`.binary-${randomUUID()}`),controller=new AbortController()
+    const companions=spec.companions ?? []
+    for(const companion of companions)if(!/^[a-z0-9-]+$/.test(companion.name) || !/^[a-z0-9-]+$/.test(companion.member))throw Error('Archive du moteur invalide.')
+    const mainReady=!!usableRuntime(path)
+    const missingCompanions=companions.filter(c=>!usableRuntime(join(directory,c.name)))
+    if(mainReady && !missingCompanions.length){this.progress.set(engine,{engine,phase:'ready',downloaded:spec.bytes,total:spec.bytes});return path}
+    const controller=new AbortController()
     this.aborts.set(engine,controller)
     const idleMs=this.deps.idleMs ?? STALL_MS,timer=setTimeout(()=>controller.abort('timeout'),this.deps.totalMs ?? TOTAL_MS)
     let idle:ReturnType<typeof setTimeout>|undefined
     const alive=()=>{clearTimeout(idle);idle=setTimeout(()=>controller.abort('stalled'),idleMs)}
-    const state:RuntimeInstall={engine,phase:'downloading',downloaded:0,total:spec.bytes};this.progress.set(engine,state)
+    const totalBytes=(mainReady?0:spec.bytes)+missingCompanions.reduce((sum,c)=>sum+c.bytes,0)
+    const state:RuntimeInstall={engine,phase:'downloading',downloaded:0,total:totalBytes};this.progress.set(engine,state)
+    const temps:string[]=[]
+    const fetchOne=async(item:{url:string;bytes:number;sha256:string;member?:string},dest:string,verifyMain:boolean)=>{
+      const downloaded=join(directory,`.download-${randomUUID()}`),binary=join(directory,`.binary-${randomUUID()}`)
+      temps.push(downloaded,binary)
+      try {
+        alive()
+        const response=await this.download(item.url,controller.signal),reader=response.body!.getReader(),file=await open(downloaded,'wx',0o600),hash=createHash('sha256')
+        let itemBytes=0
+        const stop=()=>{void reader.cancel().catch(()=>{})};controller.signal.addEventListener('abort',stop,{once:true})
+        try {while(true){alive();const chunk=await reader.read();if(controller.signal.aborted)throw Error('Téléchargement interrompu.');if(chunk.done)break;itemBytes+=chunk.value.byteLength;state.downloaded+=chunk.value.byteLength;if(itemBytes>item.bytes)throw Error('Taille du moteur officiel incorrecte.');hash.update(chunk.value);await writeAll(file,chunk.value)}await file.sync()}finally{controller.signal.removeEventListener('abort',stop);clearTimeout(idle);await reader.cancel().catch(()=>{});await file.close()}
+        state.phase='verifying'
+        if(itemBytes!==item.bytes || hash.digest('hex')!==item.sha256)throw Error('Le moteur téléchargé ne correspond pas à la version vérifiée.')
+        if(controller.signal.aborted)throw Error('Préparation annulée.')
+        if(item.member) {
+          // Read exactly one known archive member to a private file, never extract archive paths to disk.
+          if(!/^[a-z0-9-]+$/.test(item.member))throw Error('Archive du moteur invalide.')
+          const output=await open(binary,'wx',0o600),child=spawn('/usr/bin/tar',['-xOf',downloaded,item.member],{stdio:['ignore','pipe','ignore']})
+          const abort=()=>{child.kill('SIGTERM')};controller.signal.addEventListener('abort',abort,{once:true})
+          const closed=new Promise<number|null>((resolve,reject)=>{child.once('error',reject);child.once('close',resolve)})
+          let bytes=0
+          try {for await(const data of child.stdout){bytes+=data.length;if(bytes>512*1024*1024){child.kill();throw Error('Archive du moteur trop volumineuse.')}await writeAll(output,data)}if(await closed!==0 || bytes===0)throw Error('Archive du moteur illisible.');await output.sync()}finally{controller.signal.removeEventListener('abort',abort);child.kill();await output.close()}
+        } else renameSync(downloaded,binary)
+        chmodSync(binary,0o700)
+        if(controller.signal.aborted)throw Error('Préparation annulée.')
+        if(verifyMain) {
+          if(this.deps.verify)await this.deps.verify(binary,engine,spec.version)
+          else await new Promise<void>((resolve,reject)=>execFile(binary,['--version'],{timeout:20000,maxBuffer:8192,signal:controller.signal,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:directory,CLAUDE_CONFIG_DIR:directory,CODEX_HOME:directory,AGY_CLI_DISABLE_AUTO_UPDATE:'true',DISABLE_AUTOUPDATER:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}},(error,stdout)=>!error && new RegExp(`(?:^|\\s)${spec.version.replace(/\./g,'\\.')}(?:\\s|$)`).test(stdout)?resolve():reject(Error('La version du moteur n’a pas pu être vérifiée.'))))
+        }
+        if(controller.signal.aborted)throw Error('Préparation du moteur annulée.')
+        renameSync(binary,dest)
+      } finally {rmSync(downloaded,{force:true});rmSync(binary,{force:true})}
+    }
     try {
-      alive()
-      const response=await this.download(spec.url,controller.signal),reader=response.body!.getReader(),file=await open(downloaded,'wx',0o600),hash=createHash('sha256')
-      const stop=()=>{void reader.cancel().catch(()=>{})};controller.signal.addEventListener('abort',stop,{once:true})
-      try {while(true){alive();const chunk=await reader.read();if(controller.signal.aborted)throw Error('Téléchargement interrompu.');if(chunk.done)break;state.downloaded+=chunk.value.byteLength;if(state.downloaded>spec.bytes)throw Error('Taille du moteur officiel incorrecte.');hash.update(chunk.value);await writeAll(file,chunk.value)}await file.sync()}finally{controller.signal.removeEventListener('abort',stop);clearTimeout(idle);await reader.cancel().catch(()=>{});await file.close()}
-      state.phase='verifying'
-      if(state.downloaded!==spec.bytes || hash.digest('hex')!==spec.sha256)throw Error('Le moteur téléchargé ne correspond pas à la version vérifiée.')
-      if(controller.signal.aborted)throw Error('Préparation annulée.')
-      if(spec.member) {
-        // Read exactly one known archive member to a private file, never extract archive paths to disk.
-        if(!/^[a-z0-9-]+$/.test(spec.member))throw Error('Archive du moteur invalide.')
-        const output=await open(binary,'wx',0o600),child=spawn('/usr/bin/tar',['-xOf',downloaded,spec.member],{stdio:['ignore','pipe','ignore']})
-        const abort=()=>{child.kill('SIGTERM')};controller.signal.addEventListener('abort',abort,{once:true})
-        const closed=new Promise<number|null>((resolve,reject)=>{child.once('error',reject);child.once('close',resolve)})
-        let bytes=0
-        try {for await(const data of child.stdout){bytes+=data.length;if(bytes>512*1024*1024){child.kill();throw Error('Archive du moteur trop volumineuse.')}await writeAll(output,data)}if(await closed!==0 || bytes===0)throw Error('Archive du moteur illisible.');await output.sync()}finally{controller.signal.removeEventListener('abort',abort);child.kill();await output.close()}
-      } else renameSync(downloaded,binary)
-      chmodSync(binary,0o700)
-      if(controller.signal.aborted)throw Error('Préparation annulée.')
-      if(this.deps.verify)await this.deps.verify(binary,engine,spec.version)
-      else await new Promise<void>((resolve,reject)=>execFile(binary,['--version'],{timeout:20000,maxBuffer:8192,signal:controller.signal,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:directory,CLAUDE_CONFIG_DIR:directory,CODEX_HOME:directory,AGY_CLI_DISABLE_AUTO_UPDATE:'true',DISABLE_AUTOUPDATER:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}},(error,stdout)=>!error && new RegExp(`(?:^|\\s)${spec.version.replace(/\./g,'\\.')}(?:\\s|$)`).test(stdout)?resolve():reject(Error('La version du moteur n’a pas pu être vérifiée.'))))
-      if(controller.signal.aborted)throw Error('Préparation du moteur annulée.')
-      renameSync(binary,path);state.phase='ready';return path
+      // Install required companions first so the main binary is never published without them.
+      for(const companion of missingCompanions) {
+        state.phase='downloading'
+        await fetchOne(companion,join(directory,companion.name),false)
+      }
+      if(!mainReady) {
+        state.phase='downloading'
+        await fetchOne(spec,path,true)
+      }
+      state.phase='ready';return path
     }catch(error){state.phase=controller.signal.reason==='user-cancelled'?'cancelled':'error';state.error=state.phase==='cancelled'?'Préparation annulée. Tu peux réessayer.':controller.signal.reason==='stalled'?STALLED:controller.signal.aborted?'Préparation du moteur impossible. Vérifie ta connexion et réessaie.':error instanceof Error && /moteur|Archive|Téléchargement|Adresse|Redirection|version/.test(error.message)?error.message:'Préparation du moteur impossible. Vérifie ta connexion et réessaie.';throw Error(state.error)}
-    finally {clearTimeout(timer);clearTimeout(idle);this.aborts.delete(engine);rmSync(downloaded,{force:true});rmSync(binary,{force:true})}
+    finally {clearTimeout(timer);clearTimeout(idle);this.aborts.delete(engine);for(const file of temps)rmSync(file,{force:true})}
   }
   cancel(engine:EngineKind):void {this.aborts.get(engine)?.abort('user-cancelled')}
   dispose():void {for(const controller of this.aborts.values())controller.abort()}

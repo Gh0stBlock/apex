@@ -1,9 +1,10 @@
+import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {mkdtempSync,readFileSync,rmSync,statSync,symlinkSync,mkdirSync,existsSync,readdirSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {afterEach,expect,it,vi} from 'vitest'
-import {ManagedRuntimes,binaryWithPreparation,installedManagedRuntime,installedManagedRuntimes,managedRuntimePath,runningManagedVersions} from '../src/main/managedRuntimes'
+import {ManagedRuntimes,binaryWithPreparation,installedManagedRuntime,installedManagedRuntimes,managedRuntimePath,missingManagedCompanions,runningManagedVersions} from '../src/main/managedRuntimes'
 import type {RuntimeArtifact} from '../src/shared/managedRuntimes'
 const roots:string[]=[]
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true})})
@@ -102,4 +103,43 @@ it('finds the prepared versions running processes execute, and never prunes one 
   const partial=join(engines,'2.1.250',process.arch);mkdirSync(partial,{recursive:true});writeFileSync(join(partial,'.download-fixture'),'')
   mkdirSync(join(engines,'2.1.240',process.arch),{recursive:true})
   t.service.prune('claude',['2.1.281']);expect(readdirSync(engines).sort()).toEqual(['2.1.250','2.1.281'])
+})
+it('installs verified companion binaries beside Codex and repairs a missing companion without redownloading the main binary',async()=>{
+  const root=mkdtempSync(join(tmpdir(),'apex-managed-companion-'));roots.push(root)
+  const stage=join(root,'stage');mkdirSync(stage)
+  const mainPayload=Buffer.from('fixture-codex-main'),compPayload=Buffer.from('fixture-code-mode-host')
+  writeFileSync(join(stage,'codex-aarch64-apple-darwin'),mainPayload)
+  writeFileSync(join(stage,'codex-code-mode-host-aarch64-apple-darwin'),compPayload)
+  execFileSync('/usr/bin/tar',['-czf',join(stage,'main.tar.gz'),'-C',stage,'codex-aarch64-apple-darwin'])
+  execFileSync('/usr/bin/tar',['-czf',join(stage,'comp.tar.gz'),'-C',stage,'codex-code-mode-host-aarch64-apple-darwin'])
+  const mainTar=readFileSync(join(stage,'main.tar.gz')),compTar=readFileSync(join(stage,'comp.tar.gz'))
+  const spec:RuntimeArtifact={
+    version:'0.172.0',publishedAt:'2026-10-01T00:00:00Z',
+    url:'https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-aarch64-apple-darwin.tar.gz',
+    sha256:createHash('sha256').update(mainTar).digest('hex'),bytes:mainTar.length,member:'codex-aarch64-apple-darwin',
+    companions:[{
+      name:'codex-code-mode-host',
+      url:'https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-code-mode-host-aarch64-apple-darwin.tar.gz',
+      sha256:createHash('sha256').update(compTar).digest('hex'),bytes:compTar.length,member:'codex-code-mode-host-aarch64-apple-darwin'
+    }]
+  }
+  const fetched:string[]=[]
+  const fetcher=vi.fn<typeof fetch>(async input=>{
+    const u=String(input);fetched.push(u)
+    return new Response(u.includes('code-mode-host')?compTar:mainTar)
+  })
+  const verify=vi.fn(async()=>{})
+  const service=new ManagedRuntimes(root,{fetch:fetcher,verify})
+  const bin=await service.install('codex',spec)
+  const compPath=join(dirname(bin),'codex-code-mode-host')
+  expect(readFileSync(bin)).toEqual(mainPayload);expect(readFileSync(compPath)).toEqual(compPayload)
+  expect(statSync(compPath).mode&0o777).toBe(0o700)
+  expect(missingManagedCompanions(bin,spec)).toEqual([])
+  expect(fetched).toHaveLength(2)
+  // Remove only the companion: repairing fetches only the companion, not the main binary.
+  rmSync(compPath);expect(missingManagedCompanions(bin,spec)).toHaveLength(1)
+  fetched.length=0
+  await service.install('codex',spec)
+  expect(fetched).toEqual([spec.companions![0].url])
+  expect(readFileSync(compPath)).toEqual(compPayload)
 })

@@ -61,3 +61,15 @@ it('reconnects the same account without a notice',async()=>{
   await vi.waitFor(()=>expect(t.store.account('friend')).toMatchObject({loggedIn:true,loginPending:false}))
   expect(t.store.account('friend')?.error).toBeUndefined()
 })
+it('marks an expired Claude OAuth login signed out while keeping its email for reconnect',async()=>{
+  const t=fixture()
+  const past=Date.now()-60_000
+  t.store.patchAccount('friend',{loggedIn:true,email:'friend@example.com',loginExpiresAt:past})
+  t.status.mockResolvedValue({loggedIn:false,expired:true,loginExpiresAt:past,email:'friend@example.com'})
+  await t.service.check('friend')
+  expect(t.store.account('friend')).toMatchObject({loggedIn:false,email:'friend@example.com',error:'Session expirée. Clique sur Se reconnecter.'})
+  expect(t.store.account('friend')?.loginExpiresAt).toBeUndefined()
+  t.store.patchAccount('friend',{loggedIn:true,email:'friend@example.com',loginExpiresAt:past,error:undefined})
+  await t.service.refreshAllUsage(false)
+  expect(t.store.account('friend')).toMatchObject({loggedIn:false,email:'friend@example.com',error:'Session expirée. Clique sur Se reconnecter.'})
+})

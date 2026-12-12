@@ -91,7 +91,7 @@ import {outputOpenMode,type OutputFileAction} from '../shared/outputFiles'
 import {ApiKeyVault} from './apiKeyVault'
 import {AbliterationAccounts} from './abliterationAccounts'
 import {ExperientialAccounts} from './experientialAccounts'
-import {ManagedRuntimes,binaryWithPreparation,installedManagedRuntimes,runningManagedVersions} from './managedRuntimes'
+import {ManagedRuntimes,binaryWithPreparation,installedManagedRuntimes,managedRuntimePath,missingManagedCompanions,runningManagedVersions} from './managedRuntimes'
 import {ClaudeEngineUpdates,CodexEngineUpdates} from './engineUpdates'
 import {createJarvis,type JarvisMain} from './jarvis/main'
 import {askVoiceClaude} from './jarvis/cloudBrain'
@@ -219,6 +219,10 @@ const claudeEngineUpdates=new ClaudeEngineUpdates({
 const codexEngineUpdates=new CodexEngineUpdates({
   install:artifact=>updateRuntimes.install('codex',artifact),
   currentVersion:codexEngineVersion,
+  needsRepair:async artifact=>{
+    const bin=await codexBin()
+    return !!bin && bin===managedRuntimePath(store.dir,'codex',process.arch,artifact.version) && missingManagedCompanions(bin,artifact).length>0
+  },
   installed:()=>{
     refreshBinaryDiscovery()
     codexAccounts.engineChanged()
