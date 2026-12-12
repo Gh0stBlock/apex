@@ -11,6 +11,7 @@ struct ConfigSheet: View {
     @State private var expanded: Set<String> = []
     @State private var busy = false
     @State private var failure: String?
+    @State private var now = Date()
 
     private var summary: Summary? { store.summary(conversationId) }
     private var accountId: String? { conversationId == nil ? store.newDraft.accountId : summary?.accountId }
@@ -40,17 +41,15 @@ struct ConfigSheet: View {
                         .accessibilityIdentifier("config.failure")
                 }
                 Section(L("Compte", "Account")) {
-                    TimelineView(.periodic(from: .now, by: 60)) { context in
-                        let accounts = store.accounts.filter(\.loggedIn)
-                        if store.supportsAccountRouting {
-                            let claude = accounts.filter(\.isClaude), google = accounts.filter(\.isAntigravity)
-                            if !claude.isEmpty { autoGroup("claude", title: "Claude", accounts: claude, now: context.date) }
-                            ForEach(accounts.filter { !$0.autoRouted && !$0.isAPI }) { accountButton($0, showProvider: true, now: context.date) }
-                            if !google.isEmpty { autoGroup("antigravity", title: "Google", accounts: google, now: context.date) }
-                            ForEach(accounts.filter(\.isAPI)) { accountButton($0, showProvider: true, now: context.date) }
-                        } else {
-                            ForEach(accounts) { accountButton($0, showProvider: true, now: context.date) }
-                        }
+                    let accounts = store.accounts.filter(\.loggedIn)
+                    if store.supportsAccountRouting {
+                        let claude = accounts.filter(\.isClaude), google = accounts.filter(\.isAntigravity)
+                        if !claude.isEmpty { autoGroup("claude", title: "Claude", accounts: claude, now: now) }
+                        ForEach(accounts.filter { !$0.autoRouted && !$0.isAPI }) { accountButton($0, showProvider: true, now: now) }
+                        if !google.isEmpty { autoGroup("antigravity", title: "Google", accounts: google, now: now) }
+                        ForEach(accounts.filter(\.isAPI)) { accountButton($0, showProvider: true, now: now) }
+                    } else {
+                        ForEach(accounts) { accountButton($0, showProvider: true, now: now) }
                     }
                 }
                 if let account {
@@ -66,10 +65,32 @@ struct ConfigSheet: View {
                         Section(L("Versions précédentes", "Previous versions")) { ForEach(rows.previous, id: \.value) { modelRow($0) } }
                     }
                     Section(L("Réflexion", "Reasoning")) {
-                        Picker(L("Niveau", "Level"), selection: Binding(get: { effort ?? "xhigh" }, set: { apply(effort: $0) })) {
-                            ForEach(DraftChoices.efforts(account, model: model), id: \.self) { Text(Efforts.label($0)).tag($0) }
+                        let currentEffort = effort ?? "xhigh"
+                        let options = DraftChoices.efforts(account, model: model)
+                        Menu {
+                            ForEach(options, id: \.self) { opt in
+                                Button {
+                                    if opt != currentEffort { apply(effort: opt) }
+                                } label: {
+                                    if opt == currentEffort {
+                                        Label(Efforts.label(opt), systemImage: "checkmark")
+                                    } else {
+                                        Text(Efforts.label(opt))
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(L("Niveau", "Level")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+                                Spacer(minLength: 8)
+                                Text(Efforts.label(currentEffort)).font(.subheadline).foregroundStyle(Theme.muted)
+                                Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Theme.faint)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .contentShape(Rectangle())
                         }
-                        .pickerStyle(.menu).accessibilityIdentifier("config.effort")
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("config.effort")
                     }
                     Section {
                         ForEach(Modes.options(supportsAuto: account.supportsAutoMode), id: \.value) { m in
@@ -89,26 +110,48 @@ struct ConfigSheet: View {
                 run { await store.update(conversationId!, accountId: a.id, accountRouting: h.auto ? "auto" : "manual", model: a.isClaude ? nil : (a.defaultModel ?? a.models.first?.value), confirmHandover: true) }
             }
             .onAppear { if routing == "manual", let a = account, a.autoRouted { expanded.insert(a.provider) } }
+            .task {
+                now = Date()
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 60_000_000_000)
+                    now = Date()
+                }
+            }
         }
     }
 
     @ViewBuilder private func autoGroup(_ provider: String, title: String, accounts list: [Account], now: Date) -> some View {
         let selected = routing == "auto" && account?.provider == provider
+        let isOpen = expanded.contains(provider)
         Button { pickAuto(provider) } label: {
             AutoRow(title: title, badge: selected ? account : list.first, current: selected && conversationId != nil ? account : nil, selected: selected)
         }
         .buttonStyle(.plain).accessibilityIdentifier("config.auto.\(provider)")
-        DisclosureGroup(isExpanded: Binding(get: { expanded.contains(provider) }, set: { if $0 { expanded.insert(provider) } else { expanded.remove(provider) } })) {
-            ForEach(list) { accountButton($0, showProvider: false, now: now) }
+        Button {
+            Haptics.selection()
+            withAnimation(.easeInOut(duration: 0.2)) {
+                if isOpen { expanded.remove(provider) } else { expanded.insert(provider) }
+            }
         } label: {
             HStack(spacing: 6) {
                 Text(provider == "antigravity" ? L("Choisir un compte Google", "Choose a Google account") : L("Choisir un compte Claude", "Choose a Claude account"))
                     .font(.subheadline).foregroundStyle(Theme.muted).lineLimit(1)
                 Spacer(minLength: 4)
                 Text("\(list.count)").font(.caption.monospacedDigit()).foregroundStyle(Theme.faint)
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.faint)
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
             }
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? L("Déplié", "Expanded") : L("Replié", "Collapsed"))
         .accessibilityIdentifier("config.expand.\(provider)")
+        if isOpen {
+            ForEach(list) { accountButton($0, showProvider: false, now: now) }
+        }
     }
 
     private func accountButton(_ a: Account, showProvider: Bool, now: Date) -> some View {

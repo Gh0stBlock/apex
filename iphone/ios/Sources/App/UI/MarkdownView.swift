@@ -145,19 +145,34 @@ private struct DetailsBlock: View {
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            let views = Markdown.viewOrdinals(blocks, from: firstView).ordinals
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-                    BlockView(block: block, serif: serif, live: live, firstView: views[i])
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                Haptics.selection()
+                withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(summary.isEmpty ? AttributedString(L("Détails", "Details")) : Markdown.inline(summary))
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
-        } label: {
-            Text(summary.isEmpty ? AttributedString(L("Détails", "Details")) : Markdown.inline(summary))
-                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
+            .buttonStyle(.plain)
+            if expanded {
+                let views = Markdown.viewOrdinals(blocks, from: firstView).ordinals
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
+                        BlockView(block: block, serif: serif, live: live, firstView: views[i])
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
+            }
         }
-        .tint(Theme.muted).padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(.horizontal, 12).padding(.vertical, 10)
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 1))
     }
 }

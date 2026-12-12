@@ -49,7 +49,7 @@ struct NewConversationView: View {
                     Text(category.map { Categories.label($0, prefs: store.prefs) } ?? L("Catégorie automatique", "Automatic category")).font(.footnote)
                     Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
                 }
-                .foregroundStyle(category == nil ? Theme.faint : Theme.accent).padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44)
+                .foregroundStyle(category == nil ? Theme.faint : Theme.accent).padding(.horizontal, 12).padding(.vertical, 6).frame(minHeight: 44).contentShape(Rectangle())
             }
             Spacer(); Spacer()
         }
