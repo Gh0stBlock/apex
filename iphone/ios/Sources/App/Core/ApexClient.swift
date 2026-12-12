@@ -345,7 +345,7 @@ final class ApexClient: @unchecked Sendable {
         c.requestCachePolicy = .reloadIgnoringLocalCacheData; c.urlCache = nil
         c.httpCookieStorage = nil; c.httpShouldSetCookies = false
         c.tlsMinimumSupportedProtocolVersion = .TLSv13; c.waitsForConnectivity = false
-        // Matches Mac server.ts MAX_PER_NODE so concurrent calls are not refused with 429.
+        // Well under Mac server.ts MAX_PER_NODE (8) so retiring sessions during resetConnections never hit 429.
         c.httpMaximumConnectionsPerHost = 4
         let del = PinDelegate(pin: pin)
         return (URLSession(configuration: c, delegate: del, delegateQueue: nil), del)
@@ -368,15 +368,18 @@ final class ApexClient: @unchecked Sendable {
     /// (`finishTasksAndInvalidate` so in-flight user mutations are never aborted) to flush stale
     /// Tailscale sockets, negative DNS entries, or wedged TLS sessions after a network change.
     func resetConnections(cancelRequests: Bool = false) {
-        let (oldReq, oldStream): (URLSession, URLSession) = lock.withLock {
+        let (oldReq, oldStream, oldHello): (URLSession, URLSession, Task<String, Error>?) = lock.withLock {
             let prevReq = _session, prevStream = _streamSession
             let (s, d) = Self.makeTransport(pin: pin, timeout: 40)
             let (ss, sd) = Self.makeTransport(pin: pin, timeout: 55)
             _session = s; _delegate = d
             _streamSession = ss; _streamDelegate = sd
-            if cancelRequests { _helloTask?.cancel(); _helloTask = nil }
-            return (prevReq, prevStream)
+            // `/v1/hello` is a read-only GET: always drop a wedged hello task so the new session never joins it.
+            let prevHello = _helloTask
+            _helloTask = nil
+            return (prevReq, prevStream, prevHello)
         }
+        oldHello?.cancel()
         if cancelRequests { oldReq.invalidateAndCancel() } else { oldReq.finishTasksAndInvalidate() }
         oldStream.invalidateAndCancel()
     }
@@ -506,7 +509,7 @@ final class ApexClient: @unchecked Sendable {
         try await ensureEpoch()
         let readCalls = ["/v1/call/setActive", "/v1/call/refresh", "/v1/call/accounts", "/v1/call/aiSearch", "/v1/call/search"]
         let mutation = (target.hasPrefix("/v1/call/") && !readCalls.contains(where: target.hasPrefix)) || target == "/v1/lease"
-        let idempotentGet = method == "GET" && !mutation && sensitive == nil
+        let idempotentRead = (method == "GET" || target == "/v1/call/setActive") && !mutation && sensitive == nil
         let body = try raw ?? (json.map { try JSONSerialization.data(withJSONObject: $0) } ?? Data())
         let bodySHA256 = body.sha256.hex
         var attempt = 0
@@ -533,8 +536,8 @@ final class ApexClient: @unchecked Sendable {
             let (data, resp): (Data, HTTPURLResponse)
             do {
                 (data, resp) = try await send(req)
-            } catch ApexError.offline where idempotentGet && !retriedStaleSocket && lastURLErrorCode == .networkConnectionLost && !Task.isCancelled {
-                // Stale keep-alive socket closed by the Mac right as a read was written: one clean retry with a fresh nonce.
+            } catch ApexError.offline where idempotentRead && !retriedStaleSocket && lastURLErrorCode == .networkConnectionLost && !Task.isCancelled {
+                // Stale keep-alive socket closed by the Mac right as a read/heartbeat was written: one clean retry with a fresh nonce.
                 retriedStaleSocket = true
                 attempt -= 1
                 continue
@@ -638,15 +641,17 @@ final class ApexClient: @unchecked Sendable {
             throw ApexError.offline
         }
         if http.statusCode == 401 {
-            let body: Data = await withCheckedContinuation { cont in
-                let box = NSLock(); var acc = Data(); var resumed = false
-                streamDelegate.attachStreamHandlers(taskId, onData: { chunk in
-                    box.withLock { if acc.count < 512 { acc.append(chunk.prefix(512 - acc.count)) } }
-                }, onComplete: { _ in
-                    let done: Data? = box.withLock { guard !resumed else { return nil }; resumed = true; return acc }
-                    if let done { cont.resume(returning: done) }
-                })
-            }
+            let body: Data = await withTaskCancellationHandler {
+                await withCheckedContinuation { cont in
+                    let box = NSLock(); var acc = Data(); var resumed = false
+                    streamDelegate.attachStreamHandlers(taskId, onData: { chunk in
+                        box.withLock { if acc.count < 512 { acc.append(chunk.prefix(512 - acc.count)) } }
+                    }, onComplete: { _ in
+                        let done: Data? = box.withLock { guard !resumed else { return nil }; resumed = true; return acc }
+                        if let done { cont.resume(returning: done) }
+                    })
+                }
+            } onCancel: { dataTask.cancel() }
             streamDelegate.removeStream(taskId); dataTask.cancel()
             _ = try await handle401(body, mutation: false, canRetry: false)
         }

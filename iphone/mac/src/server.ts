@@ -19,8 +19,9 @@ export interface FrontendConfig {
 }
 
 const KIB = 1024, MIB = 1024 * KIB, SMALL = 64 * KIB
-const MAX_SOCKETS = 16, MAX_PER_NODE = 4, MAX_LARGE = 2, MAX_QUEUED = 64 * MIB
-const STREAM_BUDGET = 2 * MIB, STREAM_MAX_MS = 30 * 60_000, HEARTBEAT_MS = 20_000
+const MAX_SOCKETS = 16, MAX_PER_NODE = 8, MAX_LARGE = 2, MAX_QUEUED = 64 * MIB
+const STREAM_BUDGET = 4 * MIB, STREAM_MAX_MS = 30 * 60_000, HEARTBEAT_MS = 20_000
+const PENDING_STREAM_LINES_MAX = 4_096
 
 function compressAsync(body: Buffer, encoding: 'br' | 'gzip'): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -47,7 +48,7 @@ export class Frontend {
   private headerTimers = new WeakMap<object, NodeJS.Timeout>()
   private keepAliveWaiters = new WeakMap<object, { timer: NodeJS.Timeout; onData: () => void }>()
   private streams = new Map<string, ServerResponse>()
-  private pendingStreamLines = new Map<string, { lines: (string | null)[]; timer: NodeJS.Timeout }>()
+  private pendingStreamLines = new Map<string, { lines: (string | null)[]; overflowed: boolean; timer: NodeJS.Timeout }>()
 
   constructor(private cfg: FrontendConfig, private link: CoreLink) {
     link.onStream((streamId, line) => this.streamLine(streamId, line))
@@ -252,18 +253,25 @@ export class Frontend {
     maxAge = setTimeout(() => { done(); res.end() }, STREAM_MAX_MS)
     res.on('close', done)
     res.on('finish', done)
-    req.on('close', done)
     // Flush any early lines (hello/replay) that arrived over IPC before streams.set ran.
-    const pending = this.dropPendingStream(r.streamId)
+    // Note: never attach `req.on('close', done)` after `req.resume()`: on Node 22 an empty GET emits
+    // `req` close as soon as the request finishes draining, not when the TCP socket disconnects.
+    const { lines: pending, overflowed } = this.dropPendingStream(r.streamId)
+    if (overflowed) {
+      this.streamLine(r.streamId, JSON.stringify({ t: 'resync' }))
+      done()
+      res.end()
+      return
+    }
     for (const line of pending) this.streamLine(r.streamId, line)
   }
 
-  private dropPendingStream(streamId: string): (string | null)[] {
+  private dropPendingStream(streamId: string): { lines: (string | null)[]; overflowed: boolean } {
     const entry = this.pendingStreamLines.get(streamId)
-    if (!entry) return []
+    if (!entry) return { lines: [], overflowed: false }
     clearTimeout(entry.timer)
     this.pendingStreamLines.delete(streamId)
-    return entry.lines
+    return { lines: entry.lines, overflowed: entry.overflowed }
   }
 
   /** Writes one line; drops consumers exceeding STREAM_BUDGET so memory stays bounded. */
@@ -276,10 +284,11 @@ export class Frontend {
         if (!entry) {
           const timer = setTimeout(() => this.pendingStreamLines.delete(streamId), 2_000)
           timer.unref?.()
-          entry = { lines: [], timer }
+          entry = { lines: [], overflowed: false, timer }
           this.pendingStreamLines.set(streamId, entry)
         }
-        if (entry.lines.length < 256) entry.lines.push(line)
+        if (entry.lines.length < PENDING_STREAM_LINES_MAX) entry.lines.push(line)
+        else entry.overflowed = true
       }
       return
     }

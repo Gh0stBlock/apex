@@ -248,4 +248,66 @@ describe('link admission slots', () => {
     })
     expect(JSON.parse(firstLine)).toEqual({ t: 'hello', seq: 7 })
   })
+
+  it('delivers >256 early replay lines without dropping and emits resync on overflow', async () => {
+    const t = await setup()
+    t.core.pairing.start()
+    const port = t.port + 1101
+    let onStreamCb: ((id: string, line: string | null) => void) | null = null
+    const closed: string[] = []
+    const replayLink = {
+      admit: async () => ({ scope: 'full' as const, nodeId: 'node-phone' }),
+      preAdmit: async () => ({ ok: false as const, response: { status: 404, body: { error: 'not_found' } } }),
+      handle: async () => ({ status: 200, body: { ok: true } }),
+      openStream: async (req: { target: string }) => {
+        const sid = req.target.includes('overflow') ? 's-over' : 's-big'
+        const count = sid === 's-over' ? 4_120 : 350
+        for (let i = 1; i <= count; i++) onStreamCb?.(sid, JSON.stringify({ t: 'status', seq: i }))
+        return { ok: true as const, streamId: sid }
+      },
+      closeStream: (id: string) => { closed.push(id) },
+      onStream: (cb: (id: string, line: string | null) => void) => { onStreamCb = cb }
+    }
+    const f = new Frontend({ ip: '127.0.0.1', port, keyPem: t.id.keyPem, certPem: t.id.certPem }, replayLink)
+    await f.start()
+    cleanups.push(() => f.stop())
+
+    const lines = await new Promise<Record<string, unknown>[]>((resolve, reject) => {
+      const out: Record<string, unknown>[] = []
+      const r = request({
+        host: '127.0.0.1', port, path: '/v1/events', servername: TEST_HOST, rejectUnauthorized: false, minVersion: 'TLSv1.3',
+        headers: { host: `${TEST_HOST}:${port}` }
+      }, (res) => {
+        res.setEncoding('utf8')
+        let buf = ''
+        res.on('data', (chunk: string) => {
+          buf += chunk
+          for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) out.push(JSON.parse(buf.slice(0, i)))
+          if (out.length >= 350) { r.destroy(); resolve(out) }
+        })
+      })
+      r.on('error', reject); r.end()
+    })
+    expect(lines).toHaveLength(350)
+    expect(lines[349]).toEqual({ t: 'status', seq: 350 })
+
+    const overflowLines = await new Promise<Record<string, unknown>[]>((resolve, reject) => {
+      const out: Record<string, unknown>[] = []
+      const r = request({
+        host: '127.0.0.1', port, path: '/v1/events?overflow=1', servername: TEST_HOST, rejectUnauthorized: false, minVersion: 'TLSv1.3',
+        headers: { host: `${TEST_HOST}:${port}` }
+      }, (res) => {
+        res.setEncoding('utf8')
+        let buf = ''
+        res.on('data', (chunk: string) => {
+          buf += chunk
+          for (let i; (i = buf.indexOf('\n')) >= 0; buf = buf.slice(i + 1)) out.push(JSON.parse(buf.slice(0, i)))
+        })
+        res.on('end', () => resolve(out))
+      })
+      r.on('error', reject); r.end()
+    })
+    expect(overflowLines).toEqual([{ t: 'resync' }])
+    expect(closed).toContain('s-over')
+  })
 })

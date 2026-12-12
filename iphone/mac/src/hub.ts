@@ -11,8 +11,8 @@ import { capMap, compact } from './protocol'
 import type { FolderRule } from './validate'
 import { remoteAllowForbidden } from './sensitivity'
 
-const BUFFER_EVENTS = 2_000
-const BUFFER_BYTES = 8 * 1024 * 1024
+const BUFFER_EVENTS = 4_000
+const BUFFER_BYTES = 16 * 1024 * 1024
 /** Text being written reaches the phone 4 times a second: smooth to read, and 2.5x less radio and
  *  redraw work than every 100 ms (the phone shows it only inside an opened Process row). */
 export const DRAFT_MS = 250
@@ -84,7 +84,7 @@ export class Hub {
    * Projection and JSON of each summary object already published. Apex replaces a summary object whenever its
    * content changes, so an unchanged conversation costs a lookup instead of a projection and a serialization.
    */
-  private projected = new WeakMap<SessionSummary, { p: RemoteSummary; json: string; linked: boolean }>()
+  private projected = new WeakMap<SessionSummary, { p: RemoteSummary; json: string; linked: boolean; background: SessionSummary['background'] }>()
   private backgroundPublishedAt = Number.NEGATIVE_INFINITY
   private backgroundTimer: NodeJS.Timeout | null = null
   redactor = new Redactor([])
@@ -171,7 +171,7 @@ export class Hub {
   projectSummaries(): RemoteSummary[] {
     const sessions = this.deps.summaries()
     const ids = new Set(sessions.map((s) => s.id))
-    return sessions.map((s) => projectSummary(s, this.deps.home, ids))
+    return sessions.map((s) => this.projectedSummary(s, ids).p)
   }
 
   bootstrap(): Record<string, unknown> {
@@ -310,8 +310,8 @@ export class Hub {
   private projectedSummary(s: SessionSummary, ids: ReadonlySet<string>): { p: RemoteSummary; json: string } {
     const linked = !!s.coordinatorId && ids.has(s.coordinatorId)
     const cached = this.projected.get(s)
-    if (cached && cached.linked === linked) return cached
-    const p = projectSummary(s, this.deps.home, ids), entry = { p, json: JSON.stringify(p), linked }
+    if (cached && cached.linked === linked && cached.background === s.background) return cached
+    const p = projectSummary(s, this.deps.home, ids), entry = { p, json: JSON.stringify(p), linked, background: s.background }
     this.projected.set(s, entry)
     return entry
   }

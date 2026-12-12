@@ -170,6 +170,9 @@ final class AppStore {
     @ObservationIgnored private var pathDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var connectStartedAt: UInt64 = 0
     @ObservationIgnored private var consecutiveFailures = 0
+    @ObservationIgnored private var lastStreamEventAt: UInt64 = 0
+    @ObservationIgnored private var consecutiveHeartbeatFailures = 0
+    @ObservationIgnored private var postBootstrapTask: Task<Void, Never>?
 
     var hasLease: Bool { leaseIsFresh }
     var canAskFaceID: Bool { UIApplication.shared.applicationState == .active && UIApplication.shared.isProtectedDataAvailable }
@@ -624,6 +627,16 @@ final class AppStore {
             if !online, streamTask != nil, consecutiveFailures > 0 || Self.monoNow() &- connectStartedAt > 3_000_000_000 {
                 client?.resetConnections()
                 disconnect()
+            } else if online, lastStreamEventAt > 0, Self.monoNow() &- lastStreamEventAt > 25_000_000_000 {
+                // Returned from Control Center, Face ID, or a brief interruption with no recent Mac heartbeat: verify now.
+                let gen = generation
+                Task { [weak self] in
+                    guard let self, gen == self.generation else { return }
+                    let ok = await self.probeConnection(timeout: 6)
+                    guard gen == self.generation, !self.locked, self.online, !ok else { return }
+                    self.note("foreground probe failed, reconnecting")
+                    self.reconnectNow()
+                }
             }
             quietReconnect()
             connect()
@@ -703,7 +716,10 @@ final class AppStore {
         connectionID = nil
         streamTask?.cancel(); streamTask = nil
         heartbeatTask?.cancel(); heartbeatTask = nil
+        postBootstrapTask?.cancel(); postBootstrapTask = nil
         prefetchTask?.cancel(); prefetchTask = nil
+        lastStreamEventAt = 0
+        consecutiveHeartbeatFailures = 0
         for task in pageTasks.values { task.cancel() }; pageTasks.removeAll(); pageLoads.invalidateAll()
         for task in olderTasks.values { task.cancel() }; olderTasks.removeAll(); olderLoads.invalidateAll()
         for m in convs.values { m.loadingPage = false; m.loadingOlder = false; m.bufferedEvents = [] }
@@ -796,11 +812,15 @@ final class AppStore {
         if newDraft.accountId == nil || account(newDraft.accountId) == nil { resetDraftDefaults() }
         if let pendingId = pendingOpen, summary(pendingId) != nil { pendingOpen = nil; selected = pendingId }
         if let sid = selected, summary(sid) == nil { selected = nil }
-        let activeSelected = selected
-        async let hb: Void = sendHeartbeat()
-        async let pageLoad: Void = { if let sid = activeSelected { _ = await self.loadFirstPage(sid) } }()
-        _ = await (hb, pageLoad)
-        guard connectionID == id, isCurrent(client, gen: gen), !Task.isCancelled else { throw CancellationError() }
+        postBootstrapTask?.cancel()
+        postBootstrapTask = Task { [weak self] in
+            guard let self else { return }
+            // Announce foreground presence before loading the active page so live items are buffered
+            // without delaying `/v1/events` or `online = true` on slow page/turn loads.
+            await self.sendHeartbeat()
+            guard !Task.isCancelled, self.connectionID == id, self.isCurrent(client, gen: gen) else { return }
+            if let sid = self.selected { _ = await self.loadFirstPage(sid) }
+        }
         Task { [weak self] in await self?.registerPushIfAllowed() }
         if !isDeltaResume { saveCache() }
         prefetchTask?.cancel()
@@ -812,11 +832,13 @@ final class AppStore {
         let stream = try await client.events(since: seq, deltas: supportsDraftDelta)
         guard connectionID == id, isCurrent(client, gen: gen) else { throw CancellationError() }
         online = true; connecting = false; quietReconnecting = false; lastOnline = Date()
-        consecutiveFailures = 0
+        consecutiveFailures = 0; consecutiveHeartbeatFailures = 0; lastStreamEventAt = Self.monoNow()
         note("stream open since \(seq)")
         defer { note("stream closed after \(streamLines) lines, seq \(seq)") }
         for try await ev in stream {
             guard connectionID == id, isCurrent(client, gen: gen), !Task.isCancelled else { throw CancellationError() }
+            lastStreamEventAt = Self.monoNow()
+            consecutiveHeartbeatFailures = 0
             streamLines += 1
             if let s = ev.seq { seq = max(seq, s) }
             if ev.t == "resync" { note("resync"); bootstrappedEpoch = nil; return }
@@ -831,7 +853,27 @@ final class AppStore {
             while true {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard !Task.isCancelled, let self, gen == self.generation else { return }
-                await self.sendHeartbeat()
+                await self.checkHealthHeartbeat(generation: gen)
+            }
+        }
+    }
+
+    private func checkHealthHeartbeat(generation gen: Int) async {
+        let ok = await probeConnection(timeout: 8)
+        guard !Task.isCancelled, gen == generation, !locked else { return }
+        let silentNs = lastStreamEventAt > 0 ? (Self.monoNow() &- lastStreamEventAt) : 0
+        if ok {
+            consecutiveHeartbeatFailures = 0
+            // Mac sends stream heartbeats every 20 s: >45 s of total silence means the stream socket is wedged.
+            if online, lastStreamEventAt > 0, silentNs > 45_000_000_000 {
+                note("stream silent \(silentNs / 1_000_000_000)s, reconnecting")
+                reconnectNow()
+            }
+        } else if online {
+            consecutiveHeartbeatFailures += 1
+            if silentNs >= 25_000_000_000 || consecutiveHeartbeatFailures >= 2 {
+                note("heartbeat failed (silent \(silentNs / 1_000_000_000)s), reconnecting")
+                reconnectNow()
             }
         }
     }

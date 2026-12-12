@@ -844,4 +844,17 @@ describe('v3.13 delta sync, search and Agent Chat', () => {
     t.apex.prefs_.modules = { delivery: false, githubBridge: false, testWallet: false, jarvis: false, design: false, apexChats: false }
     expect((await t.call('GET', '/v1/agent-chat')).status).toBe(404)
   })
+
+  it('absorbs a full multi-page turn read burst without 429 and reuses projected summaries on bootstrap', async () => {
+    const t = await setup()
+    // Initial page + 6 completeTurn pages (7 reads) must all succeed without tripping the read bucket.
+    for (let i = 0; i < 8; i++) {
+      expect((await t.call('GET', `/v1/conv/${t.conv}?limit=60`)).status).toBe(200)
+    }
+    const b1 = await t.call('GET', '/v1/bootstrap')
+    const b2 = await t.call('GET', '/v1/bootstrap')
+    expect(b1.status).toBe(200)
+    expect(b2.status).toBe(200)
+    expect(b2.body.sessions).toEqual(b1.body.sessions)
+  })
 })

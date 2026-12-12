@@ -1,4 +1,5 @@
 [
+  "Hardened iPhone connection (build 36): live stream opens right after bootstrap without waiting on page loads, heartbeats catch silent stalls, resetConnections drops stuck /v1/hello calls, and the Mac bridge caches bootstrap projections and raises read/replay headroom.",
   "Settings keeps one fixed size: switching between Accounts, General, Modules, Safety & Privacy and About no longer resizes the window, and the content no longer shifts sideways when a tab scrolls.",
   "New: tell any conversation \"relaunch these agents every time I open Apex\" (or pick Relaunch every time Apex opens in its menu). Apex then restarts them once per launch, continues interrupted ones through Recovery, and flags in the thread any it had to skip.",
   "Agent Chat no longer posts your instructions raw to the room: the composer always opens on My agent; with no agent plugged it keeps your draft and offers to re-plug the router and ask it, or to post that one message as is. Room (direct) is amber and lasts one message. Unplugging takes two clicks.",
@@ -9,6 +10,5 @@
   "Restored iPhone reconnect on upgrade, fixed Recovery popover shrink, and slimmed codebase (-11.4k LOC): legacy Relais profiles keep paired iPhone, TLS identity, browser sessions and Google homes; recovery popover stops shrinking 2px/frame.",
   "Instant photo send and cleaner connector chips: attached images and files now leave the composer together with your text on Enter, appear immediately in the conversation bubble without flashing a placeholder or blinking on swap, and account connector chips drop decorative green dots.",
   "Smoother scrolling with many active agents: sidebar badge polling now caches visible rows across scrolls and waits for scrolling to settle, folder-bar fades avoid GPU mask recompositing over animated spinners, and unchanged status/background events no longer re-sort the conversation list.",
-  "Fixed Interrupted recovery, AI search button sizing, and Mac smoothness: auto-routed Google resumes stay on their native session, recovery popover sits cleanly above the browser, AI search loading no longer inflates the input bar, and scrolling/sending skip redundant renders and sync saves.",
-  "Apex opens again after updating: 0.5.134's Hardened Runtime refused Electron's own media library (libffmpeg) at launch. Every bundled binary is now signed with your publisher identity, and a release refuses to stage if any is not."
+  "Fixed Interrupted recovery, AI search button sizing, and Mac smoothness: auto-routed Google resumes stay on their native session, recovery popover sits cleanly above the browser, AI search loading no longer inflates the input bar, and scrolling/sending skip redundant renders and sync saves."
 ]

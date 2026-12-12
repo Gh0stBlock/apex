@@ -117,7 +117,7 @@ const AUDIT_MAX = 1024 * 1024
 const DIAG_MAX = 300 * 1024
 const WHOIS_CACHE_MS = 30_000
 const OP_METHODS = new Set(['start', 'send', 'interrupt', 'respond', 'update', 'continueOn', 'organize', 'folders', 'delete', 'fundingDecision', 'agentChat'])
-const BUCKET_LIMITS = { read: [4, 2], media: [12, 8], image: [8, 2] } as const
+const BUCKET_LIMITS = { read: [12, 4], media: [12, 8], image: [8, 2] } as const
 const STATUS_BY_CODE: Record<string, number> = { unauthorized: 401, epoch: 401, lease: 403, sensitive: 403, mac_only: 403, unguarded: 423, not_found: 404, failed: 500 }
 const MEDIA_ERR_STATUS: Record<string, number> = { not_found: 404, changed: 410, too_large: 413, bad_request: 400 }
 
@@ -334,13 +334,14 @@ export class RemoteCore {
     if (nodeId) this.o.closeNode?.(nodeId)
   }
 
-  private onEpochRotate(_reason: string): void {
+  private onEpochRotate(reason: string): void {
     this.nonces?.clear()
     this.ops?.clear()
     this.leases?.endAll()
     this.hub?.closeAll()
     this.admissions?.clear()
     this.media?.clear()
+    if (reason !== 'start') this.audit({ route: 'epoch', result: reason, address: '-' })
   }
 
   private onPairingChange(view: PairingView): void {
