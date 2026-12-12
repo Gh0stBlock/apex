@@ -1,4 +1,5 @@
 [
+  "Fixed missing '+ Add account' button in Settings: prevented flex-shrink from collapsing the collapsible card to 0 px on scrolling account lists, moved '+ Add account' to the top of Accounts, and refined the iPhone model/account picker layout (build 37).",
   "Fixed Claude sign-in, session expiry, and Codex code mode: captures Claude 2.1.334's 1-click localhost browser URL (plus short fallback links), flags expired Claude sessions via loginExpiresAt, and auto-installs Codex's codex-code-mode-host companion binary.",
   "Hardened iPhone connection (build 36): live stream opens right after bootstrap without waiting on page loads, heartbeats catch silent stalls, resetConnections drops stuck /v1/hello calls, and the Mac bridge caches bootstrap projections and raises read/replay headroom.",
   "Settings keeps one fixed size: switching between Accounts, General, Modules, Safety & Privacy and About no longer resizes the window, and the content no longer shifts sideways when a tab scrolls.",
@@ -9,6 +10,5 @@
   "Fixed permanent iPhone disconnects (build 34): fixed an NSLock self-deadlock on URLSession's stream queue after drops/rotations, preserved fast 401 bodies, added NWPathMonitor instant recovery on network switches, and hardened Mac bridge keep-alive.",
   "Fixed account & composer popover flicker on Retina displays: picker menus now cap maxHeight to available viewport space with rounded-up outer measurement, preventing subpixel overflow from toggling the 10px scrollbar and re-wrapping hints in a 60fps loop.",
   "Restored iPhone reconnect on upgrade, fixed Recovery popover shrink, and slimmed codebase (-11.4k LOC): legacy Relais profiles keep paired iPhone, TLS identity, browser sessions and Google homes; recovery popover stops shrinking 2px/frame.",
-  "Instant photo send and cleaner connector chips: attached images and files now leave the composer together with your text on Enter, appear immediately in the conversation bubble without flashing a placeholder or blinking on swap, and account connector chips drop decorative green dots.",
-  "Smoother scrolling with many active agents: sidebar badge polling now caches visible rows across scrolls and waits for scrolling to settle, folder-bar fades avoid GPU mask recompositing over animated spinners, and unchanged status/background events no longer re-sort the conversation list."
+  "Instant photo send and cleaner connector chips: attached images and files now leave the composer together with your text on Enter, appear immediately in the conversation bubble without flashing a placeholder or blinking on swap, and account connector chips drop decorative green dots."
 ]

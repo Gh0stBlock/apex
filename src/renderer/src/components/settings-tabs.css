@@ -22,6 +22,7 @@
 }
 .settings-nav-count { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .settings-pane { padding: 18px 22px 24px; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.settings-pane > * { flex-shrink: 0; }
 .settings-pane > h3,
 .settings-pane-header h3 { margin: 0; }
 .settings-pane-header,
@@ -29,11 +30,13 @@
 .settings-updates-row { gap: 10px; }
 .settings-add-collapsible,
 .settings-updates-card { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
-.settings-add-collapsible { overflow: hidden; }
+.settings-add-collapsible { overflow: hidden; flex-shrink: 0; }
 .settings-add-toggle {
   width: 100%; display: flex; align-items: center; justify-content: space-between; padding: 11px 14px;
   color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background-color 120ms ease;
 }
+.settings-add-toggle:hover { background: var(--hover); }
 .settings-add-collapsible .add-account { margin: 0; padding: 4px 14px 14px; border-top: 1px solid var(--border); }
 .settings-permissions-grid,
 .settings-about-grid { display: grid; gap: 10px; }

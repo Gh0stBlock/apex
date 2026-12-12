@@ -317,19 +317,6 @@ export function AccountsPanel() {
               <>
                 <div className="settings-pane-header"><h3>{t('Comptes', 'Accounts')}</h3></div>
                 <p className="muted small">{t('Claude, ChatGPT, Antigravity et comptes API. Choisis ton compte par défaut ci-dessous.', 'Claude, ChatGPT, Antigravity and API accounts. Choose your default account below.')}</p>
-                <AccountList accounts={accounts}>
-                  {a => (
-                    <AccountCard
-                      a={a}
-                      isDefault={prefs.defaultAccountId === a.id}
-                      now={now}
-                      check={setupSnap?.checks.find(c => c.accountId === a.id && c.identity === accountSetupIdentity(a))}
-                      localInfo={setupSnap?.accountTools?.[a.id]}
-                      onInspect={async () => { if (typeof api.inspectSetupAccount === 'function') await run(api.inspectSetupAccount(a.id)); await refreshTools() }}
-                      onSelectCloud={async () => { if (typeof api.selectCloudEnvironment === 'function') await run(api.selectCloudEnvironment(a.id)) }}
-                    />
-                  )}
-                </AccountList>
 
                 <div className="settings-add-collapsible">
                   <button type="button" className="settings-add-toggle" data-testid="add-account-toggle" aria-expanded={addOpen} onClick={() => setAddOpen(v => !v)}>
@@ -362,6 +349,20 @@ export function AccountsPanel() {
                     </div>
                   )}
                 </div>
+
+                <AccountList accounts={accounts}>
+                  {a => (
+                    <AccountCard
+                      a={a}
+                      isDefault={prefs.defaultAccountId === a.id}
+                      now={now}
+                      check={setupSnap?.checks.find(c => c.accountId === a.id && c.identity === accountSetupIdentity(a))}
+                      localInfo={setupSnap?.accountTools?.[a.id]}
+                      onInspect={async () => { if (typeof api.inspectSetupAccount === 'function') await run(api.inspectSetupAccount(a.id)); await refreshTools() }}
+                      onSelectCloud={async () => { if (typeof api.selectCloudEnvironment === 'function') await run(api.selectCloudEnvironment(a.id)) }}
+                    />
+                  )}
+                </AccountList>
 
                 <section className="security">
                   <h3>{t('Bascule automatique', 'Automatic failover')}</h3>

@@ -28,7 +28,10 @@ async function input(field:HTMLInputElement,value:string) {await act(async()=>{O
 it('connects an API key through the usual account form, masks it, coalesces clicks and clears it after success',async()=>{
   let finish!:(value:string)=>void;mocks.add.mockImplementation(()=>new Promise(resolve=>{finish=resolve}))
   await act(async()=>dom.root.render(<AccountsPanel/>))
-  await act(async()=>dom.host.querySelector<HTMLButtonElement>('[data-testid="add-account-toggle"]')!.click())
+  const addToggle=dom.host.querySelector<HTMLButtonElement>('[data-testid="add-account-toggle"]')!
+  const firstCard=dom.host.querySelector<HTMLElement>('.account-card')!
+  expect(addToggle.compareDocumentPosition(firstCard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await act(async()=>addToggle.click())
   await act(async()=>button('Abliteration · API').click())
   const key=dom.host.querySelector<HTMLInputElement>('.add-account input[type="password"]')!
   expect(key.autocomplete).toBe('off');await input(key,'ak_fixture_00000000000')
