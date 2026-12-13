@@ -404,6 +404,162 @@ class TestMultiAccountAndTuiStatus(unittest.TestCase):
         self.assertFalse(rgc._is_tui_idle("? for shortcuts   remote · 1 task(s) · /tasks"))
         self.assertTrue(rgc._is_tui_idle("? for shortcuts   remote · my-app · Gemini 4 Neon · high"))
 
+    def test_stale_scrollback_spinner_and_repainted_end_markers_do_not_hang(self):
+        # Cold state: empty viewport is neither active nor idle and has no send error.
+        self.assertFalse(rgc._is_tui_active(""))
+        self.assertFalse(rgc._is_tui_idle(""))
+        self.assertFalse(rgc._bottom_line_is_shortcuts(""))
+        self.assertFalse(rgc.has_send_error(""))
+        self.assertIsNone(rgc.extract_send_error(""))
+
+        # 1. Stale spinner above the `>` prompt must NOT keep _is_tui_active stuck True.
+        stale_above_prompt = "\n".join(
+            [
+                "  FINAL_REPORT_START",
+                "  POINTS : none",
+                "⣷  Generating...        stale repaint ghost",
+                *[f"  detail line {i}" for i in range(12)],
+                "  END OF REPORT",
+                "  FINAL_REPORT_END",
+                "─" * 40,
+                ">",
+                "─" * 40,
+                "? for shortcuts    remote · my-app · Gemini 4 Neon · xhigh",
+            ]
+        )
+        self.assertFalse(rgc._is_tui_active(stale_above_prompt))
+        self.assertTrue(rgc._is_tui_idle(stale_above_prompt))
+        self.assertTrue(rgc._bottom_line_is_shortcuts(stale_above_prompt))
+
+        # 2. Stale `esc to cancel` row painted immediately above `? for shortcuts` is still idle.
+        stale_esc = (
+            "  FINAL_REPORT_START\n  POINTS : none\n  END OF REPORT\n"
+            "  FINAL_REPORT_END" + ("─" * 40) + "\n"
+            "⣻  Loading...\n>\n" + ("─" * 40) + "\nesc to cancel\n? for shortcuts\n"
+        )
+        self.assertFalse(rgc._is_tui_active(stale_esc))
+        self.assertTrue(rgc._is_tui_idle(stale_esc))
+        extracted_div = rgc.extract_report(stale_esc)
+        self.assertIsNotNone(extracted_div)
+        assert extracted_div is not None
+        self.assertIn("POINTS : none", extracted_div)
+        self.assertTrue(extracted_div.endswith("END OF REPORT"))
+
+        # 3. Overpainted step-status tail (`ctrl+t`) and 2-row spinner-split markers both extract cleanly.
+        ctrl_t_end = (
+            "  FINAL_REPORT_START\n  POINTS : none\n  END OF REPORT\n"
+            "  FINAL_REPORT_ENDapping up   ctrl+t\n ✓ ▸ 6/6 steps done   ctrl+t\n"
+            + ("─" * 40) + "\n>\n" + ("─" * 40) + "\n? for shortcuts\n"
+        )
+        self.assertEqual(rgc.extract_report(ctrl_t_end), "POINTS : none\n  END OF REPORT")
+        self.assertTrue(rgc._is_tui_idle(ctrl_t_end))
+
+        spinner_split_1 = (
+            "  FINAL_REPORT_START\n  POINTS : none\n  END OF REPO\n               T\n"
+            "  FINAL_RE\n⡿  Working..PORT_END\n" + ("─" * 40) + "\nesc to cancel\n? for shortcuts\n"
+        )
+        self.assertIsNotNone(rgc.extract_report(spinner_split_1))
+        self.assertTrue(rgc._is_tui_idle(spinner_split_1))
+
+        spinner_split_2 = (
+            "  FINAL_REPORT_START\n  POINTS : none\n  END OF REP\n⢿  Generating...  ORT\n"
+            "  FINAL_\n⣻  GenerL_REPORT_END\n" + ("─" * 40) + "\n>\n" + ("─" * 40) + "\n? for shortcuts\n"
+        )
+        self.assertIsNotNone(rgc.extract_report(spinner_split_2))
+        self.assertTrue(rgc._is_tui_idle(spinner_split_2))
+
+        # Split `END OF REPORT` fallback on final=True when the closing marker never rendered.
+        spinner_split_fin_only = (
+            "  FINAL_REPORT_START\n  POINTS : none\n  END OF REP\n⢿  Generating...  ORT\n"
+        )
+        self.assertIsNone(rgc.extract_report(spinner_split_fin_only, final=False))
+        extracted_fin = rgc.extract_report(spinner_split_fin_only, final=True)
+        self.assertIsNotNone(extracted_fin)
+        assert extracted_fin is not None
+        self.assertIn("POINTS : none", extracted_fin)
+
+        # Ordinary word continuations remain rejected (single-line and split).
+        self.assertIsNone(rgc.extract_report("FINAL_REPORT_START\nbody\nFINAL_REPORT_ENDING\n"))
+        self.assertIsNone(rgc.extract_report("FINAL_REPORT_START\nbody\n  FINAL_RE\n⡿  Working..PORT_ENDING\n"))
+
+        # 4. Live background shell task or live subagent tray below `>` MUST stay active (not idle!).
+        live_task = (
+            "─" * 40 + "\n>\n" + "─" * 40 + "\n"
+            "  ● [13:40:18] pnpm exec vitest run --shard=1/4 running\n"
+            + "─" * 40 + "\n? for shortcuts   remote · my-app · 1 task(s) · /tasks\n"
+        )
+        self.assertTrue(rgc._is_tui_active(live_task))
+        self.assertFalse(rgc._is_tui_idle(live_task))
+        self.assertFalse(rgc._bottom_line_is_shortcuts(live_task))
+
+        live_subagents = (
+            "─" * 40 + "\n>\n"
+            "  ● Agent(subagent-00000001)  Processing... · 11s\n"
+            "  ● Agent(subagent-00000002)  Processing... · 11s\n"
+            "? for shortcuts   remote · my-app · Gemini 4 Neon · high · 2 subagent(s)\n"
+        )
+        self.assertTrue(rgc._is_tui_active(live_subagents))
+        self.assertFalse(rgc._is_tui_idle(live_subagents))
+        self.assertTrue(rgc._bottom_line_is_shortcuts(live_subagents))
+
+    def test_send_message_error_and_conversation_not_found_fail_closed(self):
+        quota_banner = (
+            "Antigravity CLI 1.5.15\n"
+            "⚠ Send Message Error\n"
+            "  ⎿  Failed to send message: resource_exhausted: Reached the limit of 15 running environments; wait for one to stop or delete a conversation.\n"
+            ">\n? for shortcuts\n"
+        )
+        net_banner = (
+            "Antigravity CLI 1.5.15\n"
+            "⚠️ Send Message Error\n"
+            '  ⎿  Failed to send message: setting up the cloud environment: Post "https://aicode.googleapis.com/v1alpha/remote:ensureEnvironment": read: operation timed out\n'
+            ">\n? for shortcuts\n"
+        )
+        not_found_banner = (
+            "Antigravity CLI 1.5.15\n"
+            "⚠ Conversation Not Found\n"
+            "  ⎿  Remote agent conversation 00000000-0000-4000-8000-000000000001 not found\n"
+            ">\n? for shortcuts\n"
+        )
+        for banner in (quota_banner, net_banner, not_found_banner):
+            self.assertTrue(rgc.has_send_error(banner))
+            self.assertIsNotNone(rgc.extract_send_error(banner))
+            # Even if live_report was populated with tail text, resolve_task_outcome fails closed as SEND_ERROR.
+            status, rep = rgc.resolve_task_outcome(banner, live_report=banner, onboarding_required=False, lost_connection=False)
+            self.assertEqual(status, "SEND_ERROR")
+            self.assertIsNone(rep)
+
+        # Echoed diff or prose mentioning the phrase without the 2-line CLI banner must NOT fail closed.
+        self.assertFalse(rgc.has_send_error("diff: handle 'Send Message Error' and 'Failed to send message:' in parser\n"))
+        self.assertFalse(rgc.has_send_error("Failed to send message: resource_exhausted\n"))
+
+        # Shard SEND_ERROR escalates overall status to SEND_ERROR (never COMPLETED) and fails reconciled gates.
+        review_ok = (
+            "POINTS : none\nROUND REPORT\n"
+            "LEDGER grade=C gates=pass bugproof=0/0 fixproof=0/0 important=0 bm=0 s=0 nits=0 rejected=0 preexisting=0 scope=full verdict=empty models=gemini-4-neon-xhigh\n"
+            "END OF REPORT"
+        )
+        failed_shard = {
+            "shard": "3/4",
+            "exit": 1,
+            "files_passed": 0,
+            "files_total": 0,
+            "tests_passed": 0,
+            "tests_total": 0,
+            "regressions": ["(shard result missing or incomplete)"],
+            "preexisting": [],
+            "parsed": False,
+            "status": "SEND_ERROR",
+        }
+        self.assertEqual(vgc.aggregate_run_status("COMPLETED", [failed_shard]), "SEND_ERROR")
+        self.assertEqual(vgc.aggregate_run_status("SEND_ERROR", []), "SEND_ERROR")
+        self.assertEqual(vgc.aggregate_run_status("LOST_CONNECTION", [failed_shard]), "LOST_CONNECTION")
+        _, ledger_line = vgc.reconcile_ledger_and_report(
+            review_ok, [failed_shard], grade_letter="C", scope="full", models_label="gemini-4-neon-xhigh"
+        )
+        self.assertIn("gates=fail", ledger_line)
+        self.assertIn("verdict=non-empty", ledger_line)
+
     def test_build_child_env_bypasses_keychain_only_for_isolated_mirror_home(self):
         real_home = rgc.real_user_home()
         with tempfile.TemporaryDirectory(prefix="rgc-mirror-") as mirror:

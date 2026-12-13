@@ -651,6 +651,8 @@ def aggregate_run_status(review_status: str, shard_summaries: list[dict]) -> str
         return "NEEDS_FIRST_RUN_SETUP"
     if "LOST_CONNECTION" in statuses:
         return "LOST_CONNECTION"
+    if "SEND_ERROR" in statuses:
+        return "SEND_ERROR"
     return review_status
 
 
@@ -1185,6 +1187,7 @@ def main(argv: list[str] | None = None) -> int:
         shard_src = (res.report or res.full_text) if res.status == "COMPLETED" else ""
         parsed = parse_shard_result(shard_src, idx, args.test_shards)
         parsed["status"] = res.status
+        parsed["send_error"] = rgc.extract_send_error(res.full_text) if res.status == "SEND_ERROR" else None
         parsed["log_path"] = str(res.log_path)
         parsed["duration_s"] = time.time() - t0
         return parsed
@@ -1269,6 +1272,22 @@ def main(argv: list[str] | None = None) -> int:
             f"Check Antigravity CLI version / remote backend health (REVIEW_LOG={review_res.log_path})."
         )
         return 3
+    if overall_status == "SEND_ERROR":
+        detail = rgc.extract_send_error(review_res.full_text) or next(
+            (s.get("send_error") for s in shard_summaries if s.get("send_error")),
+            "Send Message Error",
+        )
+        hint = (
+            " (account hit the 15-environment cap: keep --test-shards 0 when running parallel Google /ship rounds, or wait for active VMs to stop)"
+            if "resource_exhausted" in detail.lower() or "15 running environments" in detail.lower()
+            else ""
+        )
+        print("STATUS=SEND_ERROR")
+        print(
+            f"ERROR: Google Remote Agents failed to start a VM for {account_id} ({account_email}): "
+            f"{detail}{hint} (REVIEW_LOG={review_res.log_path})."
+        )
+        return 4
     if overall_status != "COMPLETED":
         print("STATUS=INCOMPLETE")
         print("--- REVIEW TAIL ---")

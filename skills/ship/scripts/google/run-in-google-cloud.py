@@ -74,13 +74,23 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 GOOGLE_ACCOUNT_DIR_RE = re.compile(r"/google-accounts/([^/]+)/home(?:/|$)", re.I)
 ACTIVE_TUI_RE = re.compile(
     r"esc to cancel|Managing subagents|Setting up environment|Cloning repositor"
-    r"|\b[1-9]\d*\s+task\(s\)\s+·\s+/tasks",
-    re.I,
+    r"|\b[1-9]\d*\s+task\(s\)\s+·\s+/tasks"
+    r"|\b[1-9]\d*\s+subagent\(s\)"
+    r"|^[ \t]*●[ \t]+(?:\[\d{2}:\d{2}:\d{2}\][^\n]*\brunning\b|Agent\()",
+    re.I | re.M,
 )
-SPINNER_ACTIVE_RE = re.compile(r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s*(?:Working|Generating|Thinking|Running|Managing|Cloning|Setting up)")
-# Strictly anchored to the 2-line Antigravity CLI stream-drop banner so echoed prompts/diffs never trigger it.
+SPINNER_ACTIVE_RE = re.compile(r"[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]\s*(?:Working|Generating|Thinking|Running|Managing|Cloning|Setting up|Loading)")
+# Strictly anchored to the 2-line Antigravity CLI error banners so echoed prompts/diffs never trigger them.
 LOST_CONNECTION_RE = re.compile(
     r"^[ \t]*⚠\ufe0f?[ \t]+Lost connection to agent updates[ \t]*\n[ \t]*⎿[ \t]+Stopped receiving updates for this conversation\b",
+    re.M,
+)
+SEND_ERROR_RE = re.compile(
+    r"^[ \t]*⚠\ufe0f?[ \t]+Send Message Error[ \t]*\n[ \t]*⎿[ \t]+Failed to send message:[ \t]*([^\n]+)",
+    re.M,
+)
+CONVERSATION_NOT_FOUND_RE = re.compile(
+    r"^[ \t]*⚠\ufe0f?[ \t]+Conversation Not Found[ \t]*\n[ \t]*⎿[ \t]+(Remote agent conversation\b[^\n]*)",
     re.M,
 )
 SEMVER_DIR_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
@@ -159,7 +169,7 @@ atexit.register(terminate_active_tasks)
 
 @dataclass
 class RemoteTaskResult:
-    status: str  # COMPLETED | LOST_CONNECTION | NEEDS_FIRST_RUN_SETUP | INCOMPLETE
+    status: str  # COMPLETED | LOST_CONNECTION | SEND_ERROR | NEEDS_FIRST_RUN_SETUP | INCOMPLETE
     account_id: str
     account_label: str
     account_email: str
@@ -194,20 +204,42 @@ def has_lost_connection(text: str) -> bool:
     return bool(LOST_CONNECTION_RE.search(text or ""))
 
 
+def extract_send_error(text: str) -> str | None:
+    """Return the Antigravity CLI send/launch error detail when its 2-line error banner is present."""
+    src = text or ""
+    m = SEND_ERROR_RE.search(src)
+    if m:
+        return f"Failed to send message: {m.group(1).strip()}"
+    m2 = CONVERSATION_NOT_FOUND_RE.search(src)
+    if m2:
+        return m2.group(1).strip()
+    return None
+
+
+def has_send_error(text: str) -> bool:
+    return extract_send_error(text) is not None
+
+
 def resolve_task_outcome(
     rendered: str,
     *,
     live_report: str | None,
     onboarding_required: bool,
     lost_connection: bool,
+    send_error: bool = False,
 ) -> tuple[str, str | None]:
-    """Fail-closed status and report resolution. A dropped stream is never treated as COMPLETED."""
-    if not lost_connection and has_lost_connection(_tui_footer(rendered)):
+    """Fail-closed status and report resolution. Dropped streams and CLI send errors never exit COMPLETED."""
+    footer = _tui_footer(rendered)
+    if not lost_connection and has_lost_connection(footer):
         lost_connection = True
+    if not send_error and has_send_error(footer):
+        send_error = True
     if onboarding_required:
         return "NEEDS_FIRST_RUN_SETUP", None
     if lost_connection:
         return "LOST_CONNECTION", None
+    if send_error:
+        return "SEND_ERROR", None
     final_report = extract_report(rendered, final=True) or live_report
     if final_report:
         return "COMPLETED", final_report
@@ -399,9 +431,30 @@ def build_prompt(task: str, repo: str, branch: str | None) -> str:
 
 
 REPORT_START_LINE_RE = re.compile(r"^[ \t]*FINAL_REPORT_START[ \t]*$")
-# The TUI can leave a cursor or an emphasis mark glued to the closing marker ("FINAL_REPORT_END*").
-REPORT_END_LINE_RE = re.compile(r"^[ \t]*FINAL_REPORT_END[^\w\n]{0,3}[ \t]*$")
+# The TUI can leave a cursor, emphasis mark ("FINAL_REPORT_END*"), divider bar ("FINAL_REPORT_END─────..."),
+# or overpainted step-status tail ("FINAL_REPORT_ENDapping up   ctrl+t") glued to the closing marker,
+# while ordinary word continuations like "FINAL_REPORT_ENDING" remain rejected.
+REPORT_END_LINE_RE = re.compile(
+    r"^[ \t]*FINAL_REPORT_END(?:[^\w\n]*|[^\n]*\bctrl\+t[ \t]*)[ \t]*$"
+)
 REPORT_LAST_LINE_RE = re.compile(r"^[ \t]*END OF REPORT[ \t]*$")
+# Spinner repaints can split a marker across two adjacent rows ("  FINAL_RE" / "⡿  Working..PORT_END"
+# or "  FINAL_" / "⣻  GenerL_REPORT_END"; similarly "  END OF REP" / "⢿  Generating... ORT").
+_SPINNER_PREFIX_RE = re.compile(r"^[ \t]*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]")
+_SPLIT_END_HEAD_RE = re.compile(
+    r"^[ \t]*FINAL_(?:R|RE|REP|REPO|REPOR|REPORT|REPORT_|REPORT_E|REPORT_EN)?[ \t]*$"
+)
+_SPLIT_END_TAIL_RE = re.compile(
+    r"(?:FINAL_REPORT_END|INAL_REPORT_END|NAL_REPORT_END|AL_REPORT_END|L_REPORT_END|_REPORT_END"
+    r"|REPORT_END|EPORT_END|PORT_END|ORT_END|RT_END|T_END|_END|[.… \t]END)[^\w\n]*[ \t]*$"
+)
+_SPLIT_FIN_HEAD_RE = re.compile(r"^[ \t]*END OF R(?:E|EP|EPO|EPOR)?[ \t]*$")
+_SPLIT_FIN_TAIL_RE = re.compile(r"(?:[ \t]|[.…])(?:EPORT|PORT|ORT|RT|T)[ \t]*$")
+_PROMPT_LINE_RE = re.compile(r"^[ \t]*>[ \t]*$")
+_DIVIDER_LINE_RE = re.compile(r"^[ \t]*─{20,}[ \t]*$")
+_SHORTCUTS_LINE_RE = re.compile(r"^[ \t]*\? for shortcuts\b")
+_ESC_ONLY_LINE_RE = re.compile(r"^[ \t]*esc to cancel\b", re.I)
+_TASKS_ACTIVE_RE = re.compile(r"\b[1-9]\d*\s+task\(s\)\s+·\s+/tasks", re.I)
 
 
 def _is_prompt_echo(body: str) -> bool:
@@ -425,6 +478,40 @@ def _report_block(lines: list[str], start: int, stop: int) -> str:
     return "\n".join(lines[start + 1 : stop]).strip()
 
 
+def _find_end_indices(lines: list[str]) -> list[int]:
+    """Closing marker line indices, including markers split across two rows by an in-place TUI spinner."""
+    ends: list[int] = []
+    n = len(lines)
+    for i, line in enumerate(lines):
+        if REPORT_END_LINE_RE.match(line):
+            ends.append(i)
+        elif (
+            i + 1 < n
+            and _SPLIT_END_HEAD_RE.match(line)
+            and _SPINNER_PREFIX_RE.match(lines[i + 1])
+            and _SPLIT_END_TAIL_RE.search(lines[i + 1])
+        ):
+            ends.append(i)
+    return ends
+
+
+def _find_last_fin_index(lines: list[str], start: int) -> int | None:
+    """Last `END OF REPORT` line after `start`, including a 2-row spinner-split line."""
+    last: int | None = None
+    n = len(lines)
+    for i in range(start + 1, n):
+        if REPORT_LAST_LINE_RE.match(lines[i]):
+            last = i
+        elif (
+            i + 1 < n
+            and _SPLIT_FIN_HEAD_RE.match(lines[i])
+            and _SPINNER_PREFIX_RE.match(lines[i + 1])
+            and _SPLIT_FIN_TAIL_RE.search(lines[i + 1])
+        ):
+            last = i + 1
+    return last
+
+
 def extract_report(text: str, final: bool = False) -> str | None:
     """Extract the last real assistant block bounded by standalone marker lines.
 
@@ -446,16 +533,14 @@ def extract_report(text: str, final: bool = False) -> str | None:
     # Leading TUI margin whitespace is allowed on marker lines so indented assistant output matches.
     lines = text.split("\n")
     starts = [i for i, line in enumerate(lines) if REPORT_START_LINE_RE.match(line)]
-    ends = [i for i, line in enumerate(lines) if REPORT_END_LINE_RE.match(line)]
+    ends = _find_end_indices(lines)
     if not starts:
         return None
     last_start = starts[-1]
     if not any(end > last_start for end in ends):
         if not final:
             return None
-        last_line = max(
-            (i for i in range(last_start + 1, len(lines)) if REPORT_LAST_LINE_RE.match(lines[i])), default=None
-        )
+        last_line = _find_last_fin_index(lines, last_start)
         if last_line is not None:
             body = _report_block(lines, last_start, last_line + 1)
             if body and not _is_prompt_echo(body):
@@ -475,14 +560,49 @@ def _tui_footer(viewport: str, max_lines: int = 35) -> str:
     return "\n".join(lines[-max_lines:])
 
 
+def _live_status_lines(viewport: str) -> list[str]:
+    """Extract only the live TUI composer/status lines below the last standalone `>` prompt.
+
+    Older scrollback above `>` can retain ghost spinner cells (`⣷ Generating...`) or `esc to cancel`
+    from earlier repaints; scoping to lines below the last `>` prevents those ghosts from keeping
+    `_is_tui_active` stuck True after the agent has returned to `? for shortcuts`.
+    """
+    tail = [line for line in viewport.splitlines() if line.strip()][-35:]
+    if not tail:
+        return []
+    prompt_idx = max((i for i, line in enumerate(tail) if _PROMPT_LINE_RE.match(line)), default=None)
+    if prompt_idx is None:
+        if _SHORTCUTS_LINE_RE.match(tail[-1]):
+            div_idx = max((i for i, line in enumerate(tail[:-1]) if _DIVIDER_LINE_RE.match(line)), default=None)
+            if div_idx is not None:
+                below = tail[div_idx + 1 :]
+                return [line for i, line in enumerate(below) if i == len(below) - 1 or not _ESC_ONLY_LINE_RE.match(line)]
+        return tail
+    below = tail[prompt_idx + 1 :]
+    if not below:
+        return tail[-5:]
+    # If the bottom status line is `? for shortcuts`, ignore a stale `esc to cancel` row painted right above it.
+    if _SHORTCUTS_LINE_RE.match(below[-1]):
+        return [line for i, line in enumerate(below) if i == len(below) - 1 or not _ESC_ONLY_LINE_RE.match(line)]
+    # No `? for shortcuts` below `>`: keep the composer plus the 2 lines directly above `>` for live spinners.
+    return tail[max(0, prompt_idx - 2) :]
+
+
+def _bottom_line_is_shortcuts(viewport: str) -> bool:
+    for line in reversed(viewport.splitlines()):
+        if line.strip():
+            return bool(_SHORTCUTS_LINE_RE.match(line)) and not bool(_TASKS_ACTIVE_RE.search(line))
+    return False
+
+
 def _is_tui_active(viewport: str) -> bool:
-    footer = _tui_footer(viewport)
-    return bool(ACTIVE_TUI_RE.search(footer) or SPINNER_ACTIVE_RE.search(footer))
+    live = "\n".join(_live_status_lines(viewport))
+    return bool(ACTIVE_TUI_RE.search(live) or SPINNER_ACTIVE_RE.search(live))
 
 
 def _is_tui_idle(viewport: str) -> bool:
-    footer = _tui_footer(viewport)
-    return "? for shortcuts" in footer and not _is_tui_active(viewport)
+    live = "\n".join(_live_status_lines(viewport))
+    return "? for shortcuts" in live and not _is_tui_active(viewport)
 
 
 def run_remote_task(
@@ -558,6 +678,7 @@ def run_remote_task(
     trusted = False
     onboarding_required = False
     lost_connection = False
+    send_error = False
     saw_active = False
     saw_subagents = False
     idle_since: float | None = None
@@ -580,11 +701,15 @@ def run_remote_task(
                     break
                 screen.feed(chunk)
                 viewport = screen.screen_text()
+                footer = _tui_footer(viewport)
                 if "Choose your color scheme:" in viewport or "Terms of Service & Data Use" in viewport:
                     onboarding_required = True
                     break
-                if has_lost_connection(_tui_footer(viewport)):
+                if has_lost_connection(footer):
                     lost_connection = True
+                    break
+                if has_send_error(footer):
+                    send_error = True
                     break
                 if not trusted and "Do you trust the contents of this project?" in viewport:
                     time.sleep(0.3)
@@ -593,7 +718,7 @@ def run_remote_task(
                 if _is_tui_active(viewport):
                     saw_active = True
                     idle_since = None
-                    if "Managing subagents" in viewport:
+                    if "Managing subagents" in viewport or re.search(r"\b[1-9]\d*\s+subagent\(s\)", footer):
                         saw_subagents = True
                 full_now = screen.full_text()
                 found = extract_report(full_now)
@@ -614,8 +739,12 @@ def run_remote_task(
                     report = found
                     if report_seen_since is None:
                         report_seen_since = now
-                    # Wait briefly for TUI to settle on idle, or finish after 4s of silence once markers are intact.
-                    if _is_tui_idle(viewport) or (now - report_seen_since >= 4.0 and not _is_tui_active(viewport)):
+                    # Wait briefly for TUI to settle on idle, or finish after 4s of silence once markers are intact
+                    # and the bottom bar is back at `? for shortcuts` (even if an orphaned subagent tray entry lingers).
+                    if _is_tui_idle(viewport) or (
+                        now - report_seen_since >= 4.0
+                        and (not _is_tui_active(viewport) or _bottom_line_is_shortcuts(viewport))
+                    ):
                         break
                     continue
 
@@ -661,6 +790,7 @@ def run_remote_task(
         live_report=report,
         onboarding_required=onboarding_required,
         lost_connection=lost_connection,
+        send_error=send_error,
     )
 
     return RemoteTaskResult(
@@ -755,6 +885,14 @@ def main() -> int:
             f"for {res.account_id} ({res.account_email}). Check CLI version / remote backend health and log: {res.log_path}"
         )
         return 3
+    if res.status == "SEND_ERROR":
+        detail = extract_send_error(res.full_text) or "Send Message Error"
+        print("STATUS=SEND_ERROR")
+        print(
+            f"ERROR: Google Remote Agents refused or failed to launch task for {res.account_id} ({res.account_email}): "
+            f"{detail} (log: {res.log_path})"
+        )
+        return 4
     if res.status == "NEEDS_FIRST_RUN_SETUP":
         print("STATUS=NEEDS_FIRST_RUN_SETUP")
         print(
