@@ -7,8 +7,10 @@ import type {RemoteView} from '../../src/shared/remote'
 const mocks=vi.hoisted(()=>{
   const state={view:null as unknown}
   const remote={state:vi.fn(async()=>state.view),onChange:vi.fn(()=>()=>{}),endPairing:vi.fn(async()=>state.view),setEnabled:vi.fn(),startPairing:vi.fn(),decidePairing:vi.fn(),revoke:vi.fn(),revokeAll:vi.fn(),reset:vi.fn(),chooseApnsKey:vi.fn(),tailscaleAction:vi.fn(async()=>state.view)}
-  ;(globalThis as unknown as {window:{apexRemote:unknown}}).window.apexRemote=remote
-  return {state,remote}
+  const openExternal=vi.fn(async()=>{})
+  ;(globalThis as unknown as {window:{apexRemote:unknown;relais:{openExternal:typeof openExternal}}}).window.apexRemote=remote
+  ;(globalThis as unknown as {window:{relais:{openExternal:typeof openExternal}}}).window.relais={openExternal}
+  return {state,remote,openExternal}
 })
 vi.mock('../../src/renderer/src/i18n',()=>({useI18n:()=>({language:'en',t:(fr:string,en?:string)=>en ?? fr}),translate:(value:string)=>value}))
 const {RemotePanel}=await import('../../src/renderer/src/components/RemotePanel')
@@ -60,10 +62,19 @@ it('shows contextual one-click Tailscale setup actions when waiting for Tailscal
   expect(mocks.remote.tailscaleAction).toHaveBeenCalledWith('recheck')
 })
 
-it('shows the quick iPhone setup guide when ready with no paired devices and hides it once paired',async()=>{
+it('shows the TestFlight iPhone setup guide when ready with no paired devices and hides it once paired',async()=>{
+  mocks.openExternal.mockClear()
   await render(view({status:'on',devices:[]}))
-  expect(dom.host.querySelector('[data-setup-guide]')).not.toBeNull()
-  expect(dom.host.textContent).toContain('./iphone/setup-iphone.sh')
+  const guide=dom.host.querySelector<HTMLDetailsElement>('[data-setup-guide]')
+  expect(guide).not.toBeNull()
+  expect(guide?.open).toBe(true)
+  expect(dom.host.textContent).toContain('testflight.apple.com/join/bC5wg7WY')
+  expect(dom.host.textContent).not.toContain('./iphone/setup-iphone.sh')
+  expect(guide?.querySelector('svg.remote-qr-sm')).not.toBeNull()
+  const tfBtn=[...guide!.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.includes('Open TestFlight'))
+  expect(tfBtn).not.toBeUndefined()
+  await act(async()=>tfBtn!.click())
+  expect(mocks.openExternal).toHaveBeenCalledWith('https://testflight.apple.com/join/bC5wg7WY')
 
   await dom.remount()
   await render(view({status:'on',devices:[{id:'d1',name:'My iPhone',nodeId:'node123456',pairedAt:Date.now(),lastSeenAt:null}]}))

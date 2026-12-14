@@ -1,4 +1,5 @@
 [
+  "Seamless iPhone onboarding via TestFlight: Settings > Modules > iPhone Companion now displays a scannable TestFlight QR code and 1-click install link instead of USB/script steps; iPhone build 39 opens conversations from notifications immediately with a subtle Updating pill.",
   "Fixed missing '+ Add account' button in Settings: prevented flex-shrink from collapsing the collapsible card to 0 px on scrolling account lists, moved '+ Add account' to the top of Accounts, and refined the iPhone model/account picker layout (build 37).",
   "Fixed Claude sign-in, session expiry, and Codex code mode: captures Claude 2.1.334's 1-click localhost browser URL (plus short fallback links), flags expired Claude sessions via loginExpiresAt, and auto-installs Codex's codex-code-mode-host companion binary.",
   "Hardened iPhone connection (build 36): live stream opens right after bootstrap without waiting on page loads, heartbeats catch silent stalls, resetConnections drops stuck /v1/hello calls, and the Mac bridge caches bootstrap projections and raises read/replay headroom.",

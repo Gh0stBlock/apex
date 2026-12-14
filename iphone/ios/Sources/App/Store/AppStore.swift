@@ -154,6 +154,7 @@ final class AppStore {
     var pendingStart: Outgoing?
     var restoredDraft: RestoredDraft?
     private var pendingOpen: String?
+    @ObservationIgnored private var notificationOpen: (id: String, at: Date)?
     private var pageLoads = LoadOwnership()
     private var autoUnlockPending = true
     private(set) var quietReconnecting = false
@@ -824,7 +825,13 @@ final class AppStore {
         Task { [weak self] in await self?.registerPushIfAllowed() }
         if !isDeltaResume { saveCache() }
         prefetchTask?.cancel()
-        prefetchTask = Task { [weak self] in await self?.prefetch(generation: gen) }
+        // The conversation on screen (often just opened from a notification) loads first: other
+        // conversations' pages must not compete with it for the link or the Mac's read budget.
+        let firstLoad = postBootstrapTask
+        prefetchTask = Task { [weak self] in
+            await firstLoad?.value
+            await self?.prefetch(generation: gen)
+        }
     }
 
     private func runStream(connection id: UUID, generation gen: Int) async throws {
@@ -977,7 +984,16 @@ final class AppStore {
     }
 
     func open(fromNotification id: String) {
+        notificationOpen = (id, Date())
         if !locked, online, sessionById[id] != nil { select(id) } else { pendingOpen = id; selected = id }
+    }
+
+    /// Diagnostics only: time from tapping a notification to its conversation's fresh page on screen.
+    private func noteNotificationOpenShown(_ id: String) {
+        guard let open = notificationOpen, open.id == id else { return }
+        notificationOpen = nil
+        let ms = Int(Date().timeIntervalSince(open.at) * 1000)
+        if ms < 120_000 { note("notification open: fresh page shown after \(ms) ms") }
     }
 
     @discardableResult
@@ -1007,14 +1023,20 @@ final class AppStore {
             do { page = try await client.get(Page.self, target) }
             catch ApexError.server(429, _) { try await Task.sleep(nanoseconds: 700_000_000); page = try await client.get(Page.self, target) }
             guard isCurrent(client, gen: gen), !Task.isCancelled, pageLoads.owns(id, token) else { return false }
-            let complete = page.unchanged == true ? page : await completeTurn(id, page)
-            guard isCurrent(client, gen: gen), !Task.isCancelled, pageLoads.owns(id, token), !m.pageOverflow else { throw CancellationError() }
-            m.replace(with: complete, epoch: clientEpoch.isEmpty ? nil : clientEpoch)
+            guard !m.pageOverflow else { throw CancellationError() }
+            // The newest page shows at once. When it stops inside a long agent turn, that turn's opening
+            // message is fetched afterwards: waiting for it cost up to 6 sequential round trips (seconds
+            // after a notification) before the new reply appeared.
+            m.replace(with: page, epoch: clientEpoch.isEmpty ? nil : clientEpoch)
             lastPageAt[id] = Date()
             for ev in m.takeBufferedEvents(after: page.seq ?? 0) { handle(ev) }
+            noteNotificationOpenShown(id)
             if page.unchanged != true {
                 if id != selected && m.outgoing.isEmpty { saveConversation(id, m) }
                 saveCache()
+                if let first = page.items?.first, first.kind != "user", page.cursor != nil, !m.hasTurnStart(atOrBefore: first.id) {
+                    await backfillTurnStart(id, m, from: page.cursor, client: client, generation: gen, pageToken: token)
+                }
             }
             return true
         } catch {
@@ -1080,6 +1102,31 @@ final class AppStore {
             guard gen == generation, !Task.isCancelled else { return }
             show(L("Impossible de charger les messages précédents. Réessaie.", "Could not load earlier messages. Try again."), error: true)
         }
+    }
+
+    /// Prepends, in one go, the older part of the newest turn above a page already on screen (at most
+    /// 6 pages, like `completeTurn`). The top shows "Loading…" meanwhile; "Earlier messages" waits.
+    private func backfillTurnStart(_ id: String, _ m: ConversationModel, from cursor: String?, client: ApexClient,
+                                   generation gen: Int, pageToken: UUID) async {
+        guard !m.loadingOlder else { return }
+        let owner = olderLoads.begin(id), started = Date()
+        m.loadingOlder = true
+        defer { if olderLoads.owns(id, owner) { olderLoads.finish(id, owner); m.loadingOlder = false } }
+        var items: [ChatItem] = [], next = cursor, pages = 0
+        while pages < 6, let c = next, items.first?.kind != "user", !Task.isCancelled {
+            pages += 1
+            let older: Page
+            do { older = try await client.get(Page.self, Wire.target(["conv", id], query: [("cursor", c), ("limit", "100")])) }
+            catch ApexError.server(429, _) { try? await Task.sleep(nanoseconds: 700_000_000); continue }
+            catch { break }
+            let known = Set(items.map(\.id))
+            items = (older.items ?? []).filter { !known.contains($0.id) } + items
+            next = older.cursor
+        }
+        guard !items.isEmpty, isCurrent(client, gen: gen), olderLoads.owns(id, owner), pageLoads.owns(id, pageToken), !Task.isCancelled else { return }
+        m.prepend(Page(items: items, cursor: next))
+        saveConversation(id, m)
+        note("turn completed with \(pages) older page(s) after display, \(Int(Date().timeIntervalSince(started) * 1000)) ms")
     }
 
     private func completeTurn(_ id: String, _ page: Page) async -> Page {

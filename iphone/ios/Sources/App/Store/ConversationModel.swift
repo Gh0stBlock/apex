@@ -195,6 +195,13 @@ final class ConversationModel: Identifiable {
         reconcileAccepted()
     }
 
+    /// Whether the turn holding `itemId` has its opening user message loaded (at or before that item).
+    /// After a newest page that stopped inside a long agent turn, the cache may already hold it.
+    func hasTurnStart(atOrBefore itemId: String) -> Bool {
+        guard let i = index[itemId] else { return true }
+        return items[...i].reversed().contains { $0.kind == "user" }
+    }
+
     func prepend(_ page: Page) {
         let fresh = (page.items ?? []).filter { index[$0.id] == nil }
         (items, index) = Self.indexed(fresh + items)

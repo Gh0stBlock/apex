@@ -7,7 +7,33 @@ import SwiftUI
 private struct ReadingGeometry: Equatable { var y: CGFloat = 0; var height: CGFloat = 0; var viewport: CGFloat = 0 }
 private struct ReadingAnchor: Equatable { var geometry: ReadingGeometry; var revision: Int }
 /// Holds high-frequency scroll metrics outside SwiftUI state so 120 Hz scrolling never invalidates the view tree.
-private final class ScrollTracker { var geometry = ReadingGeometry() }
+private final class ScrollTracker { var geometry = ReadingGeometry(); var historyRevision: Int? }
+
+/// "Updating…" over the bottom of the conversation while its fresh page is on the way (e.g. just
+/// opened from a notification), so a missing latest reply reads as coming. Appears only when the wait
+/// is noticeable and lingers briefly so the gap between reconnecting and loading does not blink it.
+private struct RefreshingHint: View {
+    let active: Bool
+    @State private var shown = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.mini)
+            Text(L("Mise à jour…", "Updating…")).font(.footnote).foregroundStyle(Theme.muted)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Theme.borderStrong, lineWidth: 0.8))
+        .opacity(shown ? 1 : 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(!shown)
+        .task(id: active) {
+            try? await Task.sleep(for: .milliseconds(active ? 350 : 400))
+            guard !Task.isCancelled, shown != active else { return }
+            withAnimation(.easeOut(duration: 0.2)) { shown = active }
+        }
+    }
+}
 
 private struct HoldReadingPosition: EnvironmentKey { static let defaultValue: () -> Void = {} }
 private extension EnvironmentValues {
@@ -128,10 +154,19 @@ struct ConversationView: View {
                     .onScrollGeometryChange(for: ReadingGeometry.self) { geo in
                         ReadingGeometry(y: geo.contentOffset.y + geo.contentInsets.top, height: geo.contentSize.height, viewport: geo.containerSize.height)
                     } action: { _, next in
+                        let previous = tracker.geometry
                         tracker.geometry = next
+                        let prepended = tracker.historyRevision.map { $0 != model.historyRevision } ?? false
+                        tracker.historyRevision = model.historyRevision
                         if let anchor = olderAnchor, model.historyRevision >= anchor.revision {
                             olderAnchor = nil
                             position.scrollTo(y: max(0, anchor.geometry.y + next.height - anchor.geometry.height))
+                            return
+                        }
+                        // Older items that arrive on their own (the start of a long turn, fetched after
+                        // the newest page is shown) keep the reader's place when they left the bottom.
+                        if prepended, !atBottom, previous.height > 0, next.height > previous.height {
+                            position.scrollTo(y: max(0, previous.y + next.height - previous.height))
                             return
                         }
                         let nextAtBottom = next.y + next.viewport >= next.height - 80
@@ -152,6 +187,9 @@ struct ConversationView: View {
                         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
                     }
                     .refreshable { await store.loadFirstPage(model.id) }
+
+                    RefreshingHint(active: model.loadingPage || (!store.online && store.quietReconnecting))
+                        .frame(maxWidth: .infinity).padding(.bottom, 10)
 
                     if !atBottom && !model.turns.isEmpty {
                         Button {

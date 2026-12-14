@@ -597,6 +597,23 @@ struct Checks {
         m.prepend(page([user("p1", "old"), user("u9", "z")]))
         check(m.items.map(\.id) == ["p1", "u0", "u9"], "prepend skips known ids")
 
+        // Newest page first, start of a long turn afterwards (notification opens).
+        func tool(_ id: String) -> ChatItem { ChatItem(id: id, kind: "tool", name: "Bash", done: true) }
+        let turn = ConversationModel(id: "turn")
+        turn.replace(with: page([tool("t1"), tool("t2")]))
+        check(!turn.hasTurnStart(atOrBefore: "t1"), "a newest page inside a long turn lacks its opening message")
+        check(turn.hasTurnStart(atOrBefore: "unknown"), "an unknown item never triggers a backfill")
+        turn.prepend(page([user("u1", "go"), tool("t0")]))
+        check(turn.items.map(\.id) == ["u1", "t0", "t1", "t2"] && turn.hasTurnStart(atOrBefore: "t1"), "the prepended opening message completes the turn")
+        let cachedTurn = ConversationModel(id: "cached-turn")
+        cachedTurn.restore(CachedConversation(items: [user("cu", "go"), tool("c1"), tool("c2")], status: "idle", outgoing: []))
+        cachedTurn.replace(with: page([tool("c2"), tool("c3")]))
+        check(cachedTurn.items.map(\.id) == ["cu", "c1", "c2", "c3"] && cachedTurn.hasTurnStart(atOrBefore: "c2"), "a cached opening message spares the backfill")
+        let staleTurn = ConversationModel(id: "stale-turn")
+        staleTurn.restore(CachedConversation(items: [tool("s0"), tool("s1")], status: "idle", outgoing: []))
+        staleTurn.replace(with: page([tool("s1"), tool("s2")]))
+        check(!staleTurn.hasTurnStart(atOrBefore: "s1"), "a cached prefix without the opening message still needs the backfill")
+
         let restored = ConversationModel(id: "restored")
         restored.restore(CachedConversation(items: [user("cached", "hello")], status: "idle", outgoing: []))
         restored.apply([user("cached", "updated")])

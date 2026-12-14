@@ -8,14 +8,49 @@ import { ipcErrorText, ToggleRow } from './ui'
 import './remote-panel.css'
 
 const remote = window.apexRemote
-const USB_SETUP_CMD = './iphone/setup-iphone.sh'
+const TESTFLIGHT_URL = 'https://testflight.apple.com/join/bC5wg7WY'
+const TESTFLIGHT_LABEL = 'testflight.apple.com/join/bC5wg7WY'
+// Vision-verified QR matrix (31x31, EC level M) for TESTFLIGHT_URL.
+const TESTFLIGHT_QR = [
+  '0000000000000000000000000000000',
+  '0111111100101100111110011111110',
+  '0100000101001011111110010000010',
+  '0101110100100100110101010111010',
+  '0101110100110101100111010111010',
+  '0101110101010000000110010111010',
+  '0100000100111101101110010000010',
+  '0111111101010101010101011111110',
+  '0000000000110011001110000000000',
+  '0101010100100010011100000100100',
+  '0111110011111110010001110010010',
+  '0010100101110010001000110101110',
+  '0101010001011011011010110000100',
+  '0011111111111111111001111010110',
+  '0110000011100111001001110010010',
+  '0100001101111010011101101010110',
+  '0001110001100111011101101010100',
+  '0111111110000000111011111010110',
+  '0001101010101111010000110011010',
+  '0100010100000110001001001100110',
+  '0011100010100011101111000010100',
+  '0100000101011100111001111100000',
+  '0000000001000001010001000101110',
+  '0111111100010101000011010110110',
+  '0100000100100011011101000110110',
+  '0101110101111101111101111100000',
+  '0101110100100110010010001101110',
+  '0101110101111010011000001110010',
+  '0100000100101011001111001000100',
+  '0111111101110001111011101110110',
+  '0000000000000000000000000000000'
+]
 
-function Qr({ rows }: { rows: string[] }) {
+function Qr({ rows, className = 'remote-qr', label = 'QR code' }: { rows: string[]; className?: string; label?: string }) {
   if (!rows.length) return <div className="remote-qr-loading muted small">…</div>
   const quiet = 4, size = rows.length + quiet * 2
   let d = ''
   rows.forEach((row, y) => { for (let x = 0; x < row.length; x++) if (row[x] === '1') d += `M${x + quiet} ${y + quiet}h1v1h-1z` })
-  return <svg className="remote-qr" viewBox={`0 0 ${size} ${size}`} shapeRendering="crispEdges" role="img" aria-label="QR code"><rect width={size} height={size} fill="#fff" /><path d={d} fill="#000" /></svg>
+  return <svg className={className} viewBox={`0 0 ${size} ${size}`} shapeRendering="crispEdges" role="img" aria-label={label}><rect width={size} height={size} fill="#fff" /><path d={d} fill="#000" /></svg>
 }
 
 function Countdown({ until }: { until: number }) {
@@ -28,7 +63,7 @@ function Countdown({ until }: { until: number }) {
 export function RemotePanel({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useI18n()
   const remoteApi = typeof window !== 'undefined' ? window.apexRemote : remote
-  const [view, setView] = useState<RemoteView | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [copiedCmd, setCopiedCmd] = useState(false)
+  const [view, setView] = useState<RemoteView | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [copiedLink, setCopiedLink] = useState(false)
 
   useEffect(() => {
     if (!remoteApi) return
@@ -48,10 +83,14 @@ export function RemotePanel({ embedded = false }: { embedded?: boolean } = {}) {
     void run(remoteApi.tailscaleAction(action))
   }
 
-  const copySetupCmd = () => {
-    void navigator.clipboard?.writeText(USB_SETUP_CMD).then(() => {
-      setCopiedCmd(true)
-      window.setTimeout(() => setCopiedCmd(false), 1800)
+  const openTestFlight = () => {
+    void window.relais?.openExternal?.(TESTFLIGHT_URL)
+  }
+
+  const copyTestFlightUrl = () => {
+    void navigator.clipboard?.writeText(TESTFLIGHT_URL).then(() => {
+      setCopiedLink(true)
+      window.setTimeout(() => setCopiedLink(false), 1800)
     }).catch(() => undefined)
   }
 
@@ -176,7 +215,7 @@ export function RemotePanel({ embedded = false }: { embedded?: boolean } = {}) {
         </div>
       )}
       {view.devices.length === 0 && p.phase === 'idle' && (
-        <details className="remote-setup-guide" data-setup-guide="true">
+        <details className="remote-setup-guide" data-setup-guide="true" open>
           <summary className="small">{t('Première installation sur iPhone ? (Guide rapide)', 'First time on iPhone? (Quick setup)')}</summary>
           <ol className="remote-setup-steps small muted">
             <li>
@@ -187,15 +226,23 @@ export function RemotePanel({ embedded = false }: { embedded?: boolean } = {}) {
               </button>
             </li>
             <li>
-              <span>{t('Branche l’iPhone en USB et lance l’installeur en une commande :', 'Plug in the iPhone via USB and run the 1-command installer:')}</span>
-              <div className="remote-cmd-row">
-                <code className="mono">{USB_SETUP_CMD}</code>
-                <button type="button" className="btn small" onClick={copySetupCmd}>
-                  {copiedCmd ? t('Copié', 'Copied') : t('Copier', 'Copy')}
-                </button>
+              <span>{t('Installe l’app Apex sur ton iPhone via TestFlight (scanne avec l’appareil photo ou ouvre le lien) :', 'Install the Apex iPhone app via TestFlight (scan with your iPhone camera or open the link):')}</span>
+              <div className="remote-testflight-row">
+                <Qr rows={TESTFLIGHT_QR} className="remote-qr-sm" label={t('QR code TestFlight pour installer Apex sur iPhone', 'TestFlight QR code to install Apex on iPhone')} />
+                <div className="remote-testflight-actions">
+                  <code className="mono">{TESTFLIGHT_LABEL}</code>
+                  <div className="remote-cmd-row">
+                    <button type="button" className="btn small primary" onClick={openTestFlight}>
+                      {t('Ouvrir TestFlight', 'Open TestFlight')} ↗
+                    </button>
+                    <button type="button" className="btn small" onClick={copyTestFlightUrl}>
+                      {copiedLink ? t('Copié', 'Copied') : t('Copier le lien', 'Copy link')}
+                    </button>
+                  </div>
+                </div>
               </div>
             </li>
-            <li>{t('Ouvre Apex sur l’iPhone, clique « Connecter un iPhone » ci-dessus et scanne le QR code.', 'Open Apex on the iPhone, click “Connect an iPhone” above and scan the QR code.')}</li>
+            <li>{t('Ouvre Apex sur l’iPhone, clique « Connecter un iPhone » ci-dessus et scanne le QR code d’appairage.', 'Open Apex on the iPhone, click “Connect an iPhone” above, and scan the pairing QR code.')}</li>
           </ol>
         </details>
       )}
