@@ -45,6 +45,49 @@ const fileDrafts = new FileDrafts<File>(async file => {
   return imported[0]
 })
 
+const previewSlots = new Map<string,Set<string>>()
+async function submitExistingDraft(sessionId:string|null,interactive?:boolean) {
+  const key=sessionId ?? 'new'
+  const images=imageDrafts.get(key),files=fileDrafts.get(key),trimmed=textDrafts.get(key).text.trim()
+  if([...images,...files].some(item=>item.status!=='ready')) return false
+    const documentRefs: MessageFile[] = files.flatMap(f => f.status === 'ready' ? [f.file] : [])
+    const attachments: ImageAttachment[] = images.flatMap(item => item.status === 'ready' ? [{ mediaType: item.image.mediaType, base64: item.image.base64 }] : [])
+    const submission = textDrafts.begin(key)
+    if (!submission) return false
+    const imageSubmission = imageDrafts.begin(key, images.map(i => i.key))
+    const fileSubmission = fileDrafts.begin(key, files.map(f => f.key))
+    let accepted = false
+    try {
+      accepted = await sendMessage(trimmed, attachments, documentRefs, sessionId, ...(interactive === undefined ? [] : [interactive]))
+      return accepted
+    } finally {
+      imageDrafts.finish(imageSubmission, accepted)
+      fileDrafts.finish(fileSubmission, accepted)
+      textDrafts.finish(submission, accepted)
+    }
+}
+
+export async function sendPreviewVoice(session:string,text:string):Promise<boolean> {
+  const slots=previewSlots.get(session)
+  if(!slots || !imageDrafts.get(session).some(image=>slots.has(image.key)))return false
+  if(textDrafts.get(session).pending)throw Error('The previous message is still being sent.')
+  textDrafts.edit(session,[textDrafts.get(session).text,text].filter(Boolean).join('\n\n'))
+  if(!await submitExistingDraft(session,true))throw Error('The annotated message is still in the composer.')
+  previewSlots.delete(session)
+  return true
+}
+
+export async function attachPreview(session: string, files: File[], note: string) {
+  if (imageDrafts.get(session).length + fileDrafts.get(session).length + files.length > MAX_MESSAGE_FILES) throw Error('Attachment limit reached.')
+  const known=new Set(imageDrafts.get(session).map(item=>item.key))
+  const pending=imageDrafts.add(session,files)
+  const added=imageDrafts.get(session).filter(item=>!known.has(item.key)).map(item=>item.key)
+  await pending
+  if(!added.length || added.some(id=>!imageDrafts.get(session).some(item=>item.key===id && item.status==='ready')))throw Error('Image attachment unavailable.')
+  previewSlots.set(session,new Set(added))
+  textDrafts.edit(session, [textDrafts.get(session).text, note].filter(Boolean).join('\n\n'))
+}
+
 export function Composer({ sessionId }: { sessionId: string | null }) {
   const { t, language } = useI18n()
   const accounts = useApp(s => s.accounts)
@@ -120,20 +163,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const submit = async (interactive: boolean) => {
     const current = textDrafts.get(key), trimmed = current.text.trim()
     if ((!trimmed && !images.length && !files.length) || summary?.transition || stopping === 'local' || current.pending || fastPending || imagesPending || imagesFailed || filesPending || filesFailed) return
-    const documentRefs: MessageFile[] = files.flatMap(f => f.status === 'ready' ? [f.file] : [])
-    const attachments: ImageAttachment[] = images.flatMap(item => item.status === 'ready' ? [{ mediaType: item.image.mediaType, base64: item.image.base64 }] : [])
-    const submission = textDrafts.begin(key)
-    if (!submission) return
-    const imageSubmission = imageDrafts.begin(key, images.map(i => i.key))
-    const fileSubmission = fileDrafts.begin(key, files.map(f => f.key))
-    let accepted = false
-    try {
-      accepted = await sendMessage(trimmed, attachments, documentRefs, sessionId, ...((interactive || mission) ? [interactive] : []))
-    } finally {
-      imageDrafts.finish(imageSubmission, accepted)
-      fileDrafts.finish(fileSubmission, accepted)
-      textDrafts.finish(submission, accepted)
-    }
+    await submitExistingDraft(sessionId,(interactive || mission) ? interactive : undefined)
   }
 
   const addFiles = async (fileList: FileList | File[]) => {

@@ -1,3 +1,5 @@
+import {PreviewFeedback} from './PreviewFeedback'
+import {localPreview} from '../../../shared/workbench'
 import { useEffect, useRef, useState } from 'react'
 import type { BrowserAction, BrowserState } from '../../../shared/types'
 import { api, toast, toggleBrowser, useApp } from '../store'
@@ -107,6 +109,7 @@ export function BrowserPane({ sessionId, fullWidth=false }: { sessionId: string;
         {tab && <button type="button" aria-label={t('Zoom de la page', 'Page zoom')} aria-pressed={showZoomStrip} title={t('Zoom de la page', 'Page zoom')} onClick={() => setZoomMenuOpen((v) => !v)}>{zoomPercent}%</button>}
         {tab && <button type="button" className="browser-external" disabled={!/^https?:\/\//.test(tab.url)} aria-label={t('Ouvrir dans le navigateur habituel','Open in default browser')} title={t('Ouvrir cette page dans ton navigateur habituel pour utiliser ses sessions et passkeys. La session reste séparée de celle d’Apex.','Open this page in your default browser to use its sessions and passkeys. Its session stays separate from Apex.')} onClick={() => void api.openExternal(tab.url).catch(error=>toast(error.message))}><span>{t('Navigateur habituel','Default browser')}</span><span aria-hidden="true">↗</span></button>}
       </form>
+      {tab && !fullWidth && sessionId !== 'workspace' && localPreview(tab.url) && <PreviewFeedback key={sessionId+':'+tab.id+':'+tab.url} session={sessionId} tab={tab.id} url={tab.url}/>}
       {showZoomStrip && <div className="browser-zoom">
         <button type="button" aria-label={t('Réduire la page','Zoom out')} onClick={()=>void command({kind:'zoom',direction:-1})}>−</button>
         <button type="button" title={t('Rétablir le zoom','Reset zoom')} onClick={()=>{void command({kind:'zoom',direction:0});setZoomMenuOpen(false)}}>{zoomPercent}%</button>

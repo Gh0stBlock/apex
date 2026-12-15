@@ -17,7 +17,10 @@ export function createRunner():JarvisRunner {
   return new JarvisRunner({
     jarvis:api,
     api:{
-      send:(id,text)=>store.api.send(id,text,[],[]),
+      send:async(id,text)=>{
+        const {sendPreviewVoice}=await import('../components/Composer')
+        if(!await sendPreviewVoice(id,text))await store.api.send(id,text,[],[])
+      },
       start:(input,text)=>store.api.start(input,text,[],[]),
       browserCommand:(id,action)=>store.api.browserCommand(id,action),
       setUnread:(id,unread)=>store.api.setUnread(id,unread),

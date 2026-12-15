@@ -28,8 +28,8 @@ function DesignBrief({preset}: {preset: DesignPreset}) {
     <p className="design-brief-sub">{t(option.description, option.descriptionEn)}</p>
     <label className="visually-hidden" htmlFor="design-brief">{t('Décris ton projet', 'Describe your project')}</label>
     <textarea id="design-brief" autoFocus maxLength={20000} placeholder={t('Décris ce que tu veux créer…', 'Describe what you want to create…')} value={brief} disabled={busy} onChange={(event) => {setBrief(event.target.value); setCopied(false)}} onKeyDown={(event) => {if (event.key === 'Enter' && event.metaKey) {event.preventDefault(); void submit()}}} />
-    <div className="design-brief-actions"><span className="design-handoff-hint">{t('Puis colle le brief avec ⌘V.', 'Then paste your brief with ⌘V.')}</span><span className="spacer" /><button type="submit" className="btn primary design-create" disabled={busy || !brief.trim()}><IconCopy width={14} height={14} aria-hidden="true" />{t(busy ? 'Ouverture…' : 'Copier et ouvrir Design ↗', busy ? 'Opening…' : 'Copy and open Design ↗')}</button></div>
-    <p className="design-privacy" role="status">{copied ? t('Brief copié. Colle-le dans Claude Design pour commencer.', 'Brief copied. Paste it in Claude Design to get started.') : t('L’éditeur utilise le compte connecté sur Claude Design.', 'The editor uses the account signed in to Claude Design.')}</p>
+    <div className="design-brief-actions"><span className="design-handoff-hint">{t('Dans Artifacts, choisis Design et colle ton brief.', 'Choose Design in Artifacts and paste your brief.')}</span><span className="spacer" /><button type="submit" className="btn primary design-create" disabled={busy || !brief.trim()}><IconCopy width={14} height={14} aria-hidden="true" />{t(busy ? 'Ouverture…' : 'Copier et ouvrir Artifacts ↗', busy ? 'Opening…' : 'Copy and open Artifacts ↗')}</button></div>
+    <p className="design-privacy" role="status">{copied ? t('Brief copié. Ton brief est prêt pour Artifacts.', 'Brief copied. Your brief is ready for Artifacts.') : t('L’éditeur utilise le compte connecté sur Claude.', 'The editor uses the account signed in to Claude.')}</p>
   </form></div>
 }
 

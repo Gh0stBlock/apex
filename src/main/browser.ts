@@ -1,3 +1,5 @@
+import {pickPreviewPoint} from './previewPoint'
+import {localPreview,type PreviewCapture,type PreviewPoint} from '../shared/workbench'
 import { app, BrowserWindow, WebContentsView, nativeImage, clipboard,shell,webFrameMain, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { browserFrameAllowed,browserUrl,nativeBrowserBounds,redactedRequestUrl,restrictedBrowserTool,type BrowserCaller,type BrowserViewportLease } from '../shared/browser'
@@ -96,6 +98,21 @@ export class BrowserController {
       else void this.action(tab.sessionId,{kind:'new',url}).then(()=>this.editing.focus(this.tab(tab.sessionId).view.webContents)).catch(error=>this.error(tab,(error as Error).message))
     }})
     this.downloads=new BrowserDownloads({folder:()=>app.getPath('downloads'),owner:contents=>this.findContents(contents)?.sessionId,allowed:id=>!this.options.unattended?.(id),changed:id=>this.update(id),open:async path=>{const error=await shell.openPath(path);if(error)throw Error(error)},reveal:path=>shell.showItemInFolder(path)})
+  }
+  async capturePoint(id: string, tabId: string, owner: BrowserWindow, previous?: string): Promise<PreviewCapture | null> {
+    const tab = this.tab(id)
+    const wc = tab.view.webContents
+    const url = wc.getURL()
+    const active = () => !wc.isDestroyed() && !owner.isDestroyed() && this.displayed.get(owner.webContents.id) === tab && this.selected.get(id) === tabId && wc.getURL() === url
+    if (tab.id !== tabId || !localPreview(url) || !active() || (previous !== undefined && (typeof previous !== 'string' || previous.length > 8192))) throw Error('Open the local preview first.')
+    wc.focus()
+    const code = '(' + pickPreviewPoint.toString() + ')(' + (previous ? JSON.stringify(previous) : '') + ')'
+    const point = await within(wc.executeJavaScriptInIsolatedWorld(1010, [{code}]), 47000, 'Selection expired.') as PreviewPoint | null
+    if (!point) return null
+    if (!active()) throw Error('Preview changed. Select the element again.')
+    const capture = await this.cdp(tab, 'Page.captureScreenshot', {format:'jpeg', quality:82, fromSurface:true}, 6000)
+    if (!active() || typeof capture?.data !== 'string' || !capture.data || capture.data.length > 10_000_000) throw Error('Preview capture unavailable.')
+    return {...point, image: capture.data}
   }
   private findContents(contents:WebContents):Tab|undefined {for(const tabs of this.tabs.values()){const tab=tabs.find(tab=>tab.view.webContents===contents);if(tab)return tab}return}
   private error(tab:Tab,message:string):void {tab.error=message;this.update(tab.sessionId)}

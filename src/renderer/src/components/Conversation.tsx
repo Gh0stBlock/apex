@@ -1,3 +1,4 @@
+import {WorkActions,type WorkRequest} from './WorkActions'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ABLITERATION_CONSOLE } from '../../../shared/abliteration'
 import { ACTIVITY_LABELS, conversationActivity } from '../../../shared/activity'
@@ -18,7 +19,7 @@ import { CodeSessionContext, CodeToggle } from './CodeActions'
 import { Composer } from './Composer'
 import { ConversationFindBar, ConversationFindToggle, OPEN_CONVERSATION_FIND } from './ConversationFind'
 import { OrganizerMergeProgress } from './GroupMergeProgress'
-import { IconX } from './icons'
+import { IconX, IconChat, IconSliders } from './icons'
 import { ItemView } from './Items'
 import { DesignButton, GitHubBridgeButton, JarvisButton } from './lazyModules'
 import { LocalServerLinks, useLocalServers } from './LocalServerBadge'
@@ -72,7 +73,7 @@ function LimitBanner({ sessionId, limit, accounts }: { sessionId: string; limit:
   )
 }
 
-const Header = memo(function Header({ s, account, findOpen, onToggleFind }: { s: SessionSummary; account: Account | undefined; findOpen: boolean; onToggleFind: () => void }) {
+const Header = memo(function Header({ s, account, findOpen, onToggleFind, onWork }: { s: SessionSummary; account: Account | undefined; findOpen: boolean; onToggleFind: () => void; onWork:()=>void }) {
   const { t } = useI18n()
   const designEnabled = useApp(st => isModuleEnabled(st.prefs, 'design'))
   const jarvisEnabled = useApp(st => isModuleEnabled(st.prefs, 'jarvis'))
@@ -119,6 +120,7 @@ const Header = memo(function Header({ s, account, findOpen, onToggleFind }: { s:
           </>
         )}
         <div className="conv-header-group">
+          <button type="button" className="icon-button work-trigger" aria-label={t('Actions du fil','Conversation actions')} title={t('Actions du fil','Conversation actions')} onClick={onWork}><IconSliders width={15} height={15}/></button>
           <ConversationFindToggle open={findOpen} onToggle={onToggleFind} />
           <CodeToggle sessionId={s.id} />
           <BrowserToggle />
@@ -142,6 +144,8 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
   const error = useApp(s => s.attentionErrors[sessionId])
   const updates = useApp(s => s.updates)
   const jump = useApp(s => s.searchJump?.sessionId === sessionId ? s.searchJump : undefined)
+  const [work,setWork]=useState<WorkRequest>()
+  const openWork=useCallback(()=>setWork({}),[])
   const [findOpen, setFindOpen] = useState(false)
   const [findFocusTick, setFindFocusTick] = useState(0)
   const [findMessageId, setFindMessageId] = useState<string | undefined>()
@@ -199,7 +203,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
   return (
     <CodeSessionContext.Provider value={compact ? null : sessionId}><LocalFileContext.Provider value={s.cwd}><KnownFilesContext.Provider value={knownFiles}>
       <div className="conversation">
-        {!compact && <Header s={s} account={account} findOpen={findOpen} onToggleFind={toggleFind} />}
+        {!compact && <Header s={s} account={account} findOpen={findOpen} onToggleFind={toggleFind} onWork={openWork} />}
         {jump && (
           <div className="search-jump-banner" role="status">
             <span>{jump.pending ? t('Lecture du message trouvé…', 'Opening matching message…') : jump.missing ? t('Résultat trouvé, mais hors de l’historique affichable. L’historique natif est conservé.', 'Match found outside the displayable history. Native history is retained.') : t('Message trouvé dans la recherche', 'Message found in search')}</span>
@@ -231,7 +235,11 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
                 <div className={`conversation-turn${deferredUserTurn(turn.user) && turn.user?.kind === 'user' && turn.user.delivery === 'queued' ? ' queued-turn' : ''}`} key={turn.id} data-turn-id={turn.id}>
                   {turn.user && <div data-message-id={turn.user.id} tabIndex={-1} className={activeHighlightId === turn.user.id ? 'search-message-highlight' : undefined}><ItemView item={turn.user} onCheckDelivery={checkDelivery} /></div>}
                   <Process startedAt={turn.user?.kind === 'user' ? turn.user.timestamp : undefined} acknowledged={turn.user?.kind === 'user' && turn.user.delivery === 'sent'} provider={turn.user?.kind === 'user' ? turn.user.provider ?? s.provider : s.provider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={turn.user?.kind === 'user' && turn.user.provider === 'antigravity' ? undefined : account?.models?.find(m => m.value === s.model)?.resolvedModel ?? s.model} backgroundActive={!!background?.count && !background.unconfirmed && turn.id === foregroundTurn} onInspect={scroll.pauseFollow} />
-                  {turn.messages.map(item => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={activeHighlightId === item.id ? 'search-message-highlight' : undefined}><ItemView item={item} /></div>)}
+                  {turn.messages.map(item => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={activeHighlightId === item.id ? 'search-message-highlight' : undefined}><ItemView item={item} />{!compact && item.kind==='text' && item.text.trim() && <button className="work-reply" type="button" title={t('Vérifier tout ou partie de cette réponse','Check this reply or the selected passage')} onMouseDown={e=>e.preventDefault()} onClick={e=>{
+                    const selection=window.getSelection(), host=e.currentTarget.parentElement
+                    const selected=selection && !selection.isCollapsed && host?.contains(selection.anchorNode) && host.contains(selection.focusNode) ? selection.toString().trim() : ''
+                    setWork({action:'opinion',message:item.id,quote:(selected || item.text).slice(0,16000)})
+                  }}><IconChat width={12} height={12}/>{t('Deuxième avis','Second opinion')}</button>}</div>)}
                 </div>
               ))}
               {sendingItems?.filter(item => !conv?.index.has(item.id)).map(item => <ItemView key={item.id} item={item} />)}
@@ -240,6 +248,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
           </div>
           {!scroll.atBottom && <button type="button" className="jump-latest" onClick={scroll.latest}>{t('Derniers messages', 'Latest messages')} ↓</button>}
         </div>
+        {work && <WorkActions session={sessionId} request={work} close={()=>setWork(undefined)}/>}
         <div className="composer-wrap">
           <ReleaseProgress key={`${sessionId}:${foregroundTurn ?? 'none'}`} turn={releaseTurn} activity={activity} updates={updates ?? undefined} />
           {conv?.actionError && <div className="history-error" role="alert"><span>{conv.actionError}</span><button type="button" className="icon-button" aria-label={t('Masquer cette erreur', 'Dismiss this error')} onClick={() => dismissActionError(sessionId)}><IconX width={12} height={12} /></button></div>}

@@ -167,6 +167,14 @@ export interface RelaisApi {
   openExternal(url: string): Promise<void>
   /** Registers a rich view's HTML and returns the id served as apex-view://v/<id>. */
   registerApexView(html: string): Promise<string>
+  previewPoint(session: string, tab: string, selector?: string): Promise<import('../shared/workbench').PreviewCapture | null>
+  workOpinion(session: string, account: string, quote: string, question: string): Promise<string>
+  workCompare(session: string, key: string, accounts: string[], brief: string): Promise<{head:string;sides:import('../shared/workbench').ComparisonSide[]}>
+  workRubric(id:string):Promise<{name:string;value:string}>
+  workReplay(session: string, account: string, entry: import('../shared/workbench').ReviewCase, rubric: string): Promise<import('../shared/workbench').ReviewResult>
+  workCloudReady(): Promise<boolean>
+  workCloud(session: string, key: string, account: string, task: string, env: string): Promise<import('../shared/workbench').CloudReceipt>
+  workCloudStatus(session:string,key:string):Promise<import('../shared/workbench').CloudReceipt|null>
   browserState(id: string): Promise<BrowserState>
   browserCommand(id: string, action: BrowserAction): Promise<BrowserState>
   browserControlsFocused(id:string,focused:boolean):Promise<void>

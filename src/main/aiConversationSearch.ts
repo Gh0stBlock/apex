@@ -549,14 +549,14 @@ export class AiConversationSearch {
     }
   }
 
-  private async runProvider(request: AiSearchModelRequest): Promise<string | null> {
+  async runProvider(request: AiSearchModelRequest, timeoutMs = MODEL_TIMEOUT_MS): Promise<string | null> {
     if (this.deps.runModel) return this.deps.runModel(request)
     const command = await this.providerCommand(request)
     if (!command) return null
     const { code, stdout } = await spawnCollected(command.bin, command.args, {
       env: command.env,
       stdinText: command.stdinText,
-      signal: request.signal
+      signal: request.signal, timeoutMs
     })
     if (code !== 0 || !stdout.trim()) return null
     return command.reply(stdout)
