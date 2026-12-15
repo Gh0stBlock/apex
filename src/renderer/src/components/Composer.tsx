@@ -12,7 +12,8 @@ import {
 import { textDrafts } from '../composerDrafts'
 import { FileDrafts } from '../fileDrafts'
 import { translate, useI18n } from '../i18n'
-import { ImageDraftLimit, ImageDrafts, imageMediaType, splitDroppedFiles, type ImageDraftError, type LoadedImage } from '../imageDrafts'
+import { ImageDraftLimit, ImageDrafts, splitDroppedFiles, type ImageDraftError } from '../imageDrafts'
+import { prepareImage } from '../prepareImage'
 import { rememberImageDimensions } from '../sentImagePreviews'
 import { api, interrupt, pickFolder, sendMessage, setConversationFastMode, setNewDraft, toast, updateSession, useApp } from '../store'
 import { EFFORT_LABELS, folderName, modelLabel, shortPath } from '../util'
@@ -23,22 +24,7 @@ import { Picker } from './Menu'
 import { buildAccountPickerData, buildModelOptions, pickerValueFor } from './pickerOptions'
 import { errorText } from './ui'
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024
-
-function readImage(file: File): Promise<LoadedImage> {
-  return new Promise((resolve, reject) => {
-    if (file.size > MAX_IMAGE_BYTES) return reject(new Error(translate(`${file.name || 'Image'} dépasse 5 Mo`, `${file.name || 'Image'} exceeds 5 MB`)))
-    const r = new FileReader()
-    r.onload = () => {
-      const url = String(r.result), base64 = url.slice(url.indexOf(',') + 1)
-      const mediaType = imageMediaType(file) || 'image/png'
-      resolve({ url: `data:${mediaType};base64,${base64}`, base64, mediaType })
-    }
-    r.onerror = () => reject(new Error(translate('Image illisible', 'Unreadable image')))
-    r.readAsDataURL(file)
-  })
-}
-const imageDrafts = new ImageDrafts<File>(readImage)
+const imageDrafts = new ImageDrafts<File>(prepareImage)
 const fileDrafts = new FileDrafts<File>(async file => {
   const imported = await api.importFiles([file])
   if (!imported[0]) throw Error(translate('Fichier non copié.', 'File could not be copied.'))
@@ -210,7 +196,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const imageError = (error: ImageDraftError) => error === 'unsupported'
     ? t('Format non pris en charge : utilise PNG, JPEG, GIF ou WebP.', 'Unsupported format: use PNG, JPEG, GIF or WebP.')
     : error === 'too-large'
-      ? t('Image supérieure à 5 Mo.', 'Image exceeds 5 MB.')
+      ? t('Image trop lourde (40 Mo max, 5 Mo pour un GIF).', 'Image too large (40 MB max, 5 MB for a GIF).')
       : t('Image illisible, remplace-la avant l’envoi.', 'Unreadable image. Replace it before sending.')
 
   const modelOptions = useMemo(

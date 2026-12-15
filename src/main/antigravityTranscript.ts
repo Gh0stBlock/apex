@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync, statSync, type Stats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { antigravityTranscriptTokens, sumTokens, type TokenUsage } from '../shared/tokenUsage'
 import type { ItemPatch } from '../shared/types'
 import { readRange } from './engineRuntime'
 
@@ -15,6 +16,10 @@ export interface TranscriptStep {
   type?: string
   status?: string
   created_at?: string
+  input_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  output_tokens?: number
   content?: string
   thinking?: string
   tool_calls?: TranscriptToolCall[]
@@ -712,6 +717,25 @@ export interface ReactivePatchesResult {
   hasMeaningfulItems: boolean
 }
 
+/** Sums per-step token counters from completed `PLANNER_RESPONSE` steps in `(fromExclusive, toInclusive]`. */
+export function transcriptStepsTokens(
+  steps: readonly TranscriptStep[],
+  fromExclusive: number,
+  toInclusive: number | undefined,
+  model: string
+): TokenUsage | undefined {
+  const samples: TokenUsage[] = []
+  for (const step of steps) {
+    if (step.step_index <= fromExclusive) continue
+    if (toInclusive !== undefined && step.step_index > toInclusive) break
+    if (step.type !== 'PLANNER_RESPONSE' || step.status === 'RUNNING') continue
+    const usage = antigravityTranscriptTokens(step, model)
+    if (usage) samples.push(usage)
+  }
+  const combined = sumTokens(samples)
+  return combined && combined.total > 0 ? { ...combined, partial: true } : undefined
+}
+
 /**
  * Converts newly completed reactive steps (strictly after `fromStepExclusive`)
  * into idempotent Apex journal ItemPatches.
@@ -778,7 +802,11 @@ export function reactivePatchesFromTranscript(
         })
       }
       if (step.status === 'ERROR') isError = true
-      if (step.status !== 'RUNNING') lastStepIndex = step.step_index
+      if (step.status !== 'RUNNING') {
+        const usage = antigravityTranscriptTokens(step, model)
+        if (usage) patches.push({ id: `usage:ag:${nativeId}:${step.step_index}`, kind: 'usage', usage: { ...usage, partial: true } })
+        lastStepIndex = step.step_index
+      }
       continue
     }
 

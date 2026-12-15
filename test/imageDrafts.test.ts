@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {ImageDrafts,imageMediaType,ImageDraftLimit,type ImageFile,type LoadedImage} from '../src/renderer/src/imageDrafts'
+import {ImageDrafts,imageMediaType,ImageDraftLimit,resizeTarget,splitDroppedFiles,type ImageFile,type LoadedImage} from '../src/renderer/src/imageDrafts'
 
 const file=(name='photo.png',size=100):ImageFile=>({name,size,type:'image/png'})
 const loaded:LoadedImage={url:'data:image/png;base64,YQ==',mediaType:'image/png',base64:'YQ=='}
@@ -29,8 +29,8 @@ describe('Image attachment drafts',()=>{
   })
   it('keeps read errors and unsupported/oversized files visible instead of silently sending text alone',async()=>{
     const drafts=new ImageDrafts<ImageFile>(async()=>{throw Error('Unreadable')})
-    await drafts.add('conversation',[file(),{name:'photo.heic',type:'image/heic',size:100},file('huge.png',6*1024*1024)])
-    expect(drafts.get('conversation').map(item=>item.status==='error'?item.error:item.status)).toEqual(['read-failed','unsupported','too-large'])
+    await drafts.add('conversation',[file(),{name:'photo.heic',type:'image/heic',size:100},{name:'huge.gif',type:'image/gif',size:6*1024*1024},file('huge.png',41*1024*1024)])
+    expect(drafts.get('conversation').map(item=>item.status==='error'?item.error:item.status)).toEqual(['read-failed','unsupported','too-large','too-large'])
   })
   it('enforces message limits across concurrent drops before either read completes',async()=>{
     const read=deferred(),drafts=new ImageDrafts<ImageFile>(()=>read.promise)
@@ -62,5 +62,22 @@ describe('Image attachment drafts',()=>{
     expect(drafts.get('thread').map(image=>image.name)).toEqual(['later.png'])
     drafts.finish(accepted,true)
     expect(drafts.get('thread').map(image=>image.name)).toEqual(['later.png'])
+  })
+  it('downsizes iPhone photos (24 and 48 megapixels) to a 2000 px edge and leaves small images and GIFs untouched',()=>{
+    expect(resizeTarget(5712,4284,2_600_000,'image/jpeg')).toEqual({width:2000,height:1500})
+    expect(resizeTarget(6048,8064,9_000_000,'image/jpeg')).toEqual({width:1500,height:2000})
+    expect(resizeTarget(1800,1200,900_000,'image/png')).toBeUndefined()
+    expect(resizeTarget(1800,1200,6*1024*1024,'image/png')).toEqual({width:1800,height:1200})
+    expect(resizeTarget(5712,4284,2_600_000,'image/gif')).toBeUndefined()
+  })
+  it('keeps photos over 5 MB as images, counting their downsized size, so a batch of iPhone shots fits one message',async()=>{
+    const photo=(name:string,size=8*1024*1024):ImageFile=>({name,size,type:'image/jpeg'})
+    const split=splitDroppedFiles([],[photo('a.jpg'),photo('b.jpg'),photo('c.jpg'),photo('d.jpg'),photo('e.jpg'),photo('f.jpg'),photo('raw.jpg',41*1024*1024),{name:'big.gif',type:'image/gif',size:6*1024*1024}])
+    expect(split.images.map(item=>item.name)).toEqual(['a.jpg','b.jpg','c.jpg','d.jpg','e.jpg','f.jpg'])
+    expect(split.files.map(item=>item.name)).toEqual(['raw.jpg','big.gif'])
+    const prepared:LoadedImage={url:'data:image/jpeg;base64,YWJj',mediaType:'image/jpeg',base64:'YWJj'}
+    const drafts=new ImageDrafts<ImageFile>(async()=>prepared)
+    await drafts.add('batch',split.images)
+    expect(drafts.get('batch').map(item=>[item.status,item.size])).toEqual(Array.from({length:6},()=>['ready',3]))
   })
 })

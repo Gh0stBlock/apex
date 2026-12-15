@@ -480,8 +480,46 @@ describe('Google Antigravity ACP', () => {
     expect(f.provider.summary(id)).toMatchObject({ model: 'gemini-4-carbon-high', effort: 'medium', pendingConfiguration: false })
     await f.finish(id)
     const messages = f.journal.read(id).filter(item => item.kind === 'user')
-    expect(messages[0].tokenUsage).toEqual({ input: 75, output: 30, cacheRead: 25, cacheWrite: 0, total: 130 })
+    const expectedUsage = {
+      input: 75, output: 30, cacheRead: 25, cacheWrite: 0, total: 130,
+      byModel: { 'gemini-pro': { input: 75, output: 30, cacheRead: 25, cacheWrite: 0, total: 130 } }
+    }
+    expect(messages[0].tokenUsage).toEqual(expectedUsage)
     expect(messages[1].tokenUsage).toBeUndefined()
+    expect(f.store.session(id).tokenUsageByPrompt?.[messages[0].id]).toEqual(expectedUsage)
+    expect(f.journal.read(id)).toContainEqual(expect.objectContaining({ id: `usage:turn:${messages[0].id}`, kind: 'usage', wholeTurn: true, usage: expectedUsage }))
+    const forked = await f.provider.fork(id)
+    expect(f.store.session(forked).tokenUsageByPrompt?.[messages[0].id]).toEqual(expectedUsage)
+    f.store.flush()
+  })
+
+  it('falls back to Antigravity transcript step tokens when ACP omits result.usage and captures reactive usage', async () => {
+    const profileDir = mkdtempSync(join(tmpdir(), 'apex-ag-usage-')); dirs.push(profileDir)
+    const f = fixture({ profileDir })
+    await f.provider.login(f.account.id)
+    const id = await f.provider.startSession({ ...f.input, model: 'gemini-4-neon' }, 'Audit pricing', [], [])
+    const paths = antigravityTranscriptPaths(profileDir, 'native-1')!
+    mkdirSync(join(profileDir, 'antigravity-cli', 'brain', 'native-1', '.system_generated', 'logs'), { recursive: true })
+    writeFileSync(paths.compact, [
+      JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Audit pricing' }),
+      JSON.stringify({ step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 1000, cache_read_tokens: 4000, output_tokens: 250, content: 'Foreground done.' })
+    ].join('\n') + '\n')
+    f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Foreground done.' } })
+    await f.finish(id)
+    const prompt = f.journal.read(id).find(item => item.kind === 'user')!
+    expect(prompt.tokenUsage).toEqual({
+      input: 1000, output: 250, cacheRead: 4000, cacheWrite: 0, total: 5250, partial: true,
+      byModel: { 'gemini-4-neon': { input: 1000, output: 250, cacheRead: 4000, cacheWrite: 0, total: 5250 } }
+    })
+    expect(f.store.session(id).tokenUsageByPrompt?.[prompt.id]).toEqual(prompt.tokenUsage)
+    const reactiveSteps: TranscriptStep[] = [
+      { step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', input_tokens: 300, cache_read_tokens: 5000, output_tokens: 120, content: 'Reactive done.' }
+    ]
+    const reactive = reactivePatchesFromTranscript(reactiveSteps, 1, 'native-1', 'gemini-4-neon', () => undefined, [])
+    expect(reactive.patches).toContainEqual({
+      id: 'usage:ag:native-1:2', kind: 'usage',
+      usage: { input: 300, output: 120, cacheRead: 5000, cacheWrite: 0, total: 5420, partial: true, byModel: { 'gemini-4-neon': { input: 300, output: 120, cacheRead: 5000, cacheWrite: 0, total: 5420 } } }
+    })
     f.store.flush()
   })
 

@@ -231,17 +231,24 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
               {conv?.loadError && <div className="history-error" role="alert"><span>{t('Historique non actualisé', 'History not refreshed')} : {conv.loadError}</span><button type="button" className="btn small" disabled={conv.loading} onClick={() => void scroll.preserve(() => refreshConversation(sessionId))}>{t('Réessayer la lecture', 'Retry loading')}</button></div>}
               {conv?.history.hasMore && <div className="history-toolbar"><button type="button" className="btn small" disabled={conv.loading} onClick={scroll.loadEarlier}>{conv.loading ? t('Lecture…', 'Reading…') : t('Charger les messages précédents', 'Load earlier messages')}</button>{conv.hiddenBefore > 0 && <span className="small muted">{conv.hiddenBefore} {t('éléments plus anciens', 'older items')}</span>}</div>}
               {conv?.history.limited && <div className="notice info">{t('Affichage borné pour les très longs historiques. L’historique natif est conservé.', 'Display is bounded for very long histories. Native history is retained.')}</div>}
-              {turns.map(turn => (
+              {turns.map(turn => {
+                const turnProvider = turn.user?.kind === 'user' ? turn.user.provider ?? s.provider : s.provider
+                const currentModel = account?.models?.find(m => m.value === s.model)?.resolvedModel ?? s.model
+                const simulationModel = turn.user?.kind === 'user' && turn.user.engineModel
+                  ? turn.user.engineModel
+                  : turnProvider === s.provider ? currentModel : undefined
+                return (
                 <div className={`conversation-turn${deferredUserTurn(turn.user) && turn.user?.kind === 'user' && turn.user.delivery === 'queued' ? ' queued-turn' : ''}`} key={turn.id} data-turn-id={turn.id}>
                   {turn.user && <div data-message-id={turn.user.id} tabIndex={-1} className={activeHighlightId === turn.user.id ? 'search-message-highlight' : undefined}><ItemView item={turn.user} onCheckDelivery={checkDelivery} /></div>}
-                  <Process startedAt={turn.user?.kind === 'user' ? turn.user.timestamp : undefined} acknowledged={turn.user?.kind === 'user' && turn.user.delivery === 'sent'} provider={turn.user?.kind === 'user' ? turn.user.provider ?? s.provider : s.provider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={turn.user?.kind === 'user' && turn.user.provider === 'antigravity' ? undefined : account?.models?.find(m => m.value === s.model)?.resolvedModel ?? s.model} backgroundActive={!!background?.count && !background.unconfirmed && turn.id === foregroundTurn} onInspect={scroll.pauseFollow} />
+                  <Process startedAt={turn.user?.kind === 'user' ? turn.user.timestamp : undefined} acknowledged={turn.user?.kind === 'user' && turn.user.delivery === 'sent'} provider={turnProvider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={simulationModel} backgroundActive={!!background?.count && !background.unconfirmed && turn.id === foregroundTurn} onInspect={scroll.pauseFollow} />
                   {turn.messages.map(item => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={activeHighlightId === item.id ? 'search-message-highlight' : undefined}><ItemView item={item} />{!compact && item.kind==='text' && item.text.trim() && <button className="work-reply" type="button" title={t('Vérifier tout ou partie de cette réponse','Check this reply or the selected passage')} onMouseDown={e=>e.preventDefault()} onClick={e=>{
                     const selection=window.getSelection(), host=e.currentTarget.parentElement
                     const selected=selection && !selection.isCollapsed && host?.contains(selection.anchorNode) && host.contains(selection.focusNode) ? selection.toString().trim() : ''
                     setWork({action:'opinion',message:item.id,quote:(selected || item.text).slice(0,16000)})
                   }}><IconChat width={12} height={12}/>{t('Deuxième avis','Second opinion')}</button>}</div>)}
                 </div>
-              ))}
+                )
+              })}
               {sendingItems?.filter(item => !conv?.index.has(item.id)).map(item => <ItemView key={item.id} item={item} />)}
               {conv?.pending.map(p => <PermissionCard key={p.requestId} sessionId={sessionId} req={p} />)}
             </div>

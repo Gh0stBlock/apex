@@ -471,6 +471,20 @@ describe('SessionManager', () => {
     await t.sm.shutdown()
   })
 
+  it('preserves native streamed model attribution on Claude main-turn fallback when cumulative modelUsage is missing', async () => {
+    await t.sm.send('s1','Fallback turn')
+    const proc=t.procs[0]
+    ;(t.sm as any).runtimes.get('s1').modelUsageLast=undefined
+    proc.say({type:'stream_event',event:{type:'message_start',message:{id:'fallback-1',model:'claude-mythos-5-2',usage:{input_tokens:400,output_tokens:0,cache_read_input_tokens:2000}}}})
+    proc.say({type:'stream_event',event:{type:'message_delta',usage:{output_tokens:150}}})
+    proc.say({...ok,usage:{input_tokens:400,output_tokens:150,cache_read_input_tokens:2000}})
+    expect(Object.values(t.store.session('s1').tokenUsageByPrompt!)[0]).toMatchObject({
+      input:400,output:150,cacheRead:2000,total:2550,partial:true,includesSubagents:false,
+      byModel:{'claude-mythos-5-2':{input:400,output:150,cacheRead:2000,total:2550}}
+    })
+    await t.sm.shutdown()
+  })
+
   it('keeps queued photos and later messages in reopened snapshots until native history confirms them, without replaying',async()=>{
     await t.sm.send('s1','First')
     expect(t.sm.activityMeta('s1').pendingMessages).toEqual({queued:0,unconfirmed:0})

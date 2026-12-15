@@ -41,7 +41,7 @@ export function sumTokens(values: TokenUsage[]): TokenUsage | undefined {
 
 /** ACP prompt receipts may count cached input and thinking inside their parent buckets.
  * Retain the provider's total and only display a breakdown when it reconciles exactly. */
-export function antigravityTokens(value: unknown): TokenUsage | undefined {
+export function antigravityTokens(value: unknown, model?: unknown): TokenUsage | undefined {
   if (!value || typeof value !== 'object') return
   const raw = value as Record<string, unknown>
   const count = (key: string, optional = false): number | undefined => {
@@ -60,7 +60,25 @@ export function antigravityTokens(value: unknown): TokenUsage | undefined {
         candidates.push({ input: freshInput, output: completion, cacheRead, cacheWrite, total })
     }
   }
-  return candidates.length === 1 ? candidates[0] : undefined
+  return candidates.length === 1 ? tokenWithModel(candidates[0], model) : undefined
+}
+
+/** Per-step Antigravity transcript counters (`PLANNER_RESPONSE` entries). `input_tokens` is uncached input. */
+export function antigravityTranscriptTokens(value: unknown, model?: unknown): TokenUsage | undefined {
+  if (!value || typeof value !== 'object') return
+  const raw = value as Record<string, unknown>
+  const fields = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens'] as const
+  if (!fields.some((key) => typeof raw[key] === 'number')) return
+  const read = (key: typeof fields[number]): number | undefined => {
+    const n = raw[key]
+    if (n == null) return 0
+    return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : undefined
+  }
+  const input = read('input_tokens'), output = read('output_tokens')
+  const cacheRead = read('cache_read_tokens'), cacheWrite = read('cache_write_tokens')
+  if (input === undefined || output === undefined || cacheRead === undefined || cacheWrite === undefined) return
+  const total = input + output + cacheRead + cacheWrite
+  return total > 0 ? tokenWithModel({ input, output, cacheRead, cacheWrite, total }, model) : undefined
 }
 
 export function claudeTokens(raw: any,model?:unknown): TokenUsage | undefined {
@@ -86,11 +104,17 @@ export function claudeModelTokens(raw: any): TokenUsage | undefined {
 }
 
 /** Codex input includes cached input; reasoning output is already inside outputTokens. */
-export function codexTokens(raw: any): TokenUsage | undefined {
-  if (!raw || typeof raw.inputTokens !== 'number' || typeof raw.outputTokens !== 'number') return undefined
-  const allInput = counter(raw.inputTokens), output = counter(raw.outputTokens), cacheRead = counter(raw.cachedInputTokens)
+export function codexTokens(raw: any, model?: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const rawInput = raw.inputTokens ?? raw.input_tokens
+  const rawOutput = raw.outputTokens ?? raw.output_tokens
+  const rawCached = raw.cachedInputTokens ?? raw.cached_input_tokens
+  const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+  if (!validCount(rawInput) || !validCount(rawOutput)) return undefined
+  if (rawCached !== undefined && rawCached !== null && !validCount(rawCached)) return undefined
+  const allInput = rawInput, output = rawOutput, cacheRead = rawCached ?? 0
   if (cacheRead > allInput) return undefined
-  return {input: allInput - cacheRead, output, cacheRead, cacheWrite: 0, total: allInput + output}
+  return tokenWithModel({input: allInput - cacheRead, output, cacheRead, cacheWrite: 0, total: allInput + output}, model)
 }
 
 export function tokenDelta(current: TokenUsage, previous: TokenUsage): TokenUsage | undefined {

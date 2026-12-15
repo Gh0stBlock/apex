@@ -51,7 +51,14 @@ export function conversationTurns(items: Item[], working: boolean): Conversation
 }
 
 const sameItems=(a:readonly Item[],b:readonly Item[]):boolean=>a.length===b.length && a.every((item,index)=>item===b[index])
-const sameUsage=(a?:TokenUsage,b?:TokenUsage):boolean=>a===b || (!!a && !!b && a.input===b.input && a.output===b.output && a.cacheRead===b.cacheRead && a.cacheWrite===b.cacheWrite && a.total===b.total && a.partial===b.partial && a.includesSubagents===b.includesSubagents)
+const sameByModel=(a?:TokenUsage['byModel'],b?:TokenUsage['byModel']):boolean=>{
+  if(a===b)return true
+  if(!a || !b)return false
+  const keys=Object.keys(a)
+  if(keys.length!==Object.keys(b).length)return false
+  return keys.every(k=>{const x=a[k],y=b[k];return !!y && x.input===y.input && x.output===y.output && x.cacheRead===y.cacheRead && x.cacheWrite===y.cacheWrite && x.total===y.total})
+}
+const sameUsage=(a?:TokenUsage,b?:TokenUsage):boolean=>a===b || (!!a && !!b && a.input===b.input && a.output===b.output && a.cacheRead===b.cacheRead && a.cacheWrite===b.cacheWrite && a.total===b.total && a.partial===b.partial && a.includesSubagents===b.includesSubagents && sameByModel(a.byModel,b.byModel))
 const sameModels=(a?:ResponseModelEvidence,b?:ResponseModelEvidence):boolean=>a===b || (!!a && !!b && a.scope===b.scope && a.models.length===b.models.length && a.models.every((m,i)=>m===b.models[i]))
 
 /** Reuses unchanged turn objects across streamed updates so memoized Process/Item rows skip rerendering prior turns. */

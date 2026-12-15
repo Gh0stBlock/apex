@@ -109,6 +109,7 @@ export class CodexSessions {
         const busy = r.status !== 'idle'
         r.loadedOn = null
         r.turnId = undefined
+        r.latestTokenUsage = undefined
         r.draft=null;r.thinking=false;r.draftItemId=undefined;r.finalCandidateIds=[]
         this.ev(sid,{type:'draft',text:null,thinking:false})
         const uncertain=new Set((this.deps.store.session(sid).outgoingMessages ?? []).map(item=>item.id))
@@ -511,6 +512,9 @@ export class CodexSessions {
       this.items(id, [visible]);dispatchedId=clientUserMessageId
       r.requestedTokenModel=selected.model;r.activeSettings={model:selected.model,effort:selected.effort,mode:selected.permissionMode}
       const result = await server.call('turn/start', { threadId, clientUserMessageId, input, model: selected.model, effort: selected.effort, approvalPolicy: turnPolicy.approvalPolicy, sandboxPolicy: turnPolicy.sandboxPolicy })
+      if (typeof result?.turn?.id === 'string' && !r.tokenTurns?.has(result.turn.id)) {
+        boundedSet(r.tokenTurns ??= new Map(), result.turn.id, { promptId: clientUserMessageId, baseline: r.latestTokenUsage, model: typeof result.turn.model === 'string' ? result.turn.model : selected.model }, 64)
+      }
       if (r.lastCompletedTurnId !== result.turn.id && result.turn.status === 'inProgress') {
         r.turnId = result.turn.id
         this.status(id, 'running')
@@ -538,7 +542,11 @@ export class CodexSessions {
     const r = this.rt(id)
     const turnId=typeof p.turnId==='string'?p.turnId:typeof p.turn?.id==='string'?p.turn.id:undefined
     if(turnId && r.completedTurnIds?.has(turnId) && !['thread/tokenUsage/updated','item/completed','serverRequest/resolved'].includes(method))return
-    if(method==='turn/started' && turnId && (turnId===r.lastCompletedTurnId || r.tokenTurns?.has(turnId)))return
+    if(method==='turn/started' && turnId && (turnId===r.lastCompletedTurnId || r.tokenTurns?.has(turnId))){
+      const existing=r.tokenTurns?.get(turnId)
+      if(existing && typeof p.turn?.model==='string')existing.model=p.turn.model
+      return
+    }
     if(turnId && method!=='thread/tokenUsage/updated' && method!=='turn/started'){
       if(r.turnId && turnId!==r.turnId)return
       if(!r.turnId && turnId===r.lastCompletedTurnId && !['item/completed','serverRequest/resolved'].includes(method))return
@@ -558,16 +566,32 @@ export class CodexSessions {
     } else if (method === 'thread/tokenUsage/updated') {
       const total = codexTokens(p.tokenUsage?.total), last = codexTokens(p.tokenUsage?.last)
       const turn = r.tokenTurns?.get(p.turnId ?? r.turnId ?? r.lastCompletedTurnId)
+      const model = typeof p.tokenUsage?.model === 'string' ? p.tokenUsage.model : typeof p.model === 'string' ? p.model : turn?.model
       if (total) {
-        if(!r.latestTokenUsage || (total.total>=r.latestTokenUsage.total && total.output>=r.latestTokenUsage.output))r.latestTokenUsage=total
+        let counted: TokenUsage | undefined
         if (turn) {
           if (!turn.baseline && last) turn.baseline = tokenDelta(total, last)
-          const counted = turn.baseline ? tokenDelta(total, turn.baseline) : last
-          const usage=counted?tokenWithModel(counted,turn.model):undefined
-          if (usage && usage.total > 0) {
+          counted = turn.baseline ? tokenDelta(total, turn.baseline) : last
+          if (!counted && turn.baseline) {
+            // Thread cumulative counter reset (e.g. compaction or server reconnect): re-anchor to the new stream.
+            turn.baseline = last ? tokenDelta(total, last) : undefined
+            r.latestTokenUsage = total
+            counted = last ? { ...last, partial: true } : undefined
+          }
+        }
+        if(!r.latestTokenUsage || (total.total>=r.latestTokenUsage.total && total.output>=r.latestTokenUsage.output))r.latestTokenUsage=total
+        if (turn && counted) {
+          const usage = tokenWithModel(counted, model)
+          if (usage.total > 0) {
             this.deps.store.recordTokenUsage(id, turn.promptId, usage)
             this.items(id, [{id: turn.promptId, tokenUsage: usage}, {id: `usage:turn:${turn.promptId}`, kind: 'usage', wholeTurn: true, usage}])
           }
+        }
+      } else if (last && turn) {
+        const usage = tokenWithModel({ ...last, partial: true }, model)
+        if (usage.total > 0) {
+          this.deps.store.recordTokenUsage(id, turn.promptId, usage)
+          this.items(id, [{id: turn.promptId, tokenUsage: usage}, {id: `usage:turn:${turn.promptId}`, kind: 'usage', wholeTurn: true, usage}])
         }
       }
     } else if (method === 'item/agentMessage/delta') {
@@ -767,7 +791,7 @@ export class CodexSessions {
   releaseIdleAccount(accountId:string):boolean {
     const runtimes=[...this.runtimes.values()].filter(runtime=>runtime.accountId===accountId)
     if(runtimes.some(runtime=>runtime.status!=='idle' || runtime.sending))return false
-    for(const runtime of runtimes)runtime.loadedOn=null
+    for(const runtime of runtimes){runtime.loadedOn=null;runtime.latestTokenUsage=undefined}
     return true
   }
 

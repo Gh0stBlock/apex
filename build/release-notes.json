@@ -1,8 +1,5 @@
 [
-  "Annotate an element in a local preview, attach its screenshot and context to a draft, and compare the same element after a change.",
-  "Ask for a second opinion on a reply or selected text and bring the answer back to the original conversation.",
-  "Compare two implementations in separate Git worktrees and review their previews side by side.",
-  "Replay reviews against merged pull requests, hide known regressions during review, and compare the scores.",
-  "Run a task on a published repository when the connected ChatGPT account and Codex CLI support Cloud.",
-  "Design briefs now open Claude Artifacts."
+  "Estimate API token costs across Google Antigravity (Gemini), OpenAI/Codex, Claude and Abliteration with official Standard API USD rates checked December 15, 2026.",
+  "Capture per-model usage reliably on Antigravity turns (including transcript fallback and reactive steps), Codex counter resets and Claude single-model fallbacks.",
+  "Show the Google AI pricing source link and clear unpriced-model notices instead of guessing undocumented rates."
 ]

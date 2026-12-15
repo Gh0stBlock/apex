@@ -21,7 +21,7 @@ import { titleFromPrompt } from '../shared/transcript'
 import type { Account, AccountUsage, BackgroundWorkState, ConversationSnapshot, Effort, ImageAttachment, InterruptScope, ItemPatch, ModelOption, NewSessionInput,
   MessageImage, PermissionMode, PermissionDecision, PermissionRequest, RelaisEvent, SessionEvent, SessionPatch, SessionStatus, SessionSummary } from '../shared/types'
 import { AcpError, type AcpConnection, type AcpHandlers } from './antigravityRpc'
-import { analyzeAntigravityBackground, FILE_TOOLS, findForegroundBoundaryStep, reactivePatchesFromTranscript, transcriptReader, type TranscriptReader, type TranscriptSnapshot } from './antigravityTranscript'
+import { analyzeAntigravityBackground, FILE_TOOLS, findForegroundBoundaryStep, reactivePatchesFromTranscript, transcriptReader, transcriptStepsTokens, type TranscriptReader, type TranscriptSnapshot } from './antigravityTranscript'
 import type { ConversationJournal } from './journal'
 import { DraftThrottle } from './draftThrottle'
 import { newConversationId, publicFiles } from './engineRuntime'
@@ -71,6 +71,8 @@ type LiveSession = {
   replyId: string
   thoughtId: string
   promptId?: string
+  foregroundPrompts: number
+  foregroundHasUsage: boolean
   firstPrompt?: string
   firstAcknowledged?: boolean
   lostPromptId?: string
@@ -581,9 +583,15 @@ export class Antigravity {
 
   async snapshot(id: string, options: ConversationOpenOptions = {}): Promise<ConversationSnapshot> {
     const items = await this.deps.journal.readAsync(id), session = this.sessions.get(id), limit = historyLimit(options.limit)
+    const usageByPrompt = this.deps.store.session(id).tokenUsageByPrompt
     const hiddenBefore = Math.max(0, items.length - limit)
-    const page = items.slice(-limit).map(item => item.kind === 'user' && item.delivery === 'unconfirmed' && session?.outstanding.has(item.id)
-      ? { ...item, delivery: 'queued' as const } : item)
+    const page = items.slice(-limit).map(item => {
+      if (item.kind !== 'user') return item
+      const delivery = item.delivery === 'unconfirmed' && session?.outstanding.has(item.id) ? 'queued' as const : item.delivery
+      const tokenUsage = item.tokenUsage ?? usageByPrompt?.[item.id]
+      return delivery !== item.delivery || tokenUsage !== item.tokenUsage
+        ? { ...item, delivery, ...(tokenUsage ? { tokenUsage } : {}) } : item
+    })
     return { id, items: page, hiddenBefore, status: session?.status ?? 'idle', draft: session?.text || null,
       thinking: !!session?.thought && !session.text, limit: null, eventSequence: this.deps.eventSequence?.(id),
       ...(session?.background ? { background: session.background } : {}),
@@ -727,6 +735,7 @@ export class Antigravity {
       accountId, profile: this.profile(accountId),
       status: 'starting', starting: true, closing: false, cancelled: false, outstanding: new Set(), inboxInFlight: new Set(), toolMail: new Set(),
       failed: false, model, effort: rec.effort, launchMode: mode, mode, text: '', thought: '', replyId: randomUUID(), thoughtId: randomUUID(),
+      foregroundPrompts: 0, foregroundHasUsage: false,
       pending: new Map(), tools: new Map(), toolNames: new Map(), lastActivity: Date.now(), reactiveRunning: false, reactiveSynced: false,
       awaitingUserEcho: false, streamAttachInFlight: false, workerStartStep: 0, turnStartStep: 0, foregroundEndStep: -1, emittedThroughStep: -1, pendingReactiveTools: []
     }
@@ -888,17 +897,19 @@ export class Antigravity {
     this.newReply(session)
     session.firstPrompt ??= promptId
     session.promptId = promptId
+    session.foregroundPrompts++
     session.lastActivity = Date.now()
     const rec=this.deps.store.session(id)
     if(!rec.googleRecoveryTracked || rec.googleTurnInterrupted) this.deps.store.patchSession(id,{googleRecoveryTracked:true,googleTurnInterrupted:undefined})
     if (!session.pending.size) this.status(id, session, 'running')
     // Sending another session/prompt on this native session steers the running response.
+    const turnModel = session.model
     this.deps.resumeReceipt?.(id,promptId,'submitted')
-    const reply = session.rpc.request<{ stopReason?: string; usage?: unknown }>('session/prompt', { sessionId: session.nativeId, prompt }, 0)
+    const reply = session.rpc.request<{ stopReason?: string; usage?: unknown; model?: unknown }>('session/prompt', { sessionId: session.nativeId, prompt }, 0)
     if (context) session.handoffInFlight = true
     const inboxIds = incoming.map(item=>item.id)
     for (const entry of inboxIds) session.inboxInFlight.add(entry)
-    const finished = this.finishTurn(id, session, promptId, reply, context, inboxIds,resumeRequest)
+    const finished = this.finishTurn(id, session, promptId, turnModel, reply, context, inboxIds, resumeRequest)
     session.turnTask = session.turnTask ? Promise.all([session.turnTask, finished]).then(() => {}) : finished
   }
 
@@ -915,6 +926,8 @@ export class Antigravity {
     session.firstPrompt = undefined
     session.firstAcknowledged = undefined
     session.lostPromptId = undefined
+    session.foregroundPrompts = 0
+    session.foregroundHasUsage = false
     session.tools.clear()
     session.toolNames.clear()
     session.toolMail.clear()
@@ -1001,12 +1014,20 @@ export class Antigravity {
     return tasks.length ? { count: tasks.length, tasks: tasks.slice(0, 20), lastSignalAt: Date.now() } : undefined
   }
 
+  private recordFallbackTurnUsage(id: string, promptId: string, steps: TranscriptSnapshot['steps'], turnStartStep: number, toInclusive: number | undefined, model: string): void {
+    const fallback = transcriptStepsTokens(steps, turnStartStep - 1, toInclusive, model)
+    if (!fallback || fallback.total <= 0) return
+    this.deps.store.recordTokenUsage(id, promptId, fallback)
+    this.items(id, [{ id: promptId, tokenUsage: fallback }, { id: `usage:turn:${promptId}`, kind: 'usage', wholeTurn: true, usage: fallback }])
+  }
+
   private afterForegroundTurn(
     id: string,
     session: LiveSession,
     foregroundText: string,
     acpTools: [string, ItemPatch][],
-    acpToolNames: Map<string, string>
+    acpToolNames: Map<string, string>,
+    fallbackUsage?: { promptId: string; model: string; turnStartStep: number }
   ): void {
     const reader = this.transcriptOf(session)
     if (reader) {
@@ -1014,6 +1035,7 @@ export class Antigravity {
       const snap = reader.snapshot()
       if (snap && snap !== 'unchanged') {
         const boundary = findForegroundBoundaryStep(snap.steps, session.turnStartStep, foregroundText)
+        if (fallbackUsage) this.recordFallbackTurnUsage(id, fallbackUsage.promptId, snap.steps, fallbackUsage.turnStartStep, boundary, fallbackUsage.model)
         session.foregroundEndStep = Math.max(session.foregroundEndStep, boundary)
         session.emittedThroughStep = Math.max(session.emittedThroughStep, boundary)
         this.applyTranscriptState(id, session, snap, false)
@@ -1141,7 +1163,7 @@ export class Antigravity {
     if (session.reactiveRunning) this.maybeReattachReactiveStream(id, session)
   }
 
-  private async finishTurn(id: string, session: LiveSession, promptId: string, prompt: Promise<{ stopReason?: string; usage?: unknown }>, context: string | undefined, inboxIds: string[],resumeRequest:boolean): Promise<void> {
+  private async finishTurn(id: string, session: LiveSession, promptId: string, model: string, prompt: Promise<{ stopReason?: string; usage?: unknown; model?: unknown }>, context: string | undefined, inboxIds: string[],resumeRequest:boolean): Promise<void> {
     let failure: Error | undefined
     try {
       const result = await prompt
@@ -1149,11 +1171,21 @@ export class Antigravity {
       if (result.stopReason === 'refusal') failure = new Error('Antigravity a refusé cette demande.')
       if (result.stopReason === 'max_tokens' || result.stopReason === 'max_turn_requests') failure = new Error('Antigravity a atteint la limite de ce tour.')
       const resumed=(result.stopReason==='end_turn' && !session.cancelled) || (session.firstPrompt===promptId && session.firstAcknowledged===true)
-      const tokenUsage = antigravityTokens(result.usage)
+      const usageModel = typeof result.model === 'string' && result.model ? result.model : model
+      const parsed = antigravityTokens(result.usage, usageModel)
+      const tokenUsage = parsed && parsed.total > 0 ? parsed : undefined
+      if (tokenUsage) {
+        session.foregroundHasUsage = true
+        this.deps.store.recordTokenUsage(id, promptId, tokenUsage)
+      }
       if (context && this.deps.store.session(id).handoffContext === context)
         this.deps.store.patchSession(id, { handoffContext: undefined })
       this.deps.mailbox?.included(id,inboxIds)
-      this.items(id, [...inboxIds.map(id=>({id,includedInPrompt:true})), { id: promptId, delivery: resumeRequest && !resumed?'unconfirmed':'sent', ...(tokenUsage ? { tokenUsage } : {}) }])
+      this.items(id, [
+        ...inboxIds.map(id=>({id,includedInPrompt:true})),
+        { id: promptId, delivery: resumeRequest && !resumed?'unconfirmed':'sent', ...(tokenUsage ? { tokenUsage } : {}) },
+        ...(tokenUsage ? [{ id: `usage:turn:${promptId}`, kind: 'usage' as const, wholeTurn: true, usage: tokenUsage }] : [])
+      ])
       if(resumeRequest)this.deps.resumeReceipt?.(id,promptId,resumed?'started':'uncertain')
     } catch (error) {
       if(resumeRequest)this.deps.resumeReceipt?.(id,promptId,'uncertain')
@@ -1190,6 +1222,8 @@ export class Antigravity {
       const lastPromptId = session.promptId
       const firstPrompt = session.firstPrompt
       const firstAcknowledged = session.firstAcknowledged
+      const fallbackUsage = !session.foregroundHasUsage && session.foregroundPrompts === 1
+        ? { promptId, model, turnStartStep: session.turnStartStep } : undefined
       const acpTools = [...session.tools.entries()]
       const acpToolNames = new Map(session.toolNames)
       const keepAlive = !wasCancelled && !wasFailed && !this.shuttingDown && !session.closing && !!session.rpc && this.sessions.get(id) === session
@@ -1202,6 +1236,14 @@ export class Antigravity {
       session.lastActivity = Date.now()
 
       if (!keepAlive) {
+        if (fallbackUsage) {
+          const reader = this.transcriptOf(session)
+          if (reader) {
+            reader.readSync()
+            const snap = reader.snapshot()
+            if (snap && snap !== 'unchanged') this.recordFallbackTurnUsage(id, fallbackUsage.promptId, snap.steps, fallbackUsage.turnStartStep, undefined, fallbackUsage.model)
+          }
+        }
         void this.closeSession(id, session, false)
         if(!wasCancelled && lostPromptId && lostPromptId===lastPromptId)
           this.deps.connectionLost?.(id,firstPrompt===lastPromptId && firstAcknowledged===true)
@@ -1215,7 +1257,7 @@ export class Antigravity {
       // Keep the ACP worker alive so background tasks, subagents and timers can finish and wake the agent.
       session.failed = false
       session.cancelled = false
-      this.afterForegroundTurn(id, session, foregroundText, acpTools, acpToolNames)
+      this.afterForegroundTurn(id, session, foregroundText, acpTools, acpToolNames, fallbackUsage)
       this.deps.store.patchSession(id, { lastActivityAt: Date.now(), googleTurnInterrupted: undefined })
       this.status(id, session, session.reactiveRunning ? 'running' : 'idle')
       this.event(id, { type: 'turn-done', isError: false })
@@ -1398,7 +1440,7 @@ export class Antigravity {
       ...(source.accountRouting ? { accountRouting: source.accountRouting } : {}),
       cwd: source.cwd,
       model: source.model, effort: source.effort, permissionMode: source.permissionMode, projectId: source.projectId,
-      title: `${source.title} (copie)`, createdAt: now, lastActivityAt: now,
+      title: `${source.title} (copie)`, tokenUsageByPrompt: this.deps.store.session(id).tokenUsageByPrompt, createdAt: now, lastActivityAt: now,
       handoffContext: context
     })
     this.deps.changed()

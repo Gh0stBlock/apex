@@ -53,4 +53,12 @@ describe('User-facing timeline and collapsed process', () => {
     expect(next[1]).not.toBe(first[1])
     expect(stabilizeTurns(next, conversationTurns(nextItems, true))).toBe(next)
   })
+  it('invalidates stabilized turn identity when usage model attribution changes with identical totals',()=>{
+    const plain={input:100,output:50,cacheRead:0,cacheWrite:0,total:150}
+    const attributed={...plain,byModel:{'gemini-4-neon':{...plain}}}
+    const before=stabilizeTurns([],conversationTurns([{...user,tokenUsage:plain}],false))
+    const after=stabilizeTurns(before,conversationTurns([{...user,tokenUsage:attributed}],false))
+    expect(after[0]).not.toBe(before[0])
+    expect(after[0].usage?.byModel).toEqual({'gemini-4-neon':plain})
+  })
 })

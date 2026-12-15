@@ -27,11 +27,13 @@ it('uses a local Monday calendar week across Sunday, year and DST boundaries',()
 it('prices all four API token categories without repricing them as the next selected model',()=>{
   expect(apiSpendEntry(id,now,usage(1e6,1e6,1e6,1e6),'abliterated-model-large-v2')).toMatchObject({amountUsd:4.1,unpricedTokens:0,partial:false})
   expect(apiSpendEntry(id,now,counts(1e6,1e6),'abliterated-model-large-v2')).toMatchObject({amountUsd:8,unpricedTokens:0,partial:false})
+  expect(apiSpendEntry(id,now,tokenWithModel(counts(1e6,1e6,1e6,1e6),'abliterated-model-large-flash-v2'))).toMatchObject({amountUsd:4.1,unpricedTokens:0,partial:false})
 })
 it('never charges native subscription tokens or invents an unknown API price',()=>{
-  const mixed=sumTokens([usage(),tokenWithModel(counts(2e6),'claude-opus-5-5'),tokenWithModel(counts(3e6),'abliterated-future')])!
-  expect(apiSpendEntry(id,now,mixed,model)).toMatchObject({amountUsd:1,unpricedTokens:5e6,partial:true})
+  const mixed=sumTokens([usage(),tokenWithModel(counts(2e6),'claude-opus-5-5'),tokenWithModel(counts(1e6),'gemini-4-neon'),tokenWithModel(counts(3e6),'abliterated-future')])!
+  expect(apiSpendEntry(id,now,mixed,model)).toMatchObject({amountUsd:1,unpricedTokens:6e6,partial:true})
   expect(apiSpendEntry(id,now,tokenWithModel(counts(1e6),'claude-opus-5-5'),model)).toMatchObject({amountUsd:0,unpricedTokens:1e6,partial:true})
+  expect(apiSpendEntry(id,now,tokenWithModel(counts(1e6),'gemini-4-neon'),model)).toMatchObject({amountUsd:0,unpricedTokens:1e6,partial:true})
 })
 it('rejects inconsistent and invalid counters including valid model rows inside invalid totals',()=>{
   for(const bad of [{...usage(),total:1},{...usage(),input:-1},{...usage(),input:NaN},{...usage(),byModel:{[model]:counts(2e6)}}]) {

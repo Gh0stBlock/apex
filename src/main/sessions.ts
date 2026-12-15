@@ -937,7 +937,8 @@ export class SessionManager {
     const prompt = r.outstanding.shift() ?? null
     const total = claudeModelTokens(m.modelUsage ?? m.model_usage)
     const fullTurn = total && r.modelUsageLast ? tokenDelta(total, r.modelUsageLast) : undefined
-    const mainTurn = claudeTokens(m.usage)
+    const streamedModels = [...new Set([...(r.streamingTotals?.values() ?? [])].flatMap(sample => Object.keys(sample.byModel ?? {})))]
+    const mainTurn = claudeTokens(m.usage, streamedModels.length === 1 ? streamedModels[0] : undefined)
     const usage = fullTurn && (fullTurn.total > 0 || !mainTurn?.total)
       ? {...fullTurn, includesSubagents: true}
       : mainTurn ? {...mainTurn, partial: true, includesSubagents: false} : undefined

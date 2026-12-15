@@ -233,6 +233,30 @@ describe('ChatGPT accounts', () => {
     expect(Object.values(t.store.session(id).tokenUsageByPrompt!)[0].total).toBe(2100)
     expect(Object.values(t.store.session(id).tokenUsageByPrompt!)[0].byModel?.['gpt-test']).toMatchObject({input:1000,output:100,cacheRead:1000,total:2100})
     expect((await t.codex.snapshot(id)).items.find(item=>item.kind==='user')).toMatchObject({tokenUsage:{total:2100}})
+    // If cumulative totals reset (e.g. compaction or reconnect), re-anchor instead of dropping usage.
+    t.server.notice('turn/completed',{threadId:'native-thread',turn:{id:'turn-1',status:'completed'}})
+    await t.codex.send(id,'Second turn after reset',[])
+    t.server.notice('thread/tokenUsage/updated',{threadId:'native-thread',turnId:'turn-2',tokenUsage:{total:{inputTokens:500,outputTokens:50,cachedInputTokens:200},last:{inputTokens:500,outputTokens:50,cachedInputTokens:200}}})
+    expect(Object.values(t.store.session(id).tokenUsageByPrompt!).at(-1)).toMatchObject({input:300,output:50,cacheRead:200,total:550,partial:true,byModel:{'gpt-test':{input:300,output:50,cacheRead:200,total:550}}})
+  })
+  it('records Codex turn usage even when turn/started notification is missed before tokenUsage/updated', async () => {
+    const t=setup()
+    await t.accounts.refresh(t.a.id)
+    t.server.autoComplete=false
+    const origCall=t.server.call.bind(t.server)
+    t.server.call=async(method:string,params?:any)=>{
+      if(method==='turn/start'){
+        t.server.calls.push({method,params})
+        return {turn:{id:'turn-no-started',status:'inProgress',model:'gpt-6.3-astra'}}
+      }
+      return origCall(method,params)
+    }
+    const id=await t.codex.startSession({cwd:t.dir,accountId:t.a.id,model:'gpt-test',effort:'xhigh',permissionMode:'bypassPermissions'},'No turn/started',[])
+    t.server.notice('thread/tokenUsage/updated',{threadId:'native-thread',turnId:'turn-no-started',tokenUsage:{total:{inputTokens:2000,outputTokens:300,cachedInputTokens:1000},last:{inputTokens:2000,outputTokens:300,cachedInputTokens:1000}}})
+    expect(Object.values(t.store.session(id).tokenUsageByPrompt!)[0]).toMatchObject({
+      input:1000,output:300,cacheRead:1000,total:2300,
+      byModel:{'gpt-6.3-astra':{input:1000,output:300,cacheRead:1000,total:2300}}
+    })
   })
   it('persists account order while retaining fresh metadata, new accounts and the default selection', () => {
     const t = setup()
