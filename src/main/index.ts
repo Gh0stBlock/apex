@@ -8,7 +8,7 @@ import { Antigravity, antigravityWorkspace } from './antigravity'
 import { AntigravityRpc, readGeminiUsage } from './antigravityRpc'
 import { antigravityProfile, isolatedGoogleAccount, isolatedGoogleIdentity, prepareMirrorHome, removeMirrorHome } from './antigravityProfiles'
 import { app, BrowserWindow, clipboard, ClipboardItem,dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {randomUUID} from 'node:crypto'
@@ -707,8 +707,8 @@ const updates=new LocalUpdates({dir:join(store.dir,'updates'),currentVersion:app
   const en=store.state.prefs.language==='en'
   const options={type:'question' as const,buttons:en?['Cancel','Pause and update']:['Annuler','Mettre en pause et installer'],defaultId:0,cancelId:0,
     message:en?`Install Apex ${version} and restart?`:`Installer Apex ${version} et redémarrer ?`,
-    detail:en?`${busy?`${busy} local conversation(s) or launches are active. `:''}All local responses and engine processes will stop for the update. History and saved text drafts are kept. Use Resume after restart to continue interrupted work. Unsent attachments must be added again. Already-started cloud jobs are independent.`:
-      `${busy?`${busy} conversation(s) ou lancement(s) locaux en cours. `:''}Toutes les réponses et tous les processus moteurs locaux seront arrêtés pour la mise à jour. L’historique et les brouillons texte enregistrés sont conservés. Après redémarrage, utilise Reprendre pour continuer le travail interrompu. Les pièces jointes non envoyées devront être ajoutées à nouveau. Les tâches cloud déjà lancées restent indépendantes.`}
+    detail:en?`${busy?`${busy} local conversation(s) or launches are active. `:''}All local responses and engine processes will stop for the update. History and saved text drafts are kept. Interrupted conversations resume by themselves after the restart (API-billed accounts wait in Interrupted). Unsent attachments must be added again. Already-started cloud jobs are independent.`:
+      `${busy?`${busy} conversation(s) ou lancement(s) locaux en cours. `:''}Toutes les réponses et tous les processus moteurs locaux seront arrêtés pour la mise à jour. L’historique et les brouillons texte enregistrés sont conservés. Après redémarrage, les conversations interrompues reprennent toutes seules (les comptes API facturés attendent dans Interrompues). Les pièces jointes non envoyées devront être ajoutées à nouveau. Les tâches cloud déjà lancées restent indépendantes.`}
   return (await messageBox(win,options)).response===1
 },quit:()=>app.quit(),changed:view=>emit({type:'updates',view})})
 recovery=new InterruptedWork({store,active:()=>engines.workingConversations(),context:id=>engines.recoveryContext(id),isArchived:id=>engines.summary(id)?.archived===true,send:(id,prompt,valid,interactive,messageId)=>engines.send(id,prompt,[],[],valid,false,interactive,messageId),changed:view=>emit({type:'recovery',view}),unavailable:conversationUnavailable})
@@ -726,6 +726,21 @@ function conversationUnavailable(id:string):{code:RecoveryReasonCode}|undefined 
   if(summary.archived) return {code:'archived'}
   if(engines.isSwitching(id) || engines.workingConversations().some(context=>context.id===id) || summary.status==='running' || summary.status==='starting' || summary.status==='waiting') return {code:'already_active'}
   return undefined
+}
+/**
+ * Conversations the last update interrupted resume by themselves once Apex runs the new version, before
+ * launch relaunches (which wait for this batch). API-billed accounts stay in Interrupted for a person.
+ */
+const AFTER_UPDATE_RESUME_DELAY_MS=1500
+let afterUpdateChecked=false
+function resumeAfterUpdate():void {
+  if(afterUpdateChecked)return
+  afterUpdateChecked=true
+  setTimeout(()=>{
+    if(quitting)return
+    const beat=previousHeartbeat()
+    void recovery?.resumeAfterUpdate(id=>!isApiAccount(accounts.get(engines.summary(id)?.accountId)),beat?.state==='updating'?beat.at:undefined)?.catch(()=>undefined)
+  },AFTER_UPDATE_RESUME_DELAY_MS)
 }
 const launchRelaunch=new LaunchRelaunch({store,unavailable:conversationUnavailable,
   apiBilled:id=>isApiAccount(accounts.get(engines.summary(id)?.accountId)),
@@ -1160,7 +1175,7 @@ handle('boot', async (): Promise<BootState> => {
   await accounts.bootstrap()
   await codexAccounts.bootstrap()
   await rescan(true)
-  if(!quitting){quotaResumes.start();void launchRelaunch.start()}
+  if(!quitting){quotaResumes.start();void launchRelaunch.start();resumeAfterUpdate()}
   try { writeFileSync(join(store.dir, 'runtime', 'health.json'), JSON.stringify({pid: process.pid, version: app.getVersion(), uiBootAt: new Date().toISOString()}), {mode: 0o600}) }
   catch { /* Optional local diagnostics must not prevent the UI from opening. */ }
   void accounts.refreshAllUsage()
@@ -2033,7 +2048,7 @@ function shutDown(): void {
   quotaResumes.dispose()
   limitManager?.dispose()
   githubBridge?.dispose()
-  recovery?.prepareQuit()
+  recovery?.prepareQuit(updates.pendingInstallVersion())
   remote?.dispose()
   accounts.dispose()
   recurrences.dispose()
@@ -2062,11 +2077,23 @@ function shutDown(): void {
   })
 }
 
+/** Last heartbeat of the previous Apex process, read once before this one overwrites it ("updating" = quit for an update). */
+let lastHeartbeat:{at:number;state:string}|null|undefined
+function previousHeartbeat():{at:number;state:string}|null {
+  if(lastHeartbeat!==undefined)return lastHeartbeat
+  try {
+    const raw=JSON.parse(readFileSync(join(app.getPath('userData'),'remote',HEARTBEAT_FILE),'utf8'))
+    lastHeartbeat=Number.isFinite(raw?.at) && typeof raw?.state==='string'?{at:raw.at*1000,state:raw.state}:null
+  } catch {lastHeartbeat=null}
+  return lastHeartbeat
+}
+
 /** Heartbeat + launchd watchdog (see watchdog.ts): restarts Apex if its main process freezes while iPhone access is on. */
 function startWatchdog(): void {
   if (!app.isPackaged || process.platform !== 'darwin' || heartbeat?.isRunning()) return
   const remoteDir = join(app.getPath('userData'), 'remote')
   try { mkdirSync(remoteDir, { recursive: true, mode: 0o700 }) } catch { /* The heartbeat write reports nothing either. */ }
+  previousHeartbeat()
   heartbeat = new MainHeartbeat(join(remoteDir, HEARTBEAT_FILE))
   heartbeat.start()
   const restart = takeWatchdogRestart(remoteDir)

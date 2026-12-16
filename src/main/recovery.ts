@@ -1,6 +1,7 @@
 import type {Store} from './store'
 import {randomUUID} from 'node:crypto'
 import {
+  RECOVERY_AFTER_UPDATE_MS,
   RECOVERY_EXPIRE_MS,
   RECOVERY_REASON_LABELS,
   RECOVERY_STALE_MS,
@@ -246,14 +247,40 @@ export class InterruptedWork {
     else this.emitView()
   }
 
-  /** Called only after quit confirmation, before native processes can lose their activity state. */
-  prepareQuit():void {
+  /**
+   * Called only after quit confirmation, before native processes can lose their activity state.
+   * For an update, the conversations it cleanly interrupts are remembered to resume on the new version.
+   */
+  prepareQuit(updateVersion?:string):void {
     this.sync();this.closing=true
-    const now=this.now()
+    const now=this.now(),interrupted:string[]=[]
     for(const entry of Object.values(this.records)) {
-      if(entry.phase==='working' || entry.phase==='resuming' || entry.phase==='submitted') {markInterrupted(entry);entry.at=now}
+      if(entry.phase==='working' || entry.phase==='resuming' || entry.phase==='submitted') {
+        markInterrupted(entry);entry.at=now
+        if(this.records[entry.id]?.phase==='pending') interrupted.push(entry.id)
+      }
     }
+    if(updateVersion && interrupted.length) this.deps.store.state.recoveryAfterUpdate={version:updateVersion,ids:interrupted,at:now}
     this.changed(true)
+  }
+
+  /**
+   * One shot per update: resumes the conversations an update interrupted, if Apex restarts within the window
+   * (on the new version, or on the old one when the install failed). Without a marker (the update came from a
+   * version that did not write one), `updateQuitAt` (the old process's "updating" heartbeat) identifies them.
+   * The marker is cleared before dispatch; uncertain or already handled conversations are never sent again.
+   */
+  resumeAfterUpdate(allowed:(id:string)=>boolean=()=>true,updateQuitAt?:number):Promise<RecoveryResult> | undefined {
+    const marker=this.deps.store.state.recoveryAfterUpdate
+    if(marker) {
+      delete this.deps.store.state.recoveryAfterUpdate
+      try {this.deps.store.flush()} catch {/* Resume still dedupes: each entry is persisted as resuming before its send. */}
+    }
+    const quitAt=marker?.at ?? updateQuitAt
+    if(quitAt===undefined || this.closing || this.batch || this.now()-quitAt>RECOVERY_AFTER_UPDATE_MS) return undefined
+    const candidates=marker?marker.ids:Object.values(this.records).filter(entry=>entry.at>=quitAt-2000 && entry.at<=quitAt+60_000).map(entry=>entry.id)
+    const ids=candidates.filter(id=>this.records[id]?.phase==='pending' && allowed(id))
+    return ids.length?this.resume(ids):undefined
   }
 
   /** Clears pending or uncertain markers when a conversation finishes a turn cleanly (runtime or shutdown). */

@@ -42,6 +42,52 @@ describe('Interrupted conversations',()=>{
     expect(restored.state.recovery?.['task-1'].phase).toBe('pending')
     restored.flush()
   })
+  it('resumes once after an update restart, only the conversations that update interrupted',async()=>{
+    const t=setup()
+    t.setActive(['task-3']);t.recovery.sync();t.stopAndReopen() // older interruption, left for a person
+    t.setActive(['task-0','task-1']);t.recovery.sync()
+    t.recovery.prepareQuit('0.5.200');t.setActive([])
+    const restored=new Store(t.store.dir)
+    expect(restored.state.recoveryAfterUpdate).toMatchObject({version:'0.5.200',ids:['task-0','task-1']})
+    restored.flush()
+    const reopened=new InterruptedWork(t.deps)
+    expect(t.send).not.toHaveBeenCalled()
+    expect(await reopened.resumeAfterUpdate()).toMatchObject({started:2,failed:0})
+    expect(t.send.mock.calls.map(call=>call[0]).sort()).toEqual(['task-0','task-1'])
+    expect(t.send.mock.calls[0][1]).toBe(RESUME_INTERRUPTED_PROMPT)
+    expect(reopened.view().conversations.map(entry=>entry.id)).toContain('task-3')
+    expect(reopened.resumeAfterUpdate()).toBeUndefined()
+    expect(t.store.state.recoveryAfterUpdate).toBeUndefined()
+    expect(t.send).toHaveBeenCalledTimes(2)
+  })
+  it('never resumes after a plain quit, an old marker or an excluded account',()=>{
+    const t=setup()
+    expect(t.recovery.resumeAfterUpdate()).toBeUndefined() // cold start: nothing recorded
+    t.setActive(['task-0','task-2']);t.recovery.sync();t.recovery.prepareQuit();t.setActive([])
+    expect(t.store.state.recoveryAfterUpdate).toBeUndefined()
+    const reopened=new InterruptedWork(t.deps)
+    expect(reopened.resumeAfterUpdate()).toBeUndefined()
+    t.store.state.recoveryAfterUpdate={version:'0.5.200',ids:['task-0'],at:Date.now()-31*60_000}
+    expect(reopened.resumeAfterUpdate()).toBeUndefined()
+    expect(t.store.state.recoveryAfterUpdate).toBeUndefined()
+    t.store.state.recoveryAfterUpdate={version:'0.5.200',ids:['task-0','task-2'],at:Date.now()}
+    expect(reopened.resumeAfterUpdate(()=>false)).toBeUndefined()
+    expect(reopened.resumeAfterUpdate(undefined,Date.now()-31*60_000)).toBeUndefined() // stale "updating" heartbeat
+    expect(t.send).not.toHaveBeenCalled()
+    expect(reopened.view().conversations.map(entry=>entry.status)).toEqual(['pending','pending'])
+  })
+  it('without a marker, resumes only what the old version interrupted at its "updating" quit',async()=>{
+    const t=setup()
+    t.setActive(['task-3']);t.recovery.sync();t.recovery.prepareQuit();t.setActive([])
+    t.store.state.recovery!['task-3'].at=Date.now()-10*60_000 // interrupted earlier, by something else
+    const before=new InterruptedWork(t.deps)
+    t.setActive(['task-0']);before.sync()
+    const quitAt=Date.now();before.prepareQuit();t.setActive([]) // an old version: no marker written
+    expect(t.store.state.recoveryAfterUpdate).toBeUndefined()
+    const reopened=new InterruptedWork(t.deps)
+    expect(await reopened.resumeAfterUpdate(undefined,quitAt)).toMatchObject({started:1})
+    expect(t.send.mock.calls.map(call=>call[0])).toEqual(['task-0'])
+  })
   it('recovers working markers after an unexpected close and treats in-flight dispatch as uncertain',()=>{
     const t=setup(2)
     const now=Date.now()

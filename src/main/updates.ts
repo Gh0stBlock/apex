@@ -153,6 +153,8 @@ export class LocalUpdates {
   private setPhase(phase:UpdatePhase):void {this.phase=phase;this.deps.changed(this.view())}
   /** A verified explicit update already has shutdown consent; do not ask again during before-quit. */
   hasPendingInstall():boolean {return !!this.armed}
+  /** Version an armed install restarts into, if any. */
+  pendingInstallVersion():string | undefined {return this.armed?.version}
   /** Only called after the app's quit decision and engine shutdown, never from a background check. */
   async launchHelper(script:string):Promise<void> {
     if(!this.armed) return

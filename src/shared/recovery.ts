@@ -21,6 +21,15 @@ export type RecoveryReasonCode = (typeof RECOVERY_REASON_CODES)[number]
 export type RecoveryDismissScope = 'all' | 'stale' | 'blocked'
 
 export const RECOVERY_STALE_MS = 24 * 3600_000
+/** Conversations an update interrupted resume by themselves if Apex restarts on that version within this window. */
+export const RECOVERY_AFTER_UPDATE_MS = 30 * 60_000
+export interface RecoveryAfterUpdate {version:string; ids:string[]; at:number}
+export function recoveryAfterUpdate(value:unknown):RecoveryAfterUpdate | undefined {
+  const marker=value as RecoveryAfterUpdate
+  if(!marker || typeof marker!=='object' || typeof marker.version!=='string' || marker.version.length>64 || !Number.isFinite(marker.at) || !Array.isArray(marker.ids)) return undefined
+  const ids=marker.ids.filter(id=>typeof id==='string' && id.length>0 && id.length<=256).slice(0,512)
+  return ids.length?{version:marker.version,ids,at:marker.at}:undefined
+}
 export const RECOVERY_EXPIRE_MS = 7 * 86_400_000
 
 export const RECOVERY_REASON_LABELS: Record<RecoveryReasonCode, [string, string]> = {

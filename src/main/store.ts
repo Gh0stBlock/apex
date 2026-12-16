@@ -19,7 +19,7 @@ import type {TokenUsage} from '../shared/tokenUsage'
 import {automaticTitle} from '../shared/titles'
 import {savedQuotaResumes,type QuotaResume} from './quotaResumes'
 import {savedLimitPauses,type LimitPause} from './limitManager'
-import {recoveryRecords, type RecoveryRecord} from '../shared/recovery'
+import {recoveryAfterUpdate, recoveryRecords, type RecoveryAfterUpdate, type RecoveryRecord} from '../shared/recovery'
 import {planSteps,type PlanStep} from '../shared/progress'
 import {conversationOrderKey,moveConversationOrder,sanitizeConversationOrders,type DropPlacement} from '../shared/conversationOrder'
 import {DEFAULT_SIDEBAR_WIDTH,storedSidebarWidth} from '../shared/sidebarSize'
@@ -108,6 +108,8 @@ export interface State {
   sessions: Record<string, SessionRecord>
   prefs: Prefs
   recovery?:Record<string,RecoveryRecord>
+  /** Conversations the last update interrupted, resumed once on the next launch of that version. */
+  recoveryAfterUpdate?:RecoveryAfterUpdate
   quotaResumes?:Record<string,QuotaResume>
   limitPauses?:Record<string,LimitPause>
   projects?:ApexProject[]
@@ -374,6 +376,7 @@ export class Store {
       apiSpending,
       sessions,
       recovery:recoveryRecords(raw.recovery),
+      recoveryAfterUpdate:recoveryAfterUpdate(raw.recoveryAfterUpdate),
       quotaResumes:savedQuotaResumes(raw.quotaResumes),
       limitPauses:savedLimitPauses(raw.limitPauses),
       launchRelaunch:savedLaunchRelaunchOutcomes(raw.launchRelaunch),

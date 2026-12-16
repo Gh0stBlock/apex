@@ -1,4 +1,3 @@
 [
-  "Expired Claude sign-in now shows a Reconnect banner in the conversation: one click reopens the browser sign-in for that account (with the sign-in code field if Claude asks for one), or switch to another connected Claude account, instead of only the raw CLI error.",
-  "Photos from an iPhone (24 or 48 megapixels) attach again on every provider: the Mac composer downsizes large images to 2000 px like the iPhone app, accepts files up to 40 MB (GIFs stay as-is, 5 MB max) and keeps small images untouched."
+  "Conversations interrupted by an update now resume by themselves after the restart: only those that update stopped, once, within 30 minutes, never on API-billed accounts (they stay in Interrupted). Active from the next update, already for this one when iPhone access is on."
 ]
