@@ -13,6 +13,7 @@ import { attentionText, doneText, errorText, type ConversationNotificationKind }
 import { existsSync,statSync } from 'node:fs'
 import {stat} from 'node:fs/promises'
 import { GUARDED_RULES } from '../shared/guard'
+import { isSignInError } from '../shared/authErrors'
 import {automaticTaskApproval} from '../shared/taskApprovals'
 import {promptWithProjectContext} from '../shared/projects'
 import { applyPatches,buildIndex,normalizeEntry } from '../shared/transcript'
@@ -974,7 +975,7 @@ export class SessionManager {
     } else if (!r.reservePausing && m.is_error && m.terminal_reason !== 'api_error' && typeof m.result === 'string' && m.result) {
       failure = m.result
       this.notice(r.id, 'error', m.result.slice(0, 600))
-      if (/Failed to authenticate|reached its time limit and cannot be renewed|claude auth login/i.test(m.result) && r.procAccountId) {
+      if (isSignInError(m.result) && r.procAccountId) {
         void this.deps.accounts.check(r.procAccountId).catch(() => undefined)
       }
     }

@@ -614,6 +614,19 @@ struct Checks {
         staleTurn.replace(with: page([tool("s1"), tool("s2")]))
         check(!staleTurn.hasTurnStart(atOrBefore: "s1"), "a cached prefix without the opening message still needs the backfill")
 
+        // Reader scroll: never left past the end of a conversation that shrank.
+        let atEnd = ReadingScroll.overshoot(offsetY: 2_000 + 90 - 900, contentHeight: 2_000, containerHeight: 900, insetTop: 60, insetBottom: 90)
+        check(atEnd == 0, "the furthest valid offset has no overshoot")
+        let shrunk = ReadingScroll.overshoot(offsetY: 1_190, contentHeight: 1_400, containerHeight: 900, insetTop: 60, insetBottom: 90)
+        check(shrunk == 600 && ReadingScroll.shouldRecover(overshoot: shrunk, idle: true), "a turn folding by 600 pt under the reader is recovered")
+        check(!ReadingScroll.shouldRecover(overshoot: shrunk, idle: false), "no recovery while the finger or a fling is moving")
+        check(!ReadingScroll.shouldRecover(overshoot: 12, idle: true), "a small bounce is left alone")
+        let short = ReadingScroll.overshoot(offsetY: -60, contentHeight: 300, containerHeight: 900, insetTop: 60, insetBottom: 90)
+        check(short == 0, "a conversation shorter than the screen is not past its end")
+        check(ReadingScroll.shouldStayPinned(wasAtBottom: true, isAtBottom: false, idle: true), "content growing under a pinned reader keeps following")
+        check(!ReadingScroll.shouldStayPinned(wasAtBottom: true, isAtBottom: false, idle: false), "a reader scrolling up is let go")
+        check(!ReadingScroll.shouldStayPinned(wasAtBottom: false, isAtBottom: false, idle: true), "a reader higher up is never pulled down")
+
         let restored = ConversationModel(id: "restored")
         restored.restore(CachedConversation(items: [user("cached", "hello")], status: "idle", outgoing: []))
         restored.apply([user("cached", "updated")])

@@ -30,6 +30,7 @@ import { Process } from './Process'
 import { ProjectMembership } from './ProjectsPage'
 import { ReleaseProgress } from './ReleaseProgress'
 import { ResumeInterrupted } from './ResumeInterrupted'
+import { SignInBanner } from './SignInBanner'
 import { useConversationScroll } from './useConversationScroll'
 import './design.css'
 import './github-bridge.css'
@@ -262,6 +263,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
           <BackgroundActivity state={background} sessionId={sessionId} canStop={activity.canStopLocal} />
           <CloudActivity sessionId={sessionId} />
           {conv?.limit && <LimitBanner sessionId={sessionId} limit={conv.limit} accounts={accounts} />}
+          {!conv?.limit && <SignInBanner sessionId={sessionId} account={account} accounts={accounts} items={conv?.items} working={working} />}
           {summary?.heldElsewhere && status === 'idle' && (
             <div className="banner held">
               <div className="banner-text">

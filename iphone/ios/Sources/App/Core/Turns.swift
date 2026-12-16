@@ -99,3 +99,23 @@ struct Turn: Identifiable, Equatable {
         return nil
     }
 }
+
+/// Scroll decisions of the conversation reader, kept pure so they are tested without a screen.
+enum ReadingScroll {
+    /// Blank space below the conversation's end: how far the offset sits past the furthest valid one.
+    /// Positive after the content shrank (a finished turn folding, a draft replaced by its message)
+    /// while the reader was not pinned to the bottom, which left an empty screen above nothing.
+    static func overshoot(offsetY: CGFloat, contentHeight: CGFloat, containerHeight: CGFloat,
+                          insetTop: CGFloat, insetBottom: CGFloat) -> CGFloat {
+        offsetY - max(-insetTop, contentHeight + insetBottom - containerHeight)
+    }
+
+    /// Show the end again, unless the finger or a fling is still moving (rubber-banding is normal).
+    static func shouldRecover(overshoot: CGFloat, idle: Bool) -> Bool { idle && overshoot > 24 }
+
+    /// Content grew or the viewport shrank (keyboard) under a reader pinned to the bottom who did
+    /// not scroll: keep following the latest message instead of silently letting go.
+    static func shouldStayPinned(wasAtBottom: Bool, isAtBottom: Bool, idle: Bool) -> Bool {
+        wasAtBottom && !isAtBottom && idle
+    }
+}

@@ -4,10 +4,10 @@
 
 import SwiftUI
 
-private struct ReadingGeometry: Equatable { var y: CGFloat = 0; var height: CGFloat = 0; var viewport: CGFloat = 0 }
+private struct ReadingGeometry: Equatable { var y: CGFloat = 0; var height: CGFloat = 0; var viewport: CGFloat = 0; var overshoot: CGFloat = 0 }
 private struct ReadingAnchor: Equatable { var geometry: ReadingGeometry; var revision: Int }
 /// Holds high-frequency scroll metrics outside SwiftUI state so 120 Hz scrolling never invalidates the view tree.
-private final class ScrollTracker { var geometry = ReadingGeometry(); var historyRevision: Int? }
+private final class ScrollTracker { var geometry = ReadingGeometry(); var historyRevision: Int?; var phase: ScrollPhase = .idle }
 
 /// "Updating…" over the bottom of the conversation while its fresh page is on the way (e.g. just
 /// opened from a notification), so a missing latest reply reads as coming. Appears only when the wait
@@ -152,7 +152,10 @@ struct ConversationView: View {
                     .defaultScrollAnchor(.bottom, for: .initialOffset)
                     .defaultScrollAnchor(atBottom && olderAnchor == nil ? .bottom : .top, for: .sizeChanges)
                     .onScrollGeometryChange(for: ReadingGeometry.self) { geo in
-                        ReadingGeometry(y: geo.contentOffset.y + geo.contentInsets.top, height: geo.contentSize.height, viewport: geo.containerSize.height)
+                        ReadingGeometry(y: geo.contentOffset.y + geo.contentInsets.top, height: geo.contentSize.height, viewport: geo.containerSize.height,
+                                        overshoot: ReadingScroll.overshoot(offsetY: geo.contentOffset.y, contentHeight: geo.contentSize.height,
+                                                                           containerHeight: geo.containerSize.height,
+                                                                           insetTop: geo.contentInsets.top, insetBottom: geo.contentInsets.bottom))
                     } action: { _, next in
                         let previous = tracker.geometry
                         tracker.geometry = next
@@ -169,9 +172,24 @@ struct ConversationView: View {
                             position.scrollTo(y: max(0, previous.y + next.height - previous.height))
                             return
                         }
+                        let idle = tracker.phase == .idle
+                        if ReadingScroll.shouldRecover(overshoot: next.overshoot, idle: idle) {
+                            showLatest(afterOvershoot: next.overshoot)
+                            return
+                        }
                         let nextAtBottom = next.y + next.viewport >= next.height - 80
+                        if olderAnchor == nil, ReadingScroll.shouldStayPinned(wasAtBottom: atBottom, isAtBottom: nextAtBottom, idle: idle) {
+                            position.scrollTo(edge: .bottom)
+                            return
+                        }
                         if nextAtBottom != atBottom { atBottom = nextAtBottom }
                         model.scrollY = next.y; model.followsLatest = nextAtBottom
+                    }
+                    .onScrollPhaseChange { _, phase in
+                        tracker.phase = phase
+                        if ReadingScroll.shouldRecover(overshoot: tracker.geometry.overshoot, idle: phase == .idle) {
+                            showLatest(afterOvershoot: tracker.geometry.overshoot)
+                        }
                     }
                     .onAppear {
                         atBottom = model.followsLatest
@@ -185,6 +203,16 @@ struct ConversationView: View {
                     .onChange(of: model.outgoing.count) { old, new in
                         guard new > old else { return }
                         withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                    }
+                    // Diagnostics: where the reader stands once a finished turn has folded its process
+                    // into the final answer, the moment the screen used to go blank.
+                    .onChange(of: model.isWorking) { was, now in
+                        guard was, !now else { return }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(700))
+                            let g = tracker.geometry
+                            store.note("scroll after turn: height \(Int(g.height)), offset \(Int(g.y)), view \(Int(g.viewport)), past end \(Int(g.overshoot)), following \(atBottom)")
+                        }
                     }
                     .refreshable { await store.loadFirstPage(model.id) }
 
@@ -237,6 +265,13 @@ struct ConversationView: View {
                 if let fresh = try? await store.fundingApprovals(model.id) { funding = fresh }
             }
         }
+    }
+
+    /// The screen sat past the conversation's end (blank until scrolled back up): show the latest again.
+    private func showLatest(afterOvershoot overshoot: CGFloat) {
+        olderAnchor = nil; atBottom = true; model.followsLatest = true
+        position.scrollTo(edge: .bottom)
+        store.note("scroll: \(Int(overshoot)) pt past the end, back to latest")
     }
 
     private func findBar(matches: [String], proxy: ScrollViewProxy) -> some View {

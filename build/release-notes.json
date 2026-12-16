@@ -1,5 +1,4 @@
 [
-  "Estimate API token costs across Google Antigravity (Gemini), OpenAI/Codex, Claude and Abliteration with official Standard API USD rates checked December 15, 2026.",
-  "Capture per-model usage reliably on Antigravity turns (including transcript fallback and reactive steps), Codex counter resets and Claude single-model fallbacks.",
-  "Show the Google AI pricing source link and clear unpriced-model notices instead of guessing undocumented rates."
+  "Expired Claude sign-in now shows a Reconnect banner in the conversation: one click reopens the browser sign-in for that account (with the sign-in code field if Claude asks for one), or switch to another connected Claude account, instead of only the raw CLI error.",
+  "Photos from an iPhone (24 or 48 megapixels) attach again on every provider: the Mac composer downsizes large images to 2000 px like the iPhone app, accepts files up to 40 MB (GIFs stay as-is, 5 MB max) and keeps small images untouched."
 ]
