@@ -39,9 +39,8 @@ export function SignInBanner({ sessionId, account, accounts, items, working }: {
   return (
     <div className="banner limit sign-in-banner" role="alert">
       <div className="banner-text">
-        <strong>{account.letter} · {account.label} · {t('connexion Claude expirée', 'Claude sign-in expired')}</strong>
+        <strong>{account.label} · {t('connexion Claude expirée', 'Claude sign-in expired')}</strong>
         <div className="muted small">{t('Claude limite la durée d’une connexion. Reconnecte ce compte dans le navigateur, puis renvoie ton message.', 'Claude caps how long a sign-in lasts. Reconnect this account in the browser, then send your message again.')}</div>
-        <AccountLoginHelp account={account} />
       </div>
       <div className="banner-actions">
         <button type="button" className="btn primary" disabled={account.loginPending} onClick={reconnect}>
@@ -49,6 +48,7 @@ export function SignInBanner({ sessionId, account, accounts, items, working }: {
         </button>
         {others.map(a => <button type="button" key={a.id} className="btn" onClick={() => void continueOn(sessionId, a.id)}><Badge account={a} size={15} /> {t('Passer sur', 'Switch to')} {a.label}</button>)}
       </div>
+      <AccountLoginHelp account={account} />
     </div>
   )
 }

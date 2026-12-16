@@ -1,3 +1,3 @@
 [
-  "Conversations interrupted by an update now resume by themselves after the restart: only those that update stopped, once, within 30 minutes, never on API-billed accounts (they stay in Interrupted). Active from the next update, already for this one when iPhone access is on."
+  "Fixed the expired Claude sign-in banner layout: the explanation no longer collapses into a narrow column when several accounts are offered; buttons and sign-in help now sit below it. Banners with many buttons wrap them onto a new line."
 ]
