@@ -570,7 +570,7 @@ export class Antigravity {
       title: rec.title ?? rec.autoTitle ?? titleFromPrompt(rec.firstPrompt ?? 'Antigravity'),
       cwd: rec.cwd ?? '', model: rec.model, effort: rec.effort, permissionMode: mode, pendingConfiguration: !!active && this.isForegroundBusy(active) && settingsChanged(active, rec, mode), projectId: rec.projectId,
       googleResume: rec.antigravitySessionId ? (!rec.googleRecoveryTracked || rec.googleTurnInterrupted ? 'suggested' : 'available') : undefined,
-      pinned: rec.pinned === true, archived: rec.archived === true, unread: rec.unread === true,
+      pinned: rec.pinned === true, ...(rec.pinnedInFolder ? { pinnedInFolder: true } : {}), archived: rec.archived === true, unread: rec.unread === true,
       categoryOverride: isConversationFolder(rec.categoryOverride, this.deps.store.state.prefs.customFolders) ? rec.categoryOverride : undefined,
       createdAt: rec.createdAt, lastActivityAt: rec.lastActivityAt ?? 0,
       heldElsewhere: false, hasTranscript: this.deps.journal.has(id)

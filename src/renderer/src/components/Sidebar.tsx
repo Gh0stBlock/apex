@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { activityCounts, conversationActivity } from '../../../shared/activity'
 import { categoryAttention } from '../../../shared/attention'
 import { categoryGroups, conversationFolder, conversationFolderLabel, conversationFolders, isCustomFolderId, type ConversationFolder, type ConversationFolderId } from '../../../shared/categories'
-import { activeFirstConversations, conversationOrderKey, orderedConversations, sameConversationFolder } from '../../../shared/conversationOrder'
+import { activeFirstConversations, conversationOrderKey, folderPinnedFirst, orderedConversations, sameConversationFolder } from '../../../shared/conversationOrder'
 import { conversationSearchText, matchesConversationSearch } from '../../../shared/conversationSearch'
 import { canGroupConversation, coordinationDescendants, coordinationTree, organizerIsExpanded } from '../../../shared/coordination'
 import { isModuleEnabled } from '../../../shared/modules'
@@ -212,7 +212,7 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
       pinned: activeFirstConversations(orderedConversations(grouped.pinned, orders?.[conversationOrderKey('pinned', showArchived)]), working).filter(matches),
       categories: grouped.categories.filter(c => !organizerPrefs.hideEmptySystemFolders || isCustomFolderId(c.id) || c.sessions.length > 0).map(c => {
         const order = orders?.[conversationOrderKey(c.id, showArchived)], members = new Set(c.sessions.map(s => s.id))
-        return { ...c, working: c.sessions.some(working), manual: order?.some(id => members.has(id)) ?? false, sessions: activeFirstConversations(orderedConversations(c.sessions, order), working).filter(matches) }
+        return { ...c, working: c.sessions.some(working), manual: order?.some(id => members.has(id)) ?? false, sessions: folderPinnedFirst(activeFirstConversations(orderedConversations(c.sessions, order), working)).filter(matches) }
       })
     }
   }, [visible, query, showArchived, language, orders, workingIds, tree, descendants, customFolders, organizerPrefs.hideEmptySystemFolders])
@@ -278,7 +278,9 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
     const name = active ? (active.title.length > 36 ? `${active.title.slice(0, 35).trimEnd()}…` : active.title) : ''
     const runErr = (p: Promise<unknown>) => void p.catch(e => toast(errorText(e)))
     return [
-      { label: t(s.pinned ? 'Désépingler' : 'Épingler'), onSelect: () => void updateSession(s.id, { pinned: !s.pinned }) },
+      { label: t(s.pinned ? 'Désépingler' : 'Épingler'), onSelect: () => void updateSession(s.id, s.pinned ? { pinned: false } : { pinned: true, pinnedInFolder: false }) },
+      // Pinned inside its folder (or its group): stays where it is, at the top, instead of the global Pinned section.
+      ...(s.pinned ? [] : [{ label: s.pinnedInFolder ? t(s.coordinatorId ? 'Désépingler du groupe' : 'Désépingler du dossier', s.coordinatorId ? 'Unpin from group' : 'Unpin from folder') : t(s.coordinatorId ? 'Épingler en haut du groupe' : 'Épingler en haut du dossier', s.coordinatorId ? 'Pin to top of group' : 'Pin to top of folder'), onSelect: () => void updateSession(s.id, { pinnedInFolder: !s.pinnedInFolder }) }]),
       { label: t(unread[s.id] ? 'Marquer comme lu' : 'Marquer comme non lu', unread[s.id] ? 'Mark as read' : 'Mark as unread'), onSelect: () => runErr(api.setUnread(s.id, !unread[s.id])) },
       { label: t('Renommer'), onSelect: () => setRenaming(s.id) },
       { label: `${s.launchRelaunch ? '✓ ' : ''}${t('Relancer à chaque ouverture d’Apex', 'Relaunch every time Apex opens')}`, onSelect: () => runErr(api.setLaunchRelaunch(s.id, !s.launchRelaunch).then(() => toast(s.launchRelaunch ? t('Relance automatique désactivée.', 'Automatic relaunch turned off.') : t('Apex relancera cette conversation à chaque ouverture.', 'Apex will relaunch this conversation every time it opens.')))) },
@@ -335,7 +337,7 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
 
   const rows = (list: SessionSummary[], peers?: SessionSummary[]): ReactElement[] => list.flatMap(s => {
     const membersInOrder = tree.children.get(s.id) ?? [], groupOrder = orders?.[conversationOrderKey(`group:${s.id}`, showArchived)]
-    const children = (groupOrder ? orderedConversations(membersInOrder, groupOrder) : membersInOrder).filter(child => !query || matchesSelf(s) || [child, ...(descendants.get(child.id) ?? [])].some(matchesSelf))
+    const children = folderPinnedFirst(groupOrder ? orderedConversations(membersInOrder, groupOrder) : membersInOrder).filter(child => !query || matchesSelf(s) || [child, ...(descendants.get(child.id) ?? [])].some(matchesSelf))
     const open = !!children.length && organizerOpen(s.id)
     return [row(s, peers, buildGroup(s, open, () => void setOrganizerExpanded(s.id, !open))), ...(open ? [<div key={`group:${s.id}`} id={`organizer-group-${s.id}`} className="organizer-children" role="group" aria-label={`${t('Conversations rangées sous', 'Conversations grouped under')} ${s.title}`}>{rows(children)}</div>] : [])]
   })
@@ -443,9 +445,11 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
             {groups.categories.map(category => {
               const key = conversationOrderKey(category.id, showArchived), limit = shownByCategory[key] ?? CATEGORY_PAGE
               const shown = search.trim() ? category.sessions : category.sessions.slice(0, limit)
-              const working = shown.filter(s => workingIds.has(s.id)), resting = shown.filter(s => !workingIds.has(s.id))
+              const pinnedHere = shown.filter(s => s.pinnedInFolder), unpinned = shown.filter(s => !s.pinnedInFolder)
+              const working = unpinned.filter(s => workingIds.has(s.id)), resting = unpinned.filter(s => !workingIds.has(s.id))
               // Keep one flat keyed row list: promotion/completion moves existing DOM nodes, not remounts.
               const conversationRows = [
+                ...(pinnedHere.length ? [<h4 key="time:pinned" className="category-time-heading"><IconPin width={10} height={10} aria-hidden="true" /> {t('Épinglées', 'Pinned')}</h4>, ...rows(pinnedHere, pinnedHere)] : []),
                 ...(working.length ? [<h4 key="time:working" className="category-time-heading">{t('En cours', 'In progress')}</h4>, ...rows(working, working)] : []),
                 ...(category.manual ? rows(resting, resting) : groupSessions(resting).flatMap(g => [<h4 key={`time:${g.key}`} className="category-time-heading">{g.label}</h4>, ...rows(g.sessions, resting)]))
               ]

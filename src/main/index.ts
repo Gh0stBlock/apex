@@ -1884,6 +1884,7 @@ function sanitizePatch(p: SessionPatch): SessionPatch {
   }
   if (typeof p.title === 'string') out.title = p.title.trim().slice(0, 200) || undefined
   if (typeof p.pinned === 'boolean') out.pinned = p.pinned
+  if (typeof p.pinnedInFolder === 'boolean') out.pinnedInFolder = p.pinnedInFolder
   if (typeof p.archived === 'boolean') out.archived = p.archived
   if (typeof p.accountId === 'string') out.accountId = p.accountId
   if (p.accountRouting === 'auto' || p.accountRouting === 'manual') out.accountRouting = p.accountRouting

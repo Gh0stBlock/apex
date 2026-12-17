@@ -33,6 +33,13 @@ export function orderedConversations<T extends {id:string;lastActivityAt:number}
   return [...recent.filter(session=>!rank.has(session.id)),...recent.filter(session=>rank.has(session.id)).sort((a,b)=>rank.get(a.id)!-rank.get(b.id)!)]
 }
 
+/** Conversations pinned in their folder or group come first; each bucket keeps its order. */
+export function folderPinnedFirst<T extends {pinnedInFolder?:boolean}>(sessions:readonly T[]):T[] {
+  const pinned:T[]=[],rest:T[]=[]
+  for(const session of sessions)(session.pinnedInFolder?pinned:rest).push(session)
+  return pinned.length?[...pinned,...rest]:sessions.slice()
+}
+
 /** Live work takes precedence over manual/date order, without shuffling either bucket on every signal. */
 export function activeFirstConversations<T>(sessions:readonly T[],active:(session:T)=>boolean):T[] {
   const working:T[]=[],resting:T[]=[]

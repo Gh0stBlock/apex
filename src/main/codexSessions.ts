@@ -235,7 +235,7 @@ export class CodexSessions {
       id, provider: 'codex', accountId, title: rec.title ?? native?.name ?? rec.autoTitle ?? (rec.autoTitlePending ? 'Nouvelle conversation' : rec.firstPrompt ? titleFromPrompt(rec.firstPrompt) : titleFromPrompt(native?.preview ?? 'Conversation Codex')),
       ...(runtime?.limit?{limit:{accountId,resetsAt:runtime.limit.resetsAt,model:runtime.limit.model}}:{}),
       cwd: rec.cwd ?? native?.cwd ?? '', model,effort,permissionMode:mode,
-      pinned: rec.pinned ?? false, archived: rec.archived ?? external?.archived ?? false,
+      pinned: rec.pinned ?? false, ...(rec.pinnedInFolder ? { pinnedInFolder: true } : {}), archived: rec.archived ?? external?.archived ?? false,
       categoryOverride: isConversationFolder(rec.categoryOverride,this.deps.store.state.prefs.customFolders) ? rec.categoryOverride : undefined,
       createdAt: rec.createdAt ?? (native?.createdAt ? native.createdAt * 1000 : undefined),
       lastActivityAt: Math.max(rec.lastActivityAt ?? 0, (native?.updatedAt ?? 0) * 1000),

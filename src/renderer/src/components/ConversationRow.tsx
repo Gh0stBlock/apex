@@ -160,7 +160,7 @@ export const ConversationRow = memo(function ConversationRow({
           {!busy && !activity.attention && unread && <span className="dot unread" title={t('Nouvelle réponse', 'New reply')} />}
           {s.heldElsewhere && !busy && <span className="held" title={t('Ouverte dans une autre app', 'Open in another app')}>●</span>}
           {s.launchRelaunch && !busy && <span className="row-relaunch" title={t('Relancée à chaque ouverture d’Apex', 'Relaunched every time Apex opens')}>↻</span>}
-          {s.pinned && !busy && <IconPin className="pin" width={12} height={12} />}
+          {(s.pinned || s.pinnedInFolder) && !busy && <IconPin className="pin" width={12} height={12} />}
           <span className="row-folder">{folderName(s.cwd)}</span>
           <button type="button" className="row-more" title={t('Actions', 'Actions')} aria-label={`${t('Actions', 'Actions')} : ${s.title}`} aria-haspopup="menu"
             onClick={e => { e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); onMenu(r.left, r.bottom + 4) }}>⋯</button>

@@ -97,6 +97,27 @@ it('promotes a folded organizer for active descendants while preserving explicit
   mocks.state.statuses={'active-child':'idle'}
   await render();expect(rows()).toEqual(['done','organizer','first-child','active-child'])
 })
+it('keeps conversations pinned in a folder or group at its top, above live work and a manual order',async()=>{
+  mocks.state.sessions=[session('recent'),session('work',{status:'running'}),session('fav-old',{pinnedInFolder:true,lastActivityAt:now-30*day}),session('global',{pinned:true}),
+    session('organizer',{lastActivityAt:now-40*day}),session('child-a',{coordinatorId:'organizer',createdAt:1}),session('child-fav',{coordinatorId:'organizer',createdAt:2,pinnedInFolder:true})]
+  mocks.state.prefs={language:'en',conversationOrders:{'active:dev':['recent','organizer','work','fav-old']},expandedOrganizers:['organizer']}
+  await render()
+  expect(rows()).toEqual(['fav-old','work','recent','organizer','child-fav','child-a'])
+  expect(rows('.pinned-group')).toEqual(['global'])
+  expect(dom.host.querySelector('[data-category="dev"] .category-time-heading')?.textContent).toContain('Pinned')
+  expect(dom.host.querySelector('[data-session-id="fav-old"] .pin')).not.toBeNull()
+  mocks.update.mockReset()
+  await act(async()=>dom.host.querySelector<HTMLButtonElement>('[data-session-id="recent"] .row-more')!.click())
+  const item=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(b=>b.textContent?.trim()===label)
+  await act(async()=>item('Pin to top of folder')!.click())
+  expect(mocks.update).toHaveBeenCalledWith('recent',{pinnedInFolder:true})
+  await act(async()=>dom.host.querySelector<HTMLButtonElement>('[data-session-id="fav-old"] .row-more')!.click())
+  expect(item('Unpin from folder')).toBeTruthy()
+  await act(async()=>item('Épingler')!.click()) // the global pin (French source label under this mock)
+  expect(mocks.update).toHaveBeenLastCalledWith('fav-old',{pinned:true,pinnedInFolder:false})
+  await act(async()=>dom.host.querySelector<HTMLButtonElement>('[data-session-id="child-a"] .row-more')!.click())
+  expect(item('Pin to top of group')).toBeTruthy()
+})
 it('uses confirmed background/switching activity without promoting waiting-only or disconnected work as running',async()=>{
   mocks.state.sessions=[session('done'),session('waiting',{status:'waiting',lastActivityAt:now-1}),session('disconnected',{lastActivityAt:now-2,background:{count:2,tasks:[],unconfirmed:true}}),session('background',{status:'error',lastActivityAt:now-10}),session('switching',{transition:'switching',lastActivityAt:now-9})]
   mocks.state.backgrounds={background:{count:1,tasks:[]}}

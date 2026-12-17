@@ -80,6 +80,7 @@ export interface SessionRecord {
   autoTitle?: string
   autoTitlePending?: boolean
   pinned?: boolean
+  pinnedInFolder?: boolean
   categoryOverride?: ConversationFolderId | null
   archived?: boolean
   accountId?: string

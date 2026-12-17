@@ -324,6 +324,7 @@ export class Catalog {
       effort: rec?.effort ?? prefs.defaultEffort,
       permissionMode: rec?.permissionMode ?? prefs.defaultMode,
       pinned: rec?.pinned ?? d?.starred ?? false,
+      ...(rec?.pinnedInFolder ? { pinnedInFolder: true } : {}),
       categoryOverride: isConversationFolder(rec?.categoryOverride,this.deps.store.state.prefs.customFolders) ? rec.categoryOverride : undefined,
       archived: rec?.archived ?? d?.archived ?? isTempCwd(cwd),
       lastActivityAt: Math.max(rec?.lastActivityAt ?? 0, d?.lastActivityAt ?? 0, t?.mtimeMs ?? 0, rec?.createdAt ?? 0),

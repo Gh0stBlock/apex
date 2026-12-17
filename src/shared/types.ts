@@ -200,6 +200,8 @@ export interface SessionSummary {
   effort?: Effort
   permissionMode?: PermissionMode
   pinned: boolean
+  /** Kept at the top of its own folder or group instead of the global Pinned section. */
+  pinnedInFolder?: boolean
   categoryOverride?: ConversationFolderId
   archived: boolean
   lastActivityAt: number
@@ -341,6 +343,7 @@ export interface SessionPatch {
   categoryOverride?: ConversationFolderId | null
   title?: string
   pinned?: boolean
+  pinnedInFolder?: boolean
   archived?: boolean
   accountId?: string
   accountRouting?: AccountRouting

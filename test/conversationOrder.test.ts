@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,describe,expect,it} from 'vitest'
 import {Store} from '../src/main/store'
-import {conversationDropPlacement,moveConversationOrder,orderedConversations,sameConversationFolder,sanitizeConversationOrders,type ConversationOrders} from '../src/shared/conversationOrder'
+import {conversationDropPlacement,folderPinnedFirst,moveConversationOrder,orderedConversations,sameConversationFolder,sanitizeConversationOrders,type ConversationOrders} from '../src/shared/conversationOrder'
 import type {SessionSummary} from '../src/shared/types'
 
 const session=(id:string,lastActivityAt:number,patch:Partial<SessionSummary>={}):SessionSummary=>({id,title:id,cwd:'/work',accountId:'a',pinned:false,archived:false,lastActivityAt,source:'relais',hasTranscript:true,status:'idle',heldElsewhere:false,categoryOverride:'operation',...patch})
@@ -122,6 +122,13 @@ describe('Durable folder conversation order',()=>{
     for(const geometry of [[NaN,100,30],[100,100,0],[100,100,-30],[99,100,30],[131,100,30],[100,Infinity,30]]) {
       expect(conversationDropPlacement(...geometry as [number,number,number])).toBeNull()
     }
+  })
+  it('puts folder pins first without reordering either bucket, and copies an unpinned list',()=>{
+    const rows=[{id:'a'},{id:'b',pinnedInFolder:true},{id:'c'},{id:'d',pinnedInFolder:true}]
+    expect(folderPinnedFirst(rows).map(row=>row.id)).toEqual(['b','d','a','c'])
+    const plain:{id:string;pinnedInFolder?:boolean}[]=[{id:'a'},{id:'b'}],copy=folderPinnedFirst(plain)
+    expect(copy).toEqual(plain);expect(copy).not.toBe(plain)
+    expect(folderPinnedFirst([])).toEqual([])
   })
   it('removes a manually grouped conversation from root ordering without changing other positions',()=>{
     const store=create()
