@@ -5,7 +5,7 @@ export function browserUrl(input: string): string {
   let address = value
   if (!/^[a-z][a-z\d+.-]*:/i.test(address) || /^localhost(:|\/|$)/i.test(address) || /^127\.0\.0\.1(:|\/|$)/.test(address)) {
     address = /\s/.test(address) || !/[.:/]/.test(address)
-      ? `https://duckduckgo.com/?q=${encodeURIComponent(address)}`
+      ? `https://www.google.com/search?q=${encodeURIComponent(address)}`
       : /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(address) ? `http://${address}` : `https://${address}`
   }
   const url = new URL(address)

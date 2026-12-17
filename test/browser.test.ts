@@ -10,6 +10,8 @@ describe('Integrated browser boundaries', () => {
     expect(browserUrl('example.com')).toBe('https://example.com/')
     expect(browserUrl('localhost:3000')).toBe('http://localhost:3000/')
     expect(browserUrl('127.0.0.1:5000/test')).toBe('http://127.0.0.1:5000/test')
+    expect(browserUrl('riigihanked')).toBe('https://www.google.com/search?q=riigihanked')
+    expect(browserUrl('café & thé')).toBe('https://www.google.com/search?q=caf%C3%A9%20%26%20th%C3%A9')
     for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'openai://x', 'https://user:secret@example.com']) expect(() => browserUrl(url)).toThrow()
   })
 
