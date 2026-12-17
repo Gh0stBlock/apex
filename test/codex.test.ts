@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it,vi } from 'vitest'
 import { CodexAccounts, codexUsage } from '../src/main/codexAccounts'
+import { accountModel, newestAstra } from '../src/shared/accountModels'
 import { CODEX_FULL_LISTING_MS, CodexSessions } from '../src/main/codexSessions'
 import { CodexRejected } from '../src/main/codexRpc'
 import { Engines } from '../src/main/engines'
@@ -350,6 +351,14 @@ describe('ChatGPT accounts', () => {
     await t.accounts.refresh(t.a.id)
     expect(t.store.account(t.a.id)?.models?.map(model=>model.value)).toEqual(['gpt-test','gpt-future'])
     expect(t.store.session('keep-model').model).toBe('gpt-test');expect(t.events).toEqual([])
+  })
+  it('defaults a ChatGPT account to its newest Astra model',()=>{
+    const models=['gpt-6.2-sol','gpt-6-astra','gpt-6.3-astra','gpt-6.2-astra'].map(value=>({value,label:value}))
+    expect(newestAstra(models)).toBe('gpt-6.3-astra')
+    expect(newestAstra([...models,{value:'gpt-6.10-astra'}])).toBe('gpt-6.10-astra')
+    expect(newestAstra([{value:'gpt-6.2-sol'}])).toBeUndefined()
+    expect(accountModel({provider:'codex',defaultModel:'gpt-6.2-astra',models} as any)).toBe('gpt-6.3-astra')
+    expect(accountModel({provider:'codex',defaultModel:'gpt-6.2-sol',models:[{value:'gpt-6.2-sol',label:''}]} as any)).toBe('gpt-6.2-sol')
   })
   it('prefers available Astra across catalog pages and keeps an explicit conversation model',async()=>{
     const t=setup(),call=t.server.call.bind(t.server)

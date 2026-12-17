@@ -1,3 +1,3 @@
 [
-  "Pin a conversation inside its folder or group: the new 'Pin to top of folder' (or 'of group') menu action keeps it in place, listed first under a Pinned heading, while the existing Pin still moves it to the global Pinned section."
+  "ChatGPT accounts now default to their newest GPT Astra model (GPT-6.3-Astra today) instead of a fixed GPT-6.2-Astra, so new conversations follow each Astra upgrade automatically."
 ]

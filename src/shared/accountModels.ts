@@ -28,11 +28,26 @@ export function defaultAccountMode(account: Account | undefined, prefs: Pick<Pre
   return accountMode(account, account?.provider === 'antigravity' ? prefs.antigravityDefaultMode ?? prefs.defaultMode : prefs.defaultMode)
 }
 
+const ASTRA=/^gpt-(\d+(?:\.\d+)*)-astra$/
+/** Newest GPT Astra in a ChatGPT catalog (gpt-6.3-astra beats gpt-6.2-astra and gpt-6-astra). */
+export function newestAstra(models:readonly {value:string}[]):string|undefined {
+  let best:string|undefined,bestVersion:number[]=[]
+  for(const {value} of models){
+    const version=ASTRA.exec(value)?.[1].split('.').map(Number)
+    if(!version)continue
+    const length=Math.max(version.length,bestVersion.length)
+    let diff=0
+    for(let i=0;i<length && !diff;i++)diff=(version[i] ?? 0)-(bestVersion[i] ?? 0)
+    if(!best || diff>0){best=value;bestVersion=version}
+  }
+  return best
+}
+
 export function accountModel(account:Account|undefined,claudeDefault=DEFAULT_MODEL):string {
   if (providerOf(account) === 'claude') return claudeDefault
   if (account?.provider === 'antigravity') return defaultGeminiModel(account.models ?? [],account.defaultModel) ?? account.defaultModel ?? ''
-  if (account?.provider === 'codex' && account.models?.some(model => model.value === 'gpt-6.2-astra')) return 'gpt-6.2-astra'
-  return account?.defaultModel ?? account?.models?.[0]?.value ?? ''
+  const astra = account?.provider === 'codex' ? newestAstra(account.models ?? []) : undefined
+  return astra ?? account?.defaultModel ?? account?.models?.[0]?.value ?? ''
 }
 export function modelEffort(account:Account|undefined,model:string,value:Effort=DEFAULT_EFFORT):Effort {
   const option=account?.models?.find(option=>option.value===model)
