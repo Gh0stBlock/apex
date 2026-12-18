@@ -54,8 +54,11 @@ interface Deps {
   protectedDirs?:()=>string[]
   home?:string
 }
-/** Delegated workers may delegate once more, never deeper. */
-export const MAX_DELEGATION_DEPTH=2
+/**
+ * Spawn-chain depth: an organizer (depth 1) may start project orchestrators (depth 2) that start their own workers;
+ * those workers (depth 3) never delegate further.
+ */
+export const MAX_DELEGATION_DEPTH=3
 /** Workers created by agents and still running, across all conversations. */
 export const MAX_ACTIVE_SPAWNED_WORKERS=16
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')

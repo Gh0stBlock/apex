@@ -834,13 +834,16 @@ describe('Cross-conversation privilege, account and lineage boundaries',()=>{
     expect(()=>t.service.create('parent',{...task,request_id:'cwd-ok',cwd:join(home,'code/app')})).not.toThrow()
     t.store.flush()
   })
-  it('caps delegation depth at two and active spawned workers at sixteen',async()=>{
+  it('caps delegation depth at three and active spawned workers at sixteen',async()=>{
     const t=setup()
     const child=await t.service.create('parent',{...task,request_id:'depth-1'})
     const grandchild=await t.service.create(child.conversationId,{...task,request_id:'depth-2'})
     expect(grandchild.delivery).toBe('started')
-    expect(()=>t.service.create(grandchild.conversationId,{...task,request_id:'depth-3'})).toThrow('Profondeur')
-    for(let i=0;i<14;i++)expect((await t.service.create('parent',{...task,request_id:`cap-${i}`})).delivery).toBe('started')
+    // A project orchestrator started by an organizer still starts its own workers.
+    const worker=await t.service.create(grandchild.conversationId,{...task,request_id:'depth-3'})
+    expect(worker.delivery).toBe('started')
+    expect(()=>t.service.create(worker.conversationId,{...task,request_id:'depth-4'})).toThrow('Profondeur')
+    for(let i=0;i<13;i++)expect((await t.service.create('parent',{...task,request_id:`cap-${i}`})).delivery).toBe('started')
     expect(()=>t.service.create('parent',{...task,request_id:'cap-over'})).toThrow('16')
     t.entries.get(child.conversationId)!.status='idle'
     expect((await t.service.create('parent',{...task,request_id:'cap-after-idle'})).delivery).toBe('started')
