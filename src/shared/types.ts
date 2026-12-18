@@ -412,6 +412,7 @@ export type RelaisEvent = (
   | {type:'cloud-tasks';sessionId:string;snapshot:import('./cloudTasks').CloudTaskSnapshot}
   | {type:'github-bridge';snapshot:import('./githubBridge').GitHubBridgeSnapshot}
   | {type:'test-wallet';wallet?:TestWalletInfo;error?:string}
+  | {type:'vault';count:number}
   | {type:'engine';claudeVersion:string|null}
   | { type: 'session'; sessionId: string; event: SessionEvent;sequence?:number;revision?:number }
   | { type: 'catalog'; sessions: SessionSummary[] }

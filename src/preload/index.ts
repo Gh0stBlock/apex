@@ -159,6 +159,17 @@ const api: RelaisApi = {
   browserCommand: (id, action) => call('browser:command', id, action),
   browserControlsFocused:(id,focused)=>call('browser:controls',id,focused),
   browserViewport: (id, bounds,lease) => call('browser:viewport', id, bounds,lease),
+  vaultStatus: () => call('vault:status'),
+  vaultList: (query) => call('vault:list', query),
+  vaultMatchUrl: (url) => call('vault:matchUrl', url),
+  vaultAdd: (input) => call('vault:add', input),
+  vaultUpdate: (id, patch) => call('vault:update', id, patch),
+  vaultRemove: (id) => call('vault:remove', id),
+  vaultReveal: (id) => call('vault:reveal', id),
+  vaultCopy: (id, field) => call('vault:copy', id, field),
+  vaultTotp: (id) => call('vault:totp', id),
+  vaultImportCsv: () => call('vault:importCsv'),
+  vaultFillTab: (sessionId, entryId, fields, submit) => call('vault:fillTab', sessionId, entryId, fields, submit),
   onEvent: (cb) => listen('relais:event', (payload: RelaisEvent) => cb(payload))
 }
 

@@ -1,5 +1,5 @@
 [
-  "Links to an Apex conversation (apex://conversation/...) opened from a browser or another app now open that conversation in Apex: Apex declares its link scheme to macOS. Navigation only, a link never sends anything.",
-  "Delegation goes one level deeper: a project orchestrator started by an organizer conversation can now start its own grouped workers. Those workers still never delegate further.",
-  "The cap of 16 active delegated workers now counts only conversations that are answering, waiting on a decision or holding a queued message. An idle orchestrator that only keeps a background watch no longer blocks new workers."
+  "Secure local password vault: save website logins and optional 2FA (TOTP) secrets in Settings > Vault or from the integrated browser key button. Sealed with macOS Keychain + domain-bound AES-256-GCM; Touch ID protects manual reveals and copies.",
+  "Direct blind autofill for agents: Claude, Codex and Google Antigravity can sign into saved HTTPS (or localhost) sites automatically via browser_vault_list and browser_vault_fill without ever seeing passwords or 2FA seeds.",
+  "CSV import for Apple Passwords, Chrome, Bitwarden, 1Password and KeePassXC exports."
 ]

@@ -39,7 +39,7 @@ it('builds syntactically valid page scripts and refuses malformed refs',()=>{
 })
 it('exposes the desktop-browser action set to agents',()=>{
   const names=BROWSER_TOOLS.map(tool=>tool.name)
-  for(const name of ['browser_read','browser_screenshot','browser_click','browser_hover','browser_drag','browser_type','browser_fill','browser_key','browser_scroll','browser_upload','browser_evaluate','browser_wait','browser_viewport','browser_network','browser_dialog','browser_console','browser_navigate','browser_tabs'])expect(names).toContain(name)
+  for(const name of ['browser_read','browser_screenshot','browser_click','browser_hover','browser_drag','browser_type','browser_fill','browser_key','browser_scroll','browser_upload','browser_evaluate','browser_wait','browser_viewport','browser_network','browser_dialog','browser_console','browser_navigate','browser_tabs','browser_vault_list','browser_vault_fill'])expect(names).toContain(name)
   const click=BROWSER_TOOLS.find(tool=>tool.name==='browser_click')!
   expect(Object.keys(click.inputSchema.properties)).toEqual(expect.arrayContaining(['ref','x','y','button','click_count','modifiers','force']))
   expect(click.inputSchema.required).toEqual(['conversation_id'])

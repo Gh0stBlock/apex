@@ -24,6 +24,8 @@ export function toolSummary(name: string, input: unknown, kind?: string, locatio
   if (tool === 'test_wallet_request_funds') return { label: 'Demande de financement', detail: [str(i.amount), str(i.asset)].filter(Boolean).join(' ') }
   if (tool === 'test_wallet_status') return { label: 'Reçu de financement', detail: str(i.request_id) }
   if (tool === 'test_wallet_verify_return') return { label: 'Vérification du retour', detail: str(i.request_id) }
+  if (tool === 'browser_vault_list') return { label: 'Coffre de mots de passe', detail: str(i.query) }
+  if (tool === 'browser_vault_fill') return { label: 'Connexion via le coffre', detail: Array.isArray(i.fields) ? i.fields.join(', ') : '' }
   if (tool === 'send_conversation_message') return { label: 'Envoi à une conversation', detail: '' }
   if (tool === 'configure_conversation') return { label: 'Réglages de conversation', detail: str(i.model) }
   if (kind === 'execute' || str(i.CommandLine)) return { label: 'Commande', detail: command || name }

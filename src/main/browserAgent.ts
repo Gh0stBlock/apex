@@ -67,6 +67,7 @@ export const PAGE_AGENT=String.raw`(function(cmd,a){
 try{
 var ATTR='data-relais-ref';
 var OWN=window.__apexOwnRefs||(window.__apexOwnRefs=Object.create(null));
+var VAULT_TRACKED=window.__apexVaultTracked||(window.__apexVaultTracked=[]);
 var ROLES=' button link checkbox radio switch tab menuitem menuitemcheckbox menuitemradio option combobox textbox searchbox slider spinbutton treeitem listbox ';
 function clean(s,n){return String(s==null?'':s).replace(/\s+/g,' ').trim().slice(0,n||160)}
 function txt(el){return clean(el.innerText!=null?el.innerText:el.textContent,400)}
@@ -136,7 +137,7 @@ function state(el){
   v=el.getAttribute('data-state');if(v)s.dataState=clean(v,30);
   if(el.disabled||el.getAttribute('aria-disabled')==='true')s.disabled=true;
   if(t==='SELECT'){var o=el.options[el.selectedIndex];s.value=o?clean(o.text,120):'';s.options=[].slice.call(el.options,0,40).map(function(x){return clean(x.text,80)})}
-  else if(t==='INPUT'||t==='TEXTAREA'){if(type==='password')s.value=el.value?'(hidden)':'';else if(type!=='checkbox'&&type!=='radio'&&type!=='file'&&type!=='submit'&&type!=='button')s.value=clean(el.value,200)}
+  else if(t==='INPUT'||t==='TEXTAREA'){if(type==='password'||VAULT_TRACKED.indexOf(el)>=0)s.value=el.value?'(hidden)':'';else if(type!=='checkbox'&&type!=='radio'&&type!=='file'&&type!=='submit'&&type!=='button')s.value=clean(el.value,200)}
   else if(el.isContentEditable)s.value=clean(el.innerText,200);
   return s;
 }
@@ -286,6 +287,126 @@ function scroll(){
   window.scrollBy(a.dx||0,a.dy||0);return {ok:true,scrolled:'page'};
 }
 function activate(){var f=findRef();if(f.error)return f;f.el.click();return {ok:true,state:state(f.el)}}
+function trackVaultSecret(el){if(VAULT_TRACKED.indexOf(el)<0){if(VAULT_TRACKED.length>32)VAULT_TRACKED=VAULT_TRACKED.filter(function(n){return n&&n.isConnected});VAULT_TRACKED.push(el);window.__apexVaultTracked=VAULT_TRACKED}}
+function vaultGuard(){
+  var alive=[];
+  for(var i=0;i<VAULT_TRACKED.length;i++){var n=VAULT_TRACKED[i];if(n&&n.isConnected){alive.push(n);if(String(n.value||'').length>0)return {present:true}}}
+  window.__apexVaultTracked=VAULT_TRACKED=alive;
+  return {present:false};
+}
+function vaultFill(){
+  function inType(el){return String(el.type||'text').toLowerCase()}
+  function isPass(el){return el.tagName==='INPUT'&&inType(el)==='password'&&!el.disabled&&!el.readOnly}
+  function isUser(el){return el.tagName==='INPUT'&&' text email tel url search '.indexOf(' '+inType(el)+' ')>=0&&!el.disabled&&!el.readOnly}
+  function isOtp(el){return el.tagName==='INPUT'&&' text tel number password '.indexOf(' '+inType(el)+' ')>=0&&!el.disabled&&!el.readOnly}
+  function hint(el){return ((el.getAttribute('autocomplete')||'')+' '+(el.name||'')+' '+(el.id||'')+' '+(el.getAttribute('placeholder')||'')+' '+label(el)).toLowerCase()}
+  function setVal(el,val){
+    var setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
+    try{el.focus()}catch(e){}
+    setter.call(el,String(val));
+    try{el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}))}catch(e){el.dispatchEvent(new Event('input',{bubbles:true}))}
+    el.dispatchEvent(new Event('change',{bubbles:true}));
+  }
+  function pt(item){
+    var g=geometry(item.el,item.ox,item.oy),vw=window.innerWidth,vh=window.innerHeight;
+    if(!(g.x>=0&&g.y>=0&&g.x+g.w<=vw&&g.y+g.h<=vh)){try{item.el.scrollIntoView({block:'center',inline:'center',behavior:'instant'})}catch(e){}g=geometry(item.el,item.ox,item.oy)}
+    return {x:Math.round(g.x+g.w/2),y:Math.round(g.y+g.h/2)};
+  }
+  function byRef(ref,check,err){
+    var f=locate(ref);
+    if(f&&f.dup)return {error:'stale',message:'Référence '+ref+' en double sur la page : relis la page avec browser_read.'};
+    if(!f)return {error:'stale',message:'Référence '+ref+' introuvable : relis la page avec browser_read.'};
+    if(!check(f.el))return {error:'field_type',message:err};
+    return {el:f.el,ox:f.ox,oy:f.oy,form:f.el.form||null};
+  }
+  var userT=null,passT=null,totpT=null;
+  if(a.passwordRef){passT=byRef(a.passwordRef,isPass,'Refusé : un mot de passe du coffre ne peut être injecté que dans un champ input type=password.');if(passT.error)return passT}
+  if(a.usernameRef){userT=byRef(a.usernameRef,isUser,'Refusé : la référence identifiant doit être un champ input texte/email.');if(userT.error)return userT}
+  if(a.totpRef){totpT=byRef(a.totpRef,isOtp,'Refusé : la référence 2FA doit être un champ input.');if(totpT.error)return totpT}
+  var vis=[];
+  each(function(el,ox,oy){
+    if(el.tagName!=='INPUT'||el.disabled||el.readOnly)return;
+    var g=geometry(el,ox,oy);if(g.hidden||g.w<2||g.h<2)return;
+    vis.push({el:el,ox:ox,oy:oy,form:el.form||null});
+  });
+  if(a.wantPassword&&!passT){
+    var bestP=null,bestPs=-999;
+    for(var pi=0;pi<vis.length;pi++){
+      var it=vis[pi];if(!isPass(it.el))continue;
+      var ac=String(it.el.getAttribute('autocomplete')||'').toLowerCase(),sc=10;
+      if(ac.indexOf('current-password')>=0)sc+=10;
+      if(ac.indexOf('new-password')>=0)sc-=5;
+      if(it.form)sc+=4;
+      if(sc>bestPs){bestPs=sc;bestP=it}
+    }
+    passT=bestP;
+  }
+  if(a.wantUsername&&!userT){
+    var passIdx=passT?vis.findIndex(function(x){return x.el===passT.el}):-1;
+    var bestU=null,bestUs=0;
+    for(var ui=0;ui<vis.length;ui++){
+      var iu=vis[ui];if(!isUser(iu.el)||(passT&&iu.el===passT.el))continue;
+      var hu=hint(iu.el),acu=String(iu.el.getAttribute('autocomplete')||'').toLowerCase(),su=0;
+      var explicitAc=acu.indexOf('username')>=0||acu.indexOf('email')>=0;
+      if(!explicitAc&&/(search|find|filter|query|otp|totp|2fa|mfa|captcha|coupon|promo)/.test(hu))continue;
+      if(explicitAc)su+=20;
+      if(inType(iu.el)==='email')su+=14;
+      if(/(e-?mail|user.?name|login|identifiant|identifier|account|compte|handle|phone|mobile)/.test(hu))su+=10;
+      if(passT&&iu.form&&iu.form===passT.form&&ui<passIdx)su+=10;
+      else if(passT&&passIdx>0&&ui===passIdx-1)su+=6;
+      if(su>bestUs){bestUs=su;bestU=iu}
+    }
+    userT=bestU;
+  }
+  if(a.wantTotp&&!totpT){
+    var bestT=null,bestTs=0;
+    for(var ti=0;ti<vis.length;ti++){
+      var it2=vis[ti];if(!isOtp(it2.el)||(userT&&it2.el===userT.el)||(passT&&it2.el===passT.el))continue;
+      var ht=hint(it2.el),act=String(it2.el.getAttribute('autocomplete')||'').toLowerCase(),st=0;
+      if(act.indexOf('one-time-code')>=0)st+=25;
+      if(/(otp|totp|2fa|mfa|authenticator|verification.?code|security.?code|passcode|6-?digit|one.?time)/.test(ht))st+=12;
+      if(it2.el.maxLength===1||it2.el.maxLength===6||it2.el.maxLength===8)st+=4;
+      if(st>bestTs){bestTs=st;bestT=it2}
+    }
+    if(bestTs>=10)totpT=bestT;
+  }
+  var filled=[],last=null,hasPass=false;
+  if(a.wantUsername&&userT&&typeof a.username==='string'&&a.username){setVal(userT.el,a.username);filled.push('username');last=userT}
+  if(a.wantPassword&&passT&&typeof a.password==='string'&&a.password){setVal(passT.el,a.password);trackVaultSecret(passT.el);filled.push('password');last=passT;hasPass=true}
+  if(a.wantTotp&&totpT&&typeof a.totp==='string'&&a.totp){
+    var code=String(a.totp);
+    if(totpT.el.maxLength===1&&code.length>1){
+      var idx=vis.findIndex(function(x){return x.el===totpT.el}),boxes=[];
+      for(var bi=idx;bi>=0&&bi<vis.length&&boxes.length<code.length;bi++){
+        var b=vis[bi];if(isOtp(b.el)&&b.el.maxLength===1&&b.form===totpT.form)boxes.push(b);else if(boxes.length)break;
+      }
+      if(boxes.length===code.length){for(var ci=0;ci<boxes.length;ci++)setVal(boxes[ci].el,code.charAt(ci));last=boxes[boxes.length-1]}
+      else{setVal(totpT.el,code);last=totpT}
+    }else{setVal(totpT.el,code);last=totpT}
+    filled.push('totp');
+  }
+  var submitPoint=null;
+  if(a.submit&&last){
+    var form=last.form,bestBtn=null,bestBs=0;
+    each(function(el,ox,oy){
+      if(form&&el.form!==form&&!(form.contains&&form.contains(el)))return;
+      var tg=el.tagName,tp=String(el.type||'').toLowerCase(),r2=role(el);
+      var isBtn=(tg==='BUTTON')||(tg==='INPUT'&&(tp==='submit'||tp==='button'))||r2==='button';
+      if(!isBtn||el.disabled||el.getAttribute('aria-disabled')==='true')return;
+      var gb=geometry(el,ox,oy);if(gb.hidden||gb.w<10||gb.h<10)return;
+      var lb=(label(el)||txt(el)||'').toLowerCase();
+      if(/(google|apple|github|microsoft|sso|passkey|forgot|reset|cancel|back|show|hide|toggle|visibility|voir|masquer|oubli|retour|annul|créer|sign up|register|inscription)/.test(lb))return;
+      var sb=0;
+      if(tp==='submit')sb+=15;
+      if(/^(sign in|log in|login|continue|next|submit|verify|confirm|connexion|se connecter|continuer|suivant|valider|vérifier)/.test(lb))sb+=12;
+      else if(/(sign in|log in|continue|next|submit|verify|connexion|se connecter|continuer|valider)/.test(lb))sb+=6;
+      if(form)sb+=5;
+      if(sb>bestBs){bestBs=sb;bestBtn={el:el,ox:ox,oy:oy}}
+    });
+    if(bestBtn)submitPoint=pt(bestBtn);
+  }
+  return {ok:true,filled:filled,hasPasswordFilled:hasPass,lastPoint:last?pt(last):null,submitPoint:submitPoint};
+}
 function hit(){
   // What the top page shows at a point, through open shadow roots and same-origin frames.
   var x=Number(a.x),y=Number(a.y),el=document.elementFromPoint(x,y),ox=0,oy=0;
@@ -301,7 +422,7 @@ function hit(){
   }
   return el?{frame:false,covered:describe(el)}:{frame:false,covered:'nothing'};
 }
-var map={read:read,point:point,focus:focusRef,fill:fill,wait:wait,center:center,scroll:scroll,activate:activate,hit:hit};
+var map={read:read,point:point,focus:focusRef,fill:fill,wait:wait,center:center,scroll:scroll,activate:activate,hit:hit,vaultFill:vaultFill,vaultGuard:vaultGuard};
 return map[cmd]?map[cmd]():{error:'command',message:'Commande inconnue'};
 }catch(err){return {error:'script',message:String(err&&err.message||err).slice(0,300)}}
 })`

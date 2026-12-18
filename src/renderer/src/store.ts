@@ -35,7 +35,7 @@ export interface NewDraft {
   cwd: string | null; accountId: string | null; accountRouting?: AccountRouting
   model: string; effort: Effort; permissionMode: PermissionMode
 }
-export type SettingsTab = 'accounts' | 'general' | 'modules' | 'safety' | 'about'
+export type SettingsTab = 'accounts' | 'vault' | 'general' | 'modules' | 'safety' | 'about'
 
 export interface AppState {
   apexChatId?: string
@@ -47,6 +47,7 @@ export interface AppState {
   booted: boolean; bootError: string | null; accounts: Account[]; prefs: Prefs; sessions: SessionSummary[]
   claudeVersion: string | null; dataDir: string; commonRulesPath: string
   testWallet?: TestWalletInfo; testWalletError?: string
+  vaultCount: number; vaultRevision: number
   activeId: string | null
   sendingItems: Record<string, Extract<Item, { kind: 'user' }>[]>
   convs: Record<string, ConversationView>; statuses: Record<string, SessionStatus>
@@ -85,7 +86,7 @@ let state: AppState = {
   recovery: { conversations: [], resuming: false }, updates: null, githubBridge: EMPTY_GITHUB_BRIDGE_SNAPSHOT,
   booted: false, bootError: null, accounts: [],
   prefs: { defaultModel: DEFAULT_MODEL, defaultEffort: DEFAULT_EFFORT, defaultMode: DEFAULT_MODE, recentCwds: [], autoSwitch: false, guardConnectors: true },
-  sessions: [], claudeVersion: null, dataDir: '', commonRulesPath: '', activeId: null,
+  sessions: [], claudeVersion: null, dataDir: '', commonRulesPath: '', activeId: null, vaultCount: 0, vaultRevision: 0,
   convs: {}, sendingItems: {}, statuses: {}, unread: {}, attentionErrors: {},
   showArchived: false, accountsOpen: false, settingsTab: 'accounts', designPaletteOpen: false, search: '',
   recentConversations: storedValue(RECENT_CONVERSATIONS_KEY, recentConversationIds),
@@ -249,6 +250,7 @@ function onEvent(e: RelaisEvent): void {
     case 'recovery': set({ recovery: e.view }); break
     case 'github-bridge': set({ githubBridge: e.snapshot }); break
     case 'test-wallet': set({ testWallet: e.wallet, testWalletError: e.error }); break
+    case 'vault': set(s => ({ vaultCount: e.count, vaultRevision: s.vaultRevision + 1 })); break
     case 'engine': set({ claudeVersion: e.claudeVersion }); break
     case 'open-session': void revealConversation(e.sessionId, false, true).catch(err => toast(errorText(err))); break
     case 'session-removed':

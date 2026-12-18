@@ -83,10 +83,14 @@ beforeEach(() => {
 
 const tab = (id: string) => dom.host.querySelector<HTMLButtonElement>(`[data-settings-tab="${id}"]`)!
 
-describe('Tabbed 5-tab Settings dialog', () => {
-  it('navigates all 5 tabs, removes repeated Google permission pickers, and exposes unified General + Safety & Privacy + About', async () => {
+describe('Tabbed 6-tab Settings dialog', () => {
+  it('navigates all 6 tabs, removes repeated Google permission pickers, and exposes Vault + unified General + Safety & Privacy + About', async () => {
     await dom.render(<AccountsPanel />)
-    expect(dom.host.querySelectorAll('[role="tab"]')).toHaveLength(5)
+    expect(dom.host.querySelectorAll('[role="tab"]')).toHaveLength(6)
+
+    await act(async () => tab('vault').click())
+    expect(dom.host.querySelector('[data-testid="password-vault-panel"]')).not.toBeNull()
+    await act(async () => tab('accounts').click())
 
     // Accounts tab: Google cards no longer repeat the antigravityDefaultMode select!
     expect(dom.host.querySelectorAll('[data-provider="antigravity"] select')).toHaveLength(0)

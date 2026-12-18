@@ -33,7 +33,7 @@ describe('Integrated browser boundaries', () => {
   })
 
   it('keeps scripts, uploads and form actions away from Plan mode and unattended Agent Chat turns', () => {
-    for (const name of ['browser_evaluate', 'browser_upload', 'browser_fill', 'browser_type', 'browser_click']) {
+    for (const name of ['browser_evaluate', 'browser_upload', 'browser_fill', 'browser_type', 'browser_click', 'browser_vault_fill']) {
       expect(restrictedBrowserTool(name, { permissionMode: 'plan' }), name).toContain('Plan')
       expect(restrictedBrowserTool(name, { permissionMode: 'bypassPermissions', unattended: true }), name).toContain('Agent Chat')
       expect(restrictedBrowserTool(name, { permissionMode: 'default' })).toBeUndefined()

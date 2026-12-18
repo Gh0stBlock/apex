@@ -25,6 +25,7 @@ import { Badge, providerLogos, UsageBar } from './Badge'
 import { ExperientialBilling } from './ExperientialBilling'
 import { IconX } from './icons'
 import { ModulesPanel } from './ModulesPanel'
+import { PasswordVaultPanel } from './PasswordVaultPanel'
 import { PrivacySettings } from './PrivacySettings'
 import { ResetCreditsSection } from './ResetCredits'
 import { AccountLoginHelp } from './SetupExtras'
@@ -228,6 +229,15 @@ export function AccountsPanel() {
   const [setupSnap, setSetupSnap] = useState<SetupSnapshot | null>(null)
   const [publicUpdate, setPublicUpdate] = useState<PublicUpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const vaultRevision = useApp(s => s.vaultRevision) ?? 0
+  const [vaultCount, setVaultCount] = useState<number | undefined>(undefined)
+
+  useEffect(() => {
+    if (typeof api.vaultStatus !== 'function') return
+    let live = true
+    void api.vaultStatus().then(s => { if (live && s) setVaultCount(s.count) }).catch(() => undefined)
+    return () => { live = false }
+  }, [vaultRevision])
 
   useEffect(() => { setActiveTab(storeTab) }, [storeTab])
   useEffect(() => {
@@ -277,6 +287,7 @@ export function AccountsPanel() {
   const googleMode = providerMode('antigravity', prefs.antigravityDefaultMode ?? prefs.defaultMode)
   const tabs: { id: SettingsTab; label: string; count?: number }[] = [
     { id: 'accounts', label: t('Comptes', 'Accounts'), count: accounts.length },
+    { id: 'vault', label: t('Coffre', 'Vault'), ...(vaultCount !== undefined ? { count: vaultCount } : {}) },
     { id: 'general', label: t('Général', 'General') },
     { id: 'modules', label: t('Modules', 'Modules') },
     { id: 'safety', label: t('Sécurité & Vie privée', 'Safety & Privacy') },
@@ -375,6 +386,8 @@ export function AccountsPanel() {
                 </section>
               </>
             )}
+
+            {activeTab === 'vault' && <PasswordVaultPanel />}
 
             {activeTab === 'general' && (
               <>

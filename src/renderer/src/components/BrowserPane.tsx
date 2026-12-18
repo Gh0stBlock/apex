@@ -2,13 +2,16 @@ import {PreviewFeedback} from './PreviewFeedback'
 import {localPreview} from '../../../shared/workbench'
 import { useEffect, useRef, useState } from 'react'
 import type { BrowserAction, BrowserState } from '../../../shared/types'
+import { vaultTargetOrigin, type VaultEntrySummary } from '../../../shared/passwordVault'
 import { api, toast, toggleBrowser, useApp } from '../store'
-import { IconGlobe, IconPlus, IconSearch, IconX } from './icons'
+import { IconGlobe, IconKey, IconPlus, IconSearch, IconX } from './icons'
 import { useI18n } from '../i18n'
 import {useBrowserViewport} from './useBrowserViewport'
 import {BrowserFindBar} from './BrowserFindBar'
 import {BrowserDownloadList} from './BrowserDownloadList'
+import {BrowserVaultBar} from './BrowserVaultBar'
 import './browser-controls.css'
+import './password-vault.css'
 
 const EMPTY: BrowserState = { tabs: [], activeTabId: null }
 const WIDTH_KEY = 'apex.browser.width'
@@ -34,11 +37,15 @@ export function BrowserToggle() {
 export function BrowserPane({ sessionId, fullWidth=false }: { sessionId: string; fullWidth?:boolean }) {
   const { t } = useI18n()
   const live = useApp((s) => s.browsers[sessionId])
+  const vaultRevision = useApp((s) => s.vaultRevision) ?? 0
   const [initial, setInitial] = useState<{id: string; state: BrowserState}>({id: sessionId, state: EMPTY})
   const [address, setAddress] = useState('')
   const [width, setWidth] = useState(loadBrowserWidth)
   const [resizing, setResizing] = useState(false)
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
+  const [vaultOpen, setVaultOpen] = useState(false)
+  const [vaultMatches, setVaultMatches] = useState<VaultEntrySummary[]>([])
+  const [vaultTick, setVaultTick] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const viewport = useRef<HTMLDivElement>(null)
   const currentSession = useRef(sessionId)
@@ -61,6 +68,13 @@ export function BrowserPane({ sessionId, fullWidth=false }: { sessionId: string;
     if (previousTab.current !== state.activeTabId || document.activeElement !== input.current) setAddress(tab?.url === 'about:blank' ? '' : tab?.url ?? '')
     previousTab.current = state.activeTabId
   }, [tab?.url, state.activeTabId])
+  useEffect(() => {
+    const url = tab?.url
+    if (!url || !vaultTargetOrigin(url) || typeof api.vaultMatchUrl !== 'function') { setVaultMatches([]); return }
+    let active = true
+    void api.vaultMatchUrl(url).then(list => { if (active) setVaultMatches(Array.isArray(list) ? list : []) }).catch(() => { if (active) setVaultMatches([]) })
+    return () => { active = false }
+  }, [tab?.url, vaultRevision, vaultTick])
   useBrowserViewport(viewport,sessionId,tab?.id,resizing)
   useEffect(()=>api.onEvent(event=>{
     if(event.type!=='browser-focus' || event.sessionId!==sessionId)return
@@ -105,6 +119,7 @@ export function BrowserPane({ sessionId, fullWidth=false }: { sessionId: string;
         <button type="button" aria-label={t('Page suivante')} disabled={!tab?.canGoForward} onClick={() => void command({ kind: 'forward' })}>→</button>
         <button type="button" aria-label={t('Recharger')} disabled={!tab} onClick={() => void command({ kind: 'reload' })}>↻</button>
         <input ref={input} aria-label={t('Adresse du navigateur')} placeholder={t('Adresse, recherche ou localhost:3000')} value={address} onChange={(e) => setAddress(e.target.value)} onFocus={(e) => e.target.select()} />
+        {tab && <button type="button" className="browser-vault-btn" aria-label={t('Coffre de mots de passe', 'Password vault')} aria-pressed={vaultOpen} title={t('Coffre de mots de passe (remplir ou enregistrer)', 'Password vault (fill or save)')} onClick={() => setVaultOpen(v => !v)} data-testid="browser-vault-toggle"><IconKey width={13} height={13} />{vaultMatches.length > 0 && <span className="browser-vault-count">{vaultMatches.length}</span>}</button>}
         {tab && <button type="button" aria-label={t('Rechercher dans la page', 'Find in page')} title={t('Rechercher dans la page (⌘F)', 'Find in page (⌘F)')} onClick={() => void command({ kind: 'find', query: tab.find?.query ?? '' })}><IconSearch width={13} height={13} /></button>}
         {tab && <button type="button" aria-label={t('Zoom de la page', 'Page zoom')} aria-pressed={showZoomStrip} title={t('Zoom de la page', 'Page zoom')} onClick={() => setZoomMenuOpen((v) => !v)}>{zoomPercent}%</button>}
         {tab && <button type="button" className="browser-external" disabled={!/^https?:\/\//.test(tab.url)} aria-label={t('Ouvrir dans le navigateur habituel','Open in default browser')} title={t('Ouvrir cette page dans ton navigateur habituel pour utiliser ses sessions et passkeys. La session reste séparée de celle d’Apex.','Open this page in your default browser to use its sessions and passkeys. Its session stays separate from Apex.')} onClick={() => void api.openExternal(tab.url).catch(error=>toast(error.message))}><span>{t('Navigateur habituel','Default browser')}</span><span aria-hidden="true">↗</span></button>}
@@ -115,6 +130,7 @@ export function BrowserPane({ sessionId, fullWidth=false }: { sessionId: string;
         <button type="button" title={t('Rétablir le zoom','Reset zoom')} onClick={()=>{void command({kind:'zoom',direction:0});setZoomMenuOpen(false)}}>{zoomPercent}%</button>
         <button type="button" aria-label={t('Agrandir la page','Zoom in')} onClick={()=>void command({kind:'zoom',direction:1})}>+</button>
       </div>}
+      {tab && vaultOpen && <BrowserVaultBar key={tab.id + ':' + tab.url} sessionId={sessionId} tabUrl={tab.url} matches={vaultMatches} onClose={() => setVaultOpen(false)} onChanged={() => setVaultTick(v => v + 1)} />}
       {tab?.find && <BrowserFindBar key={tab.id} find={tab.find} command={command}/>}
       {tab?.error && <div className="browser-error" role="status">{tab.error}</div>}
       <div className="browser-viewport" ref={viewport}>

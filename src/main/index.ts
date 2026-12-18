@@ -86,6 +86,8 @@ import {GroupStatus} from './groupStatus'
 import {conversationActivity} from '../shared/activity'
 import {LocalMedia} from './localMedia'
 import {BrowserSessions} from './browserSessions'
+import {PasswordVault} from './passwordVault'
+import type {VaultEntryInput,VaultFillField} from '../shared/passwordVault'
 import {ConversationSearch} from './conversationSearch'
 import {AiConversationSearch} from './aiConversationSearch'
 import type {AiConversationSearchOptions} from '../shared/conversationSearch'
@@ -253,13 +255,14 @@ const codexEngineUpdates=new CodexEngineUpdates({
 })
 const apiKeys=new ApiKeyVault(store.dir,safeStorage)
 const experientialKeys=new ApiKeyVault(store.dir,safeStorage,'experiential')
+const passwordVault=new PasswordVault(store.dir,safeStorage)
 const images = new ImageStore(store.dir)
 const localMedia=new LocalMedia({files:()=>credentialFiles(),dirs:()=>appSecretDirs()})
 // Additional Google accounts live outside ~/Claude: their mirror HOME links back to the whole real HOME.
 const googleAccountsRoot=join(app.getPath('userData'),'google-accounts')
 const googleProfileOf=(accountId:string)=>antigravityProfile(store.dir,accountId,googleAccountsRoot)
 const googleTokens=()=>accounts.list().filter(account=>providerOf(account)==='antigravity').map(account=>join(googleProfileOf(account.id).profileDir,'antigravity-cli','antigravity-oauth-token'))
-const credentialFiles=()=>[...googleTokens(),apiKeys.file,experientialKeys.file,join(store.dir,'test-wallet.vault.json'),join(claudeHome(),'.credentials.json'),join(HOME,'.codex/auth.json'),...accounts.list().flatMap(account=>account.configDir?[join(account.configDir,providerOf(account)==='codex'?'auth.json':'.credentials.json')]:[])]
+const credentialFiles=()=>[...googleTokens(),apiKeys.file,experientialKeys.file,passwordVault.file,join(store.dir,'test-wallet.vault.json'),join(claudeHome(),'.credentials.json'),join(HOME,'.codex/auth.json'),...accounts.list().flatMap(account=>account.configDir?[join(account.configDir,providerOf(account)==='codex'?'auth.json':'.credentials.json')]:[])]
 const attachments=new FileAttachments(store.dir,credentialFiles,()=>appSecretDirs())
 // Never uploadable by a browser agent: Chromium profile stores (cookies, site storage), local tool
 // tokens, keys, account homes and engine sessions. On a fresh install userData is also the data folder,
@@ -278,7 +281,7 @@ function workspaceContext(id:string):string|undefined {
 }
 // A claude.ai export prepared on this Mac becomes Apex projects once, before anything reads the catalog.
 try {importPendingClaudeProjects(store,journal)} catch(error) {console.error('claude.ai import',error)}
-const browser = new BrowserController(() => win, (e) => emit(e),()=>store.state.prefs.language ?? 'fr',new BrowserSessions(join(store.dir,'browser-tabs.json')),{protectedFiles:credentialFiles,protectedDirs:appSecretDirs,unattended:id=>!!githubBridge?.isUnattendedTurn(id)})
+const browser = new BrowserController(() => win, (e) => emit(e),()=>store.state.prefs.language ?? 'fr',new BrowserSessions(join(store.dir,'browser-tabs.json')),{protectedFiles:credentialFiles,protectedDirs:appSecretDirs,unattended:id=>!!githubBridge?.isUnattendedTurn(id),vault:passwordVault})
 const artifacts=new OfficialArtifacts({navigate:url=>browser.action(ARTIFACTS_SESSION_ID,{kind:'navigate',url}),currentUrl:()=>{
   const state=browser.state(ARTIFACTS_SESSION_ID)
   return state.tabs.find(tab=>tab.id===state.activeTabId)?.url
@@ -1891,6 +1894,96 @@ ipcMain.handle('browser:viewport', (event, id: string, bounds: { x: number; y: n
   browser.setViewport(id, bounds, BrowserWindow.fromWebContents(event.sender),lease)
 })
 ipcMain.handle('browser:controls',(event,id:string,focused:boolean)=>{assertUiSender(event);browser.setControlsFocused(id,focused===true,BrowserWindow.fromWebContents(event.sender))})
+
+let vaultUnlockedUntil = 0
+let vaultClipboardTimer: ReturnType<typeof setTimeout> | undefined
+let vaultClipboardSecret: string | undefined
+const touchIdAvailable = () => process.platform === 'darwin' && systemPreferences.canPromptTouchID()
+async function requireVaultTouchId(reason: string): Promise<void> {
+  if (Date.now() < vaultUnlockedUntil) return
+  if (touchIdAvailable()) {
+    try { await systemPreferences.promptTouchID(reason) } catch { throw new Error('Authentification Touch ID annulée.') }
+  }
+  vaultUnlockedUntil = Date.now() + 60_000
+}
+function copyVaultSecret(secret: string, ttlMs = 45_000): void {
+  void Promise.resolve(clipboard.writeText(secret)).catch(() => undefined)
+  vaultClipboardSecret = secret
+  clearTimeout(vaultClipboardTimer)
+  vaultClipboardTimer = setTimeout(() => {
+    const expected = vaultClipboardSecret
+    vaultClipboardSecret = undefined
+    if (!expected) return
+    void Promise.resolve(clipboard.readText())
+      .then(current => { if (current === expected) return clipboard.clear() })
+      .catch(() => undefined)
+  }, ttlMs)
+  vaultClipboardTimer.unref?.()
+}
+function emitVaultCount(): void {
+  try { emit({ type: 'vault', count: passwordVault.status(touchIdAvailable()).count }) } catch { /* ignore */ }
+}
+
+handle('vault:status', () => passwordVault.status(touchIdAvailable()))
+handle('vault:list', (query?: string) => passwordVault.list(query))
+handle('vault:matchUrl', (url: string) => passwordVault.matchingUrl(url))
+handle('vault:add', (input: VaultEntryInput) => {
+  const entry = passwordVault.add(input)
+  emitVaultCount()
+  return entry
+})
+handle('vault:update', (id: string, patch: Partial<VaultEntryInput>) => {
+  const entry = passwordVault.update(id, patch)
+  emitVaultCount()
+  return entry
+})
+handle('vault:remove', (id: string) => {
+  const removed = passwordVault.remove(id)
+  if (removed) emitVaultCount()
+  return removed
+})
+handle('vault:reveal', async (id: string) => {
+  await requireVaultTouchId('afficher un mot de passe du coffre Apex')
+  return passwordVault.revealSecret(id)
+})
+handle('vault:copy', async (id: string, field: 'username' | 'password' | 'totp' | 'totpSecret') => {
+  if (field === 'username') {
+    const summary = passwordVault.getSummary(id)
+    if (!summary) throw new Error('Entrée introuvable.')
+    clipboard.writeText(summary.username)
+    return { copied: true, autoClearSeconds: 0 }
+  }
+  if (field === 'totp') {
+    const totp = passwordVault.currentTotp(id)
+    if (!totp) throw new Error('Aucun secret 2FA configuré sur cette entrée.')
+    copyVaultSecret(totp.code, 30_000)
+    return { copied: true, autoClearSeconds: 30, totp }
+  }
+  await requireVaultTouchId('copier un secret du coffre Apex')
+  const secret = passwordVault.revealSecret(id)
+  const value = field === 'totpSecret' ? (secret.totpSecret ?? '') : secret.password
+  if (!value) throw new Error('Aucun secret enregistré pour ce champ.')
+  copyVaultSecret(value, 45_000)
+  return { copied: true, autoClearSeconds: 45 }
+})
+handle('vault:totp', (id: string) => passwordVault.currentTotp(id))
+handle('vault:importCsv', async () => {
+  if (!win) return null
+  const picked = await dialog.showOpenDialog(win, {
+    properties: ['openFile'],
+    filters: [{ name: 'CSV (Apple Passwords, Chrome, KeePassXC, Bitwarden, 1Password)', extensions: ['csv'] }]
+  })
+  if (picked.canceled || !picked.filePaths[0]) return null
+  const filePath = picked.filePaths[0]
+  const stat = statSync(filePath)
+  if (!stat.isFile() || stat.size > 5 * 1024 * 1024) throw new Error('Fichier CSV trop volumineux (5 Mo maximum).')
+  const result = passwordVault.importCsv(readFileSync(filePath, 'utf8'))
+  emitVaultCount()
+  return result
+})
+handle('vault:fillTab', (sessionId: string, entryId: string, fields?: VaultFillField[], submit?: boolean) =>
+  browser.fillVaultEntry(sessionId, entryId, { fields, submit: submit === true })
+)
 
 const MODES: PermissionMode[] = ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']
 const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']

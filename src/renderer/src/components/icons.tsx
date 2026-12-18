@@ -41,3 +41,6 @@ export const IconGift = (p: P) => <svg {...base(p)}><rect x="2.5" y="6" width="1
 export const IconChat = (p: P) => <svg {...base(p)}><path d="M13.4 7.8A5.2 5.2 0 0 1 5.6 12.3L2.6 13.2l1.1-2.8A5.2 5.2 0 1 1 13.4 7.8Z" /></svg>
 export const IconSliders = (p: P) => <svg {...base(p)}><path d="M3 4.5h10M3 8h10M3 11.5h10" /><circle cx="6" cy="4.5" r="1.3" fill="var(--bg, currentColor)" /><circle cx="10.5" cy="8" r="1.3" fill="var(--bg, currentColor)" /><circle cx="7" cy="11.5" r="1.3" fill="var(--bg, currentColor)" /></svg>
 export const IconSparkle = (p: P) => <svg {...base(p)}><path d="M8 2.2 9.4 6.6 13.8 8 9.4 9.4 8 13.8 6.6 9.4 2.2 8 6.6 6.6 8 2.2Z" /></svg>
+export const IconKey = (p: P) => <svg {...base(p)}><circle cx="5.5" cy="8.5" r="3" /><path d="M8.5 8.5H14M11.8 8.5v2.3M13.8 8.5v1.8" /></svg>
+export const IconEye = (p: P) => <svg {...base(p)}><path d="M1.8 8s2.3-4 6.2-4 6.2 4 6.2 4-2.3 4-6.2 4S1.8 8 1.8 8Z" /><circle cx="8" cy="8" r="1.7" /></svg>
+export const IconEyeOff = (p: P) => <svg {...base(p)}><path d="M2.5 2.5 13.5 13.5M6.7 4.2A6.5 6.5 0 0 1 8 4c3.9 0 6.2 4 6.2 4a10.4 10.4 0 0 1-2.2 2.6M9.3 11.8A6.5 6.5 0 0 1 8 12c-3.9 0-6.2-4-6.2-4a10.6 10.6 0 0 1 2.7-3" /></svg>

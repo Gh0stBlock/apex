@@ -4,6 +4,8 @@ import { app, BrowserWindow, WebContentsView, nativeImage, clipboard,shell,webFr
 import { randomUUID } from 'node:crypto'
 import { browserFrameAllowed,browserUrl,nativeBrowserBounds,redactedRequestUrl,restrictedBrowserTool,type BrowserCaller,type BrowserViewportLease } from '../shared/browser'
 import type { BrowserAction, BrowserState, BrowserTab, RelaisEvent } from '../shared/types'
+import { vaultEntryMatchesUrl, vaultTargetOrigin, type VaultFillField, type VaultFillResult } from '../shared/passwordVault'
+import type { PasswordVault } from './passwordVault'
 import {BrowserEditing} from './browserEditing'
 import {browserShortcut,type BrowserFind,type BrowserShortcut} from '../shared/browserControls'
 import {BrowserDownloads} from './browserDownloads'
@@ -48,6 +50,8 @@ interface Tab {
   interceptingFiles?:boolean
   interceptWanted?:boolean
   interceptRun?:Promise<void>
+  /** Top document loader key where a vault password was injected; blocks browser_evaluate while present. */
+  vaultSecretDoc?:string
   id: string
   sessionId: string
   view: WebContentsView
@@ -90,7 +94,7 @@ export class BrowserController {
   private calls = new AsyncLocalStorage<{check:()=>void}>()
   private checkCall(): void { this.calls.getStore()?.check() }
 
-  constructor(private window: () => BrowserWindow | null, private emit: (event: RelaisEvent) => void,private language:()=> 'fr'|'en'=()=> 'fr',private saved?:BrowserSessions,private options:{protectedFiles?:()=>string[];protectedDirs?:()=>string[];unattended?:(conversationId:string)=>boolean}={}) {
+  constructor(private window: () => BrowserWindow | null, private emit: (event: RelaisEvent) => void,private language:()=> 'fr'|'en'=()=> 'fr',private saved?:BrowserSessions,private options:{protectedFiles?:()=>string[];protectedDirs?:()=>string[];unattended?:(conversationId:string)=>boolean;vault?:PasswordVault}={}) {
     this.editing=new BrowserEditing(language,{copy:(contents,url)=>{void clipboard.writeText(url).catch(()=>{const tab=this.findContents(contents);if(tab)this.error(tab,this.language()==='en'?'Could not copy the link.':'Impossible de copier le lien.')})},open:(contents,url,external)=>{
       const tab=this.findContents(contents)
       if(!tab)return
@@ -321,7 +325,7 @@ export class BrowserController {
     const changed = () => this.update(sessionId)
     wc.on('did-start-loading', changed)
     wc.on('did-stop-loading', changed)
-    wc.on('did-navigate', ()=>{tab.find=undefined;tab.findRequest=undefined;tab.fileChooser=undefined;this.save(sessionId);changed()})
+    wc.on('did-navigate', ()=>{tab.find=undefined;tab.findRequest=undefined;tab.fileChooser=undefined;tab.vaultSecretDoc=undefined;this.save(sessionId);changed()})
     wc.on('did-navigate-in-page', ()=>{this.save(sessionId);changed()})
     wc.on('page-title-updated', changed)
     wc.on('did-fail-load', (_e, code, description, _url, mainFrame) => { if (mainFrame && code !== -3) { tab.error = description; changed() } })
@@ -793,6 +797,16 @@ export class BrowserController {
   }
 
   private async evaluate(tab: Tab, args: Record<string, any>): Promise<string> {
+    if (tab.vaultSecretDoc) {
+      if (tab.vaultSecretDoc === 'cross-frame') {
+        throw new Error('browser_evaluate est bloqué tant qu’un mot de passe injecté par le coffre est présent sur cette page. Soumets d’abord le formulaire.')
+      }
+      const guard = await this.pageIn<{ present?: boolean }>(tab, 'vaultGuard', {}).catch(() => ({ value: { present: true }, doc: tab.vaultSecretDoc }))
+      if (guard.doc === tab.vaultSecretDoc && guard.value?.present !== false) {
+        throw new Error('browser_evaluate est bloqué tant qu’un mot de passe injecté par le coffre est présent dans le DOM. Soumets d’abord le formulaire de connexion.')
+      }
+      tab.vaultSecretDoc = undefined
+    }
     const expression = args.expression ?? args.code
     if (typeof expression !== 'string' || !expression.trim() || expression.length > 50000) throw new Error('Expression JavaScript requise.')
     const timeout = Math.max(1000, Math.min(30000, Number(args.timeout_ms) || 10000))
@@ -801,6 +815,168 @@ export class BrowserController {
     const value = result?.result?.value
     const out = value === undefined ? String(result?.result?.description ?? 'undefined') : typeof value === 'string' ? value : JSON.stringify(value, null, 1)
     return out.length > 30000 ? out.slice(0, 30000) + '\n… (tronqué)' : out
+  }
+
+  /**
+   * Blind credential injection for both the local Browser UI and agent MCP calls.
+   * Verifies strict HTTPS/localhost origin match on the live tab or target cross-origin frame before decrypting.
+   * Never returns secrets in any result or error message.
+   */
+  async fillVaultEntry(
+    sessionId: string,
+    entryId: string,
+    options: { tabId?: string; fields?: VaultFillField[]; usernameRef?: string; passwordRef?: string; totpRef?: string; submit?: boolean } = {}
+  ): Promise<VaultFillResult> {
+    const vault = this.options.vault
+    if (!vault) throw new Error('Coffre de mots de passe indisponible.')
+    if (typeof entryId !== 'string' || !entryId) throw new Error('entry_id requis.')
+    const tab = this.tab(sessionId, options.tabId)
+    const wc = tab.view.webContents
+    if (wc.isDestroyed()) throw new Error('Onglet fermé.')
+    await this.render(tab)
+
+    const validFields = new Set<VaultFillField>(['username', 'password', 'totp'])
+    if (options.fields !== undefined) {
+      if (!Array.isArray(options.fields) || !options.fields.length || options.fields.some(f => !validFields.has(f))) {
+        throw new Error('fields doit contenir username, password et/ou totp.')
+      }
+    }
+    const usernameRef = options.usernameRef !== undefined ? refArg(options.usernameRef) : undefined
+    const passwordRef = options.passwordRef !== undefined ? refArg(options.passwordRef) : undefined
+    const totpRef = options.totpRef !== undefined ? refArg(options.totpRef) : undefined
+    const explicitRefs = [usernameRef, passwordRef, totpRef].filter((r): r is string => !!r)
+    const wantUsername = options.fields ? options.fields.includes('username') : (!explicitRefs.length || !!usernameRef)
+    const wantPassword = options.fields ? options.fields.includes('password') : (!explicitRefs.length || !!passwordRef)
+    const wantTotp = options.fields ? options.fields.includes('totp') : (!explicitRefs.length || !!totpRef)
+
+    const runInFrame = async (
+      placed: PlacedFrame,
+      refs: { username?: string; password?: string; totp?: string }
+    ): Promise<VaultFillResult> => {
+      const resolved = vault.resolveForUrl(entryId, placed.frame.url)
+      const origin = vaultTargetOrigin(placed.frame.url)?.origin ?? placed.frame.origin
+      this.checkCall()
+      const payload = {
+        wantUsername: wantUsername && !!resolved.username,
+        wantPassword: wantPassword && !!resolved.password,
+        wantTotp: wantTotp && !!resolved.totpCode,
+        ...(wantUsername && resolved.username ? { username: resolved.username } : {}),
+        ...(wantPassword && resolved.password ? { password: resolved.password } : {}),
+        ...(wantTotp && resolved.totpCode ? { totp: resolved.totpCode } : {}),
+        ...(refs.username ? { usernameRef: refs.username } : {}),
+        ...(refs.password ? { passwordRef: refs.password } : {}),
+        ...(refs.totp ? { totpRef: refs.totp } : {}),
+        submit: options.submit === true
+      }
+      const res: any = await within(
+        placed.frame.executeJavaScript(pageCommand('vaultFill', payload)),
+        10000,
+        'Le cadre ne répond pas.'
+      )
+      if (!res || typeof res !== 'object') throw new Error('Réponse de remplissage invalide.')
+      if (res.error) throw new Error(String(res.message ?? 'Remplissage refusé dans le cadre.').slice(0, 300))
+      const filled = Array.isArray(res.filled) ? res.filled.filter((f: unknown): f is VaultFillField => validFields.has(f as VaultFillField)) : []
+      if (res.hasPasswordFilled) tab.vaultSecretDoc = 'cross-frame'
+      let submitted = false
+      if (options.submit === true && filled.length > 0) {
+        if (res.submitPoint && Number.isFinite(res.submitPoint.x) && Number.isFinite(res.submitPoint.y)) {
+          await this.mouse(tab, Number(res.submitPoint.x) + placed.ox, Number(res.submitPoint.y) + placed.oy)
+          submitted = true
+        } else {
+          await this.key(tab, parseKeyStroke('Enter'))
+          submitted = true
+        }
+      }
+      return {
+        entryId: resolved.entry.id,
+        label: resolved.entry.label,
+        origin,
+        filled,
+        submitted,
+        ...(filled.length ? {} : { note: 'Aucun champ de connexion correspondant trouvé dans ce cadre.' })
+      }
+    }
+
+    // Cross-origin frame explicit ref path.
+    const descriptors = explicitRefs.map(r => {
+      const d = tab.refs?.get(r)
+      if (!d) throw new Error(`Référence ${r} inconnue sur cet onglet : relis la page avec browser_read.`)
+      return { ref: r, descriptor: d }
+    })
+    const frameDescs = descriptors.filter(d => !!d.descriptor.frame)
+    if (frameDescs.length) {
+      if (frameDescs.length !== descriptors.length) {
+        throw new Error('Ne mélange pas des références de page (eN) et de cadre externe (fN) dans le même appel.')
+      }
+      const owner = frameDescs[0].descriptor.frame!
+      if (frameDescs.some(d => d.descriptor.frame!.processId !== owner.processId || d.descriptor.frame!.routingId !== owner.routingId)) {
+        throw new Error('Toutes les références fN doivent appartenir au même cadre.')
+      }
+      const placed = (await this.crossFrames(tab)).find(entry => entry.frame.processId === owner.processId && entry.frame.routingId === owner.routingId)
+      if (!placed || placed.frame.url !== frameDescs[0].descriptor.frameUrl) {
+        throw new Error('Le cadre de connexion a changé ou n’est plus visible : relis la page avec browser_read.')
+      }
+      const localOf = (r?: string) => r ? tab.refs?.get(r)?.local : undefined
+      return runInFrame(placed, { username: localOf(usernameRef), password: localOf(passwordRef), totp: localOf(totpRef) })
+    }
+
+    // Top-document path (with automatic fallback to a matching cross-origin frame when no explicit refs were passed).
+    const summary = vault.getSummary(entryId)
+    if (!summary) throw new Error('Entrée introuvable dans le coffre.')
+    const pageUrl = wc.getURL()
+    const topMatches = vaultEntryMatchesUrl(summary, pageUrl)
+
+    if (!topMatches) {
+      if (!explicitRefs.length) {
+        const matchingFrame = (await this.crossFrames(tab).catch(() => [] as PlacedFrame[])).find(entry => vaultEntryMatchesUrl(summary, entry.frame.url))
+        if (matchingFrame) return runInFrame(matchingFrame, {})
+      }
+      // Call resolveForUrl so the exact canonical refusal error is thrown.
+      vault.resolveForUrl(entryId, pageUrl)
+    }
+
+    const resolved = vault.resolveForUrl(entryId, pageUrl)
+    const origin = vaultTargetOrigin(pageUrl)?.origin ?? pageUrl
+    const payload = {
+      wantUsername: wantUsername && !!resolved.username,
+      wantPassword: wantPassword && !!resolved.password,
+      wantTotp: wantTotp && !!resolved.totpCode,
+      ...(wantUsername && resolved.username ? { username: resolved.username } : {}),
+      ...(wantPassword && resolved.password ? { password: resolved.password } : {}),
+      ...(wantTotp && resolved.totpCode ? { totp: resolved.totpCode } : {}),
+      ...(usernameRef ? { usernameRef } : {}),
+      ...(passwordRef ? { passwordRef } : {}),
+      ...(totpRef ? { totpRef } : {}),
+      submit: options.submit === true
+    }
+    const { value: res, doc } = await this.pageIn<any>(tab, 'vaultFill', payload)
+    if (res.error) throw new Error(String(res.message ?? 'Remplissage impossible.'))
+    const filled = Array.isArray(res.filled) ? res.filled.filter((f: unknown): f is VaultFillField => validFields.has(f as VaultFillField)) : []
+
+    if (!filled.length && !explicitRefs.length) {
+      const matchingFrame = (await this.crossFrames(tab).catch(() => [] as PlacedFrame[])).find(entry => vaultEntryMatchesUrl(summary, entry.frame.url))
+      if (matchingFrame) return runInFrame(matchingFrame, {})
+    }
+
+    if (res.hasPasswordFilled) tab.vaultSecretDoc = doc
+    let submitted = false
+    if (options.submit === true && filled.length > 0) {
+      if (res.submitPoint && Number.isFinite(res.submitPoint.x) && Number.isFinite(res.submitPoint.y)) {
+        await this.mouse(tab, Number(res.submitPoint.x), Number(res.submitPoint.y))
+        submitted = true
+      } else {
+        await this.key(tab, parseKeyStroke('Enter'))
+        submitted = true
+      }
+    }
+    return {
+      entryId: resolved.entry.id,
+      label: resolved.entry.label,
+      origin,
+      filled,
+      submitted,
+      ...(filled.length ? {} : { note: 'Aucun champ de connexion visible détecté sur cette page. Passe username_ref / password_ref / totp_ref depuis browser_read si besoin.' })
+    }
   }
 
   private async waitFor(tab: Tab, args: Record<string, any>): Promise<string> {
@@ -860,6 +1036,29 @@ export class BrowserController {
       if (args.action === 'new') await this.action(sid, { kind: 'new', url: args.url })
       if (args.action === 'activate' || args.action === 'close') await this.action(sid, { kind: args.action, tabId: args.tab_id })
       return text(this.state(sid))
+    }
+    if (name === 'browser_vault_list') {
+      const vault = this.options.vault
+      if (!vault) throw new Error('Coffre de mots de passe indisponible.')
+      const existingTab = (this.tabs.get(sid) ?? []).find(t => t.id === (args.tab_id ?? this.selected.get(sid)) && !t.view.webContents.isDestroyed())
+      const currentUrl = existingTab?.view.webContents.getURL()
+      const frameUrls = existingTab
+        ? [currentUrl, ...((existingTab.view.webContents.mainFrame?.framesInSubtree ?? []).filter(f => !f.isDestroyed()).map(f => f.url))].filter((u): u is string => typeof u === 'string' && !!u)
+        : []
+      const seenMatch = new Set<string>()
+      const matches = frameUrls.flatMap(u => vault.matchingUrl(u)).filter(entry => {
+        if (seenMatch.has(entry.id)) return false
+        seenMatch.add(entry.id)
+        return true
+      })
+      const query = typeof args.query === 'string' && args.query.trim() ? args.query.trim() : undefined
+      const showAll = args.all === true || !!query || !currentUrl
+      return text({
+        ...(currentUrl ? { currentUrl } : {}),
+        matches,
+        ...(showAll ? { entries: vault.list(query) } : { totalEntries: vault.list().length }),
+        note: 'Metadata only: passwords and 2FA seeds never leave Apex. Use browser_vault_fill with entry_id to sign in directly on a matching HTTPS (or localhost) page.'
+      })
     }
     let navigated: Tab | undefined, watch: ReturnType<BrowserController['watchNavigation']> | undefined
     try {
@@ -931,6 +1130,19 @@ export class BrowserController {
       else if (name === 'browser_drag') await this.drag(tab, args)
       else if (name === 'browser_type') await this.typeText(tab, args)
       else if (name === 'browser_fill') note = await this.fill(tab, args)
+      else if (name === 'browser_vault_fill') {
+        const result = await this.fillVaultEntry(sid, String(args.entry_id ?? ''), {
+          tabId: tab.id,
+          fields: Array.isArray(args.fields) ? args.fields : undefined,
+          usernameRef: args.username_ref,
+          passwordRef: args.password_ref,
+          totpRef: args.totp_ref,
+          submit: args.submit === true
+        })
+        note = result.filled.length
+          ? `Identifiants « ${result.label} » injectés (${result.filled.join(', ')}) sur ${result.origin}${result.submitted ? ' et formulaire envoyé' : ''}.`
+          : (result.note ?? 'Aucun champ rempli.')
+      }
       else if (name === 'browser_upload') note = await this.upload(tab, args)
       else if (name === 'browser_key') {
         const stroke = parseKeyStroke(args.key)

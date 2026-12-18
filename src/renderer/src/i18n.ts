@@ -25,6 +25,7 @@ const EN: Record<string, string> = {
   'Titre': 'Title',
   'Regroupement':'Grouping', 'Recherche de conversations':'Conversation search',
   'Demande de financement':'Funding request', 'Reçu de financement':'Funding receipt', 'Vérification du retour':'Verifying return',
+  'Coffre de mots de passe':'Password vault', 'Connexion via le coffre':'Vault sign-in',
   'Envoi à une conversation':'Sending to a conversation', 'Réglages de conversation':'Conversation settings',
   'Suivi des conversations':'Conversation tracking', 'Lecture d’un compte rendu':'Reading a report',
   'Nouvelle conversation de travail':'New worker conversation',

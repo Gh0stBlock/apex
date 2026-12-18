@@ -33,6 +33,16 @@ import type {GroupStatusSnapshot} from '../shared/groupStatus'
 import type {LocalMediaPreview} from '../shared/localMedia'
 import type {AiConversationSearchOptions,AiConversationSearchResult,ConversationSearchPage} from '../shared/conversationSearch'
 import type {OutputFileAction} from '../shared/outputFiles'
+import type {
+  VaultEntryInput,
+  VaultEntrySummary,
+  VaultFillField,
+  VaultFillResult,
+  VaultImportResult,
+  VaultRevealResult,
+  VaultStatus,
+  VaultTotpCode
+} from '../shared/passwordVault'
 import type {BrowserViewportLease} from '../shared/browser'
 import type {EngineKind} from '../shared/managedRuntimes'
 import type {GitHubBridgeAcceptInput,GitHubBridgeAttachment,GitHubBridgeAttachmentInput,GitHubBridgeAttachRoomInput,GitHubBridgeConfigInput,GitHubBridgeCreateInput,GitHubBridgeEntry,GitHubBridgeInviteResult,GitHubBridgeOpenThreadInput,GitHubBridgePreparedAttachment,GitHubBridgeQuickCreateInput,GitHubBridgeSnapshot,GitHubBridgeUpdateInput,GitHubOpenThread} from '../shared/githubBridge'
@@ -179,6 +189,17 @@ export interface RelaisApi {
   browserCommand(id: string, action: BrowserAction): Promise<BrowserState>
   browserControlsFocused(id:string,focused:boolean):Promise<void>
   browserViewport(id: string, bounds: { x: number; y: number; width: number; height: number } | null,lease?:BrowserViewportLease): Promise<void>
+  vaultStatus(): Promise<VaultStatus>
+  vaultList(query?: string): Promise<VaultEntrySummary[]>
+  vaultMatchUrl(url: string): Promise<VaultEntrySummary[]>
+  vaultAdd(input: VaultEntryInput): Promise<VaultEntrySummary>
+  vaultUpdate(id: string, patch: Partial<VaultEntryInput>): Promise<VaultEntrySummary>
+  vaultRemove(id: string): Promise<boolean>
+  vaultReveal(id: string): Promise<VaultRevealResult>
+  vaultCopy(id: string, field: 'username' | 'password' | 'totp' | 'totpSecret'): Promise<{ copied: boolean; autoClearSeconds: number; totp?: VaultTotpCode }>
+  vaultTotp(id: string): Promise<VaultTotpCode | null>
+  vaultImportCsv(): Promise<VaultImportResult | null>
+  vaultFillTab(sessionId: string, entryId: string, fields?: VaultFillField[], submit?: boolean): Promise<VaultFillResult>
   onEvent(cb: (e: RelaisEvent) => void): () => void
 }
 
