@@ -63,6 +63,12 @@ export const MAX_DELEGATION_DEPTH=3
 export const MAX_ACTIVE_SPAWNED_WORKERS=16
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const working=(item:SessionSummary)=>['starting','running','waiting'].includes(item.status) || (item.background?.count ?? 0)>0 || (item.pendingMessages?.queued ?? 0)>0
+/**
+ * A delegated worker holds one of the MAX_ACTIVE_SPAWNED_WORKERS slots only while it answers, waits on a decision or has
+ * a queued message. An idle conversation that only keeps a background watch or timer (long-lived project orchestrators
+ * waiting on an outside event) does not hold a slot: when that work wakes it, it answers like any other turn.
+ */
+const holdsWorkerSlot=(item:SessionSummary)=>['starting','running','waiting'].includes(item.status) || (item.pendingMessages?.queued ?? 0)>0
 function routeIdentity(target:SessionSummary,account:NonNullable<ReturnType<Store['account']>>) {
   return hash([target.accountId,target.provider,target.model,target.effort,target.permissionMode,target.fastMode,target.cwd,target.projectId,account.id,account.configDir,account.provider,account.loggedIn])
 }
@@ -643,7 +649,7 @@ export class Orchestration {
     if(depth>=MAX_DELEGATION_DEPTH)throw Error('Profondeur de délégation maximale atteinte : un travail délégué ne crée pas d’autres conversations.')
     // One summaries() pass for the whole count: a per-child pass blocked the main thread for seconds on large histories.
     let busy:Set<string>|undefined
-    const isWorking=(child:string)=>(busy??=new Set(this.deps.summaries().filter(item=>!this.deps.store.session(item.id).deleted && working(item)).map(item=>item.id))).has(child)
+    const isWorking=(child:string)=>(busy??=new Set(this.deps.summaries().filter(item=>!this.deps.store.session(item.id).deleted && holdsWorkerSlot(item)).map(item=>item.id))).has(child)
     const active=[...spawner.keys()].filter(child=>this.launching.has(child) || isWorking(child)).length
     if(active>=MAX_ACTIVE_SPAWNED_WORKERS)throw Error(`Limite de ${MAX_ACTIVE_SPAWNED_WORKERS} conversations déléguées actives atteinte. Attends la fin de certaines.`)
     const store = this.deps.store, prefs = store.state.prefs

@@ -847,6 +847,12 @@ describe('Cross-conversation privilege, account and lineage boundaries',()=>{
     expect(()=>t.service.create('parent',{...task,request_id:'cap-over'})).toThrow('16')
     t.entries.get(child.conversationId)!.status='idle'
     expect((await t.service.create('parent',{...task,request_id:'cap-after-idle'})).delivery).toBe('started')
+    // An idle orchestrator that only keeps a background watch frees its slot; a queued message still holds one.
+    expect(()=>t.service.create('parent',{...task,request_id:'cap-full-again'})).toThrow('16')
+    Object.assign(t.entries.get(grandchild.conversationId)!,{status:'idle',background:{count:2}})
+    expect((await t.service.create('parent',{...task,request_id:'cap-after-background'})).delivery).toBe('started')
+    Object.assign(t.entries.get(worker.conversationId)!,{status:'idle',pendingMessages:{queued:1}})
+    expect(()=>t.service.create('parent',{...task,request_id:'cap-queued'})).toThrow('16')
     t.store.flush()
   })
 })

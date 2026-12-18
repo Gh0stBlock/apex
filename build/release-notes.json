@@ -1,4 +1,5 @@
 [
   "Links to an Apex conversation (apex://conversation/...) opened from a browser or another app now open that conversation in Apex: Apex declares its link scheme to macOS. Navigation only, a link never sends anything.",
-  "Delegation goes one level deeper: a project orchestrator started by an organizer conversation can now start its own grouped workers. Those workers still never delegate further, and the cap of 16 active delegated workers is unchanged."
+  "Delegation goes one level deeper: a project orchestrator started by an organizer conversation can now start its own grouped workers. Those workers still never delegate further.",
+  "The cap of 16 active delegated workers now counts only conversations that are answering, waiting on a decision or holding a queued message. An idle orchestrator that only keeps a background watch no longer blocks new workers."
 ]
