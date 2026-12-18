@@ -23,3 +23,13 @@ it('finds bare links in prose without swallowing punctuation or linking through 
 it('includes the usable local link in agent search and catalog metadata',()=>{
   expect(orchestrationSummary({id:'thread',title:'Feature review',status:'idle',heldElsewhere:false} as SessionSummary)).toMatchObject({id:'thread',url:'apex://conversation/thread',title:'Feature review'})
 })
+it('declares the apex scheme to macOS and opens only conversation links from outside',async()=>{
+  const {readFileSync}=await import('node:fs')
+  const builder=readFileSync(new URL('../electron-builder.yml',import.meta.url),'utf8')
+  expect(builder).toMatch(/protocols:\s*\n\s*-\s*name:[^\n]*\n\s*schemes:\s*\n\s*-\s*apex\b/)
+  const main=readFileSync(new URL('../src/main/index.ts',import.meta.url),'utf8')
+  expect(main).toMatch(/app\.on\('open-url'/)
+  expect(main).toMatch(/function openConversationLink\(url: unknown\): boolean \{\n\s*const id = conversationLinkId\(url\)\n\s*if \(!id\) return false/)
+  // The UI document scheme and actions never reach a conversation.
+  for(const url of ['apex://app/index.html','apex://conversation/id?send=yes','apex://conversation/id/send'])expect(conversationLinkId(url)).toBeUndefined()
+})

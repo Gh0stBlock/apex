@@ -27,7 +27,7 @@ import { ConversationJournal } from './journal'
 import {importPendingClaudeProjects} from './claudeImport'
 import { Engines } from './engines'
 import {readConversationView} from './conversationView'
-import {conversationLink} from '../shared/conversationLinks'
+import {conversationLink,conversationLinkId} from '../shared/conversationLinks'
 import { BrowserController } from './browser'
 import { BrowserMcp, onToolResultSent, sharedCredentialCaller } from './browserMcp'
 import { setConversationTitle } from './conversationTitle'
@@ -141,6 +141,24 @@ const rendererFile = join(__dirname, '../renderer/index.html')
 const devRendererUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
 const uiDocumentUrl = devRendererUrl ?? 'apex://app/index.html'
 let pendingOpen: string | null = null
+
+/**
+ * External conversation links (2026-12-18): a browser or another app opens
+ * apex://conversation/<id> through macOS. Navigation only: the link reveals a local conversation and never sends a
+ * prompt; any other apex:// URL (the UI document scheme) is ignored. Links that arrive before the window exists are
+ * opened by the boot handler through `pendingOpen`.
+ */
+function openConversationLink(url: unknown): boolean {
+  const id = conversationLinkId(url)
+  if (!id) return false
+  if (!app.isReady()) { pendingOpen = id; return true }
+  showConversation(id)
+  return true
+}
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  openConversationLink(url)
+})
 let testWallet: TestWalletVault | undefined
 let testWalletError: string | undefined
 let walletFunding: WalletFunding | undefined
@@ -1896,11 +1914,13 @@ function sanitizePatch(p: SessionPatch): SessionPatch {
 
 // ---- lifecycle ----
 
-app.on('second-instance', () => {
+app.on('second-instance', (_event, argv) => {
   if (win) {
     if (win.isMinimized()) win.restore()
     win.focus()
   }
+  // A link passed on the command line of a second launch (other platforms, scripts) opens its conversation.
+  for (const arg of argv) if (openConversationLink(arg)) break
 })
 
 /** Gauges: every 5 minutes, every 45s for active accounts, and right after any limit window reopens. */

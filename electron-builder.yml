@@ -7,6 +7,11 @@ files:
   - out/**
   - package.json
 asar: true
+# macOS hands apex://conversation/<id> links (browser, other apps) to Apex, which only reveals that conversation.
+protocols:
+  - name: Apex conversation link
+    schemes:
+      - apex
 npmRebuild: false
 extraFiles:
   # Jarvis voice helper (native/voice), signed by sign-app.cjs with --deep like the main binary.
