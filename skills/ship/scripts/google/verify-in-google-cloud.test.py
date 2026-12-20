@@ -1159,6 +1159,119 @@ src/client/foo/bar.test.ts
         expected = "\n".join(body_lines[1:-1])
         self.assertEqual(extracted, expected)
 
+    def test_overpainted_markers_feedback_prompt_and_ledger_sanitization(self):
+        # Cold state: empty strings fail closed cleanly.
+        self.assertEqual(vgc.sanitize_ledger_line("", models_label="gemini-4-neon-xhigh"), "")
+        self.assertFalse(vgc.ledger_line_is_valid(""))
+
+        # 1. Overpainted FINAL_REPORT_START (e.g. token counter or path tail) recovers cleanly.
+        overpainted_start = (
+            "▸ Thought for 2s\n"
+            "  FINAL_REPORT_, 567 tokens\n"
+            "  POINTS : none\n"
+            "  REJECTIONS : none\n"
+            "  ROUND REPORT\n"
+            "  LEDGER grade=B gates=pass bugproof=2/2 fixproof=0/0 important=0 bm=0 s=0 nits=3 rejected=0 preexisting=0 scope=full verdict=empty models=gemini-4-neon-xhigh\n"
+            "  END OF REPORT\n"
+            "  FINAL_REPORT_END\n"
+        )
+        extracted_start = rgc.extract_report(overpainted_start)
+        self.assertIsNotNone(extracted_start)
+        assert extracted_start is not None
+        self.assertTrue(extracted_start.startswith("POINTS : none"))
+        self.assertTrue(extracted_start.endswith("END OF REPORT"))
+        # Without an authentic report anchor, overpainted prefix alone is never accepted.
+        self.assertIsNone(rgc.extract_report("  FINAL_REPORT_, 567 tokens\nrandom prose\n  FINAL_REPORT_END\n"))
+
+        # 2. Split END* / Lo OF REPORT and FINAL_REPOR*· wrapping up ctrl+t / Loading... T_END*.
+        split_ctrl_t = (
+            "  FINAL_REPORT_START\n"
+            "  POINTS :\n  P1 [S] src/a.ts:1 : x\n  REJECTIONS : none\n"
+            "  ROUND REPORT\n"
+            "  LEDGER grade=B gates=pass bugproof=0/0 fixproof=0/0 important=1 bm=0 s=1 nits=0 rejected=0 preexisting=0 scope=full verdict=non-empty models=gemini-4-neon-xhigh\n"
+            "  END*\n"
+            "⢿  Lo OF REPORT\n"
+            "  FINAL_REPOR*· wrapping up   ctrl+t\n"
+            "⣻  Loading... T_END*\n"
+            ">\n" + ("─" * 40) + "\n? for shortcuts\n"
+        )
+        extracted_split = rgc.extract_report(split_ctrl_t)
+        self.assertIsNotNone(extracted_split)
+        assert extracted_split is not None
+        self.assertIn("LEDGER grade=B", extracted_split)
+        # Split END* / Lo OF REPORT also closes a final=True report when the closing marker never rendered.
+        split_fin_only = (
+            "  FINAL_REPORT_START\n"
+            "  POINTS : none\n  REJECTIONS : none\n  ROUND REPORT\n"
+            "  END*\n"
+            "⢿  Lo OF REPORT\n"
+        )
+        self.assertIsNone(rgc.extract_report(split_fin_only, final=False))
+        self.assertIsNotNone(rgc.extract_report(split_fin_only, final=True))
+
+        # 3. Split END OF RE / Loading..PORT and footer-tip tail on FINAL_REPORT_END.
+        tip_tail = (
+            "  FINAL_REPORT_START\n"
+            "  POINTS : none\n  REJECTIONS : none\n  ROUND REPORT\n"
+            "  LEDGER grade=C gates=pass bugproof=0/0 fixproof=1/1 important=0 bm=0 s=0 nits=5 rejected=2 preexisting=0 scope=full verdict=empty models=gemini-4-neon-xhigh\n"
+            "  END OF RE\n"
+            "⣾  Loading..PORT\n"
+            "  FINAL_REPORT_END to open an external editor for long prompts.\n"
+        )
+        extracted_tip = rgc.extract_report(tip_tail)
+        self.assertIsNotNone(extracted_tip)
+        assert extracted_tip is not None
+        self.assertIn("verdict=empty", extracted_tip)
+        # Ordinary prose sentence after FINAL_REPORT_END remains rejected.
+        self.assertIsNone(rgc.extract_report("FINAL_REPORT_START\nPOINTS : none\nFINAL_REPORT_END is the closing token\n"))
+
+        # 4. NPS feedback prompt replacing composer above `? for shortcuts` is idle.
+        nps_viewport = "\n".join(
+            [
+                "⡿  Generating... stale scrollback spinner",
+                "  FINAL_REPORT_START",
+                "  CONFIRMED_POINTS : none",
+                "  END OF REPORT",
+                "  FINAL_REPORT_END",
+                " How's the CLI experience so far? Help us improve:",
+                " [1] Good  [2] Fine  [3] Bad  [0] Skip",
+                "? for shortcuts    remote · my-app · Gemini 4 Neon · xhigh",
+            ]
+        )
+        self.assertFalse(rgc._is_tui_active(nps_viewport))
+        self.assertTrue(rgc._is_tui_idle(nps_viewport))
+        # Feedback prompt with live background task on bottom bar MUST stay active.
+        nps_busy = nps_viewport.replace("Gemini 4 Neon · xhigh", "1 task(s) · /tasks")
+        self.assertTrue(rgc._is_tui_active(nps_busy))
+        self.assertFalse(rgc._is_tui_idle(nps_busy))
+
+        # 5. Trailing TUI path residue on `models=` is repaired cleanly to models_label.
+        garbled_models_report = (
+            "POINTS : none\nREJECTIONS : none\nROUND REPORT\n"
+            "LEDGER grade=C gates=pass bugproof=0/0 fixproof=0/0 important=0 bm=0 s=0 nits=1 rejected=0 preexisting=0 scope=fixes verdict=empty "
+            "models=gemini-4-neon-xhights/modules/checkout/providers/CartProvider.test\n"
+            "END OF REPORT"
+        )
+        merged_clean, ledger_clean = vgc.reconcile_ledger_and_report(
+            garbled_models_report, [], grade_letter="C", scope="fixes", models_label="gemini-4-neon-xhigh"
+        )
+        self.assertTrue(ledger_clean.endswith(" models=gemini-4-neon-xhigh"))
+        self.assertIn("models=gemini-4-neon-xhigh\nEND OF REPORT", merged_clean)
+        self.assertIsNone(
+            vgc.ledger_row_refusal(garbled_models_report, vgc.kept_points_check(garbled_models_report), models_label="gemini-4-neon-xhigh")
+        )
+
+        # 6. Middle-field TUI corruption fails closed and is refused from ledger.tsv.
+        corrupt_mid_report = (
+            "POINTS :\nP1 [B/M] a.ts:1 : bug\nREJECTIONS : R1 b.ts:2 : no\nROUND REPORT\n"
+            "LEDGER grade=C gates=pass bugproof=0/0 fixproof=4/4 important=1 bm=1 s=0 nits=3 rejected=2pkg-example@1.2.3pe=full verdict=non-empty models=gemini-4-neon-xhigh\n"
+            "END OF REPORT"
+        )
+        self.assertEqual(
+            vgc.ledger_row_refusal(corrupt_mid_report, vgc.kept_points_check(corrupt_mid_report), models_label="gemini-4-neon-xhigh"),
+            "the LEDGER line is corrupted by terminal repaint",
+        )
+
 
 class TestRoundRulesAndKnownIssues(unittest.TestCase):
     """Known-issues selection, round cap and report format."""

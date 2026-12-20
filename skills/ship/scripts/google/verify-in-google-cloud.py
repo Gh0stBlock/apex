@@ -584,6 +584,99 @@ def parse_shard_result(text: str, expected_index: int, expected_total: int) -> d
 KEPT_POINT_LINE_RE = re.compile(r"^[ \t]*(?:[•*\-]|\d+[.)])[ \t]*\[(?:B/M|S)\]")
 NUMBERED_POINT_RE = re.compile(r"^[ \t]*(?:[•*\-][ \t]*)?\**P(\d{1,3})\b")
 REPORT_LEDGER_RE = re.compile(r"^[ \t]*LEDGER\s+(.+)$", re.M)
+_LEDGER_KEY_PATTERNS = {
+    "grade": re.compile(r"^[ABC]$"),
+    "gates": re.compile(r"^(?:pass|fail)$"),
+    "bugproof": re.compile(r"^\d+/\d+$"),
+    "fixproof": re.compile(r"^\d+/\d+$"),
+    "important": re.compile(r"^\d+$"),
+    "bm": re.compile(r"^\d+$"),
+    "s": re.compile(r"^\d+$"),
+    "nits": re.compile(r"^\d+$"),
+    "rejected": re.compile(r"^\d+$"),
+    "preexisting": re.compile(r"^\d+$"),
+    "scope": re.compile(r"^(?:full|fixes)$"),
+    "verdict": re.compile(r"^(?:empty|non-empty)$"),
+    "models": re.compile(r"^[A-Za-z0-9.+_-]+$"),
+}
+_REQUIRED_LEDGER_KEYS = (
+    "grade",
+    "gates",
+    "bugproof",
+    "fixproof",
+    "important",
+    "bm",
+    "s",
+    "nits",
+    "rejected",
+    "preexisting",
+    "scope",
+    "verdict",
+    "models",
+)
+
+
+def sanitize_ledger_line(ledger_line: str, *, models_label: str = "") -> str:
+    """Repair trailing TUI overpaint residue on `models=` when all other canonical LEDGER fields are intact.
+
+    Example of terminal overpaint residue:
+      `models=gemini-4-neon-xhights/modules/checkout/providers/CartProvider.test`
+    Only repairs `models=` when its prefix matches `models_label` and the preceding 12 canonical
+    fields are completely valid; corrupted middle fields are left untouched so `ledger_row_refusal`
+    rejects them fail-closed.
+    """
+    raw = (ledger_line or "").strip()
+    if not raw or not models_label:
+        return raw
+    m = re.match(r"^LEDGER\s+(.+)$", raw)
+    if not m:
+        return raw
+    tokens = m.group(1).split()
+    models_idx = next((i for i, tok in enumerate(tokens) if tok.startswith("models=")), None)
+    if models_idx is None:
+        return raw
+    prefix_tokens = tokens[:models_idx]
+    parsed_prefix: dict[str, str] = {}
+    for tok in prefix_tokens:
+        if "=" not in tok:
+            return raw
+        k, v = tok.split("=", 1)
+        pat = _LEDGER_KEY_PATTERNS.get(k)
+        if pat is None or not pat.match(v) or k in parsed_prefix:
+            return raw
+        parsed_prefix[k] = v
+    required_before = [k for k in _REQUIRED_LEDGER_KEYS if k != "models"]
+    if any(k not in parsed_prefix for k in required_before):
+        return raw
+    models_val = tokens[models_idx].split("=", 1)[1]
+    trailing = tokens[models_idx + 1 :]
+    needs_repair = (not _LEDGER_KEY_PATTERNS["models"].match(models_val)) or bool(trailing)
+    if not needs_repair:
+        return raw
+    # Do not drop trailing tokens that look like valid key=val ledger fields.
+    if any("=" in tok for tok in trailing):
+        return raw
+    prefix_need = min(12, len(models_label))
+    if not models_val.startswith(models_label[:prefix_need]):
+        return raw
+    return "LEDGER " + " ".join([*prefix_tokens, f"models={models_label}"])
+
+
+def ledger_line_is_valid(ledger_body: str) -> bool:
+    """Return True only when every token on a non-smoke LEDGER line matches the canonical schema."""
+    tokens = (ledger_body or "").strip().split()
+    if not tokens:
+        return False
+    seen: dict[str, str] = {}
+    for tok in tokens:
+        if "=" not in tok:
+            return False
+        k, v = tok.split("=", 1)
+        pat = _LEDGER_KEY_PATTERNS.get(k)
+        if pat is None or not pat.match(v) or k in seen:
+            return False
+        seen[k] = v
+    return all(k in seen for k in _REQUIRED_LEDGER_KEYS)
 
 
 def kept_points_check(review_report: str | None) -> str:
@@ -628,18 +721,23 @@ def kept_points_check(review_report: str | None) -> str:
     return f"mismatch important={expected} seen={len(seen)}: read REVIEW_LOG"
 
 
-def ledger_row_refusal(review_report: str | None, count_check: str) -> str | None:
+def ledger_row_refusal(review_report: str | None, count_check: str, *, models_label: str = "") -> str | None:
     """Why this round must not be written to the ledger (`<runsDir>/ledger.tsv`), or None when it can be.
 
     The ledger is what the merge gate reads. A row is written only from a LEDGER line the round
-    itself wrote and that adds up, and an empty verdict only when the captured report confirms it:
-    numbers made up by the launcher, or a `verdict=empty` beside kept findings, never reach it."""
+    itself wrote and that adds up, matches canonical schema without TUI overpaint corruption, and
+    an empty verdict only when the captured report confirms it: numbers made up by the launcher,
+    garbled fields, or a `verdict=empty` beside kept findings never reach it."""
     ledger = REPORT_LEDGER_RE.search(review_report or "")
     if not ledger or count_check.startswith("n/a no LEDGER"):
         return "no LEDGER line in the captured report"
     if count_check.startswith("mismatch LEDGER"):
         return "the LEDGER line does not add up"
-    if re.search(r"\bverdict=empty\b", ledger.group(1)) and not count_check.startswith("ok"):
+    cleaned = sanitize_ledger_line("LEDGER " + ledger.group(1), models_label=models_label)
+    cleaned_body = re.sub(r"^LEDGER\s+", "", cleaned)
+    if not ledger_line_is_valid(cleaned_body):
+        return "the LEDGER line is corrupted by terminal repaint"
+    if re.search(r"\bverdict=empty\b", cleaned_body) and not count_check.startswith("ok"):
         return "an empty verdict the captured report does not confirm"
     return None
 
@@ -677,10 +775,12 @@ def reconcile_ledger_and_report(
     report_text = (review_report or "").strip()
     ledger_match = re.search(r"^[ \t]*(LEDGER\s+.+)$", report_text, re.M)
     if ledger_match:
-        ledger_line = ledger_match.group(1).strip()
+        raw_ledger_line = ledger_match.group(1).strip()
+        ledger_line = sanitize_ledger_line(raw_ledger_line, models_label=models_label)
         if any_shard_failed:
             ledger_line = re.sub(r"\bgates=(?:pass|fail)\b", "gates=fail", ledger_line)
             ledger_line = re.sub(r"\bverdict=(?:empty|non-empty)\b", "verdict=non-empty", ledger_line)
+        if ledger_line != raw_ledger_line:
             report_text = report_text[: ledger_match.start(1)] + ledger_line + report_text[ledger_match.end(1) :]
     else:
         gates_val = "fail" if (any_shard_failed or not report_text) else "pass"
@@ -1216,7 +1316,7 @@ def main(argv: list[str] | None = None) -> int:
 
     overall_status = aggregate_run_status(review_res.status, shard_summaries)
     count_check = "" if is_smoke else kept_points_check(review_res.report)
-    ledger_refusal = None if is_smoke else ledger_row_refusal(review_res.report, count_check)
+    ledger_refusal = None if is_smoke else ledger_row_refusal(review_res.report, count_check, models_label=models_label)
     saved_report_path: Path | None = None
     saved_ledger_path: Path | None = None
     if args.round and overall_status == "COMPLETED":

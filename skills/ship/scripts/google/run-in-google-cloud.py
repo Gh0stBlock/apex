@@ -432,27 +432,33 @@ def build_prompt(task: str, repo: str, branch: str | None) -> str:
 
 REPORT_START_LINE_RE = re.compile(r"^[ \t]*FINAL_REPORT_START[ \t]*$")
 # The TUI can leave a cursor, emphasis mark ("FINAL_REPORT_END*"), divider bar ("FINAL_REPORT_END─────..."),
-# or overpainted step-status tail ("FINAL_REPORT_ENDapping up   ctrl+t") glued to the closing marker,
+# overpainted step-status tail ("FINAL_REPORT_ENDapping up   ctrl+t"), or footer tip tail
+# ("FINAL_REPORT_END to open an external editor for long prompts.") glued to the closing marker,
 # while ordinary word continuations like "FINAL_REPORT_ENDING" remain rejected.
 REPORT_END_LINE_RE = re.compile(
-    r"^[ \t]*FINAL_REPORT_END(?:[^\w\n]*|[^\n]*\bctrl\+t[ \t]*)[ \t]*$"
+    r"^[ \t]*FINAL_REPORT_END(?:[^\w\n]*|[^\n]*\bctrl\+t[ \t]*|[ \t]+(?:to open an external editor|Tip:|Press |Use /|for shortcuts|remote ·)[^\n]*)[ \t]*$"
 )
 REPORT_LAST_LINE_RE = re.compile(r"^[ \t]*END OF REPORT[ \t]*$")
-# Spinner repaints can split a marker across two adjacent rows ("  FINAL_RE" / "⡿  Working..PORT_END"
-# or "  FINAL_" / "⣻  GenerL_REPORT_END"; similarly "  END OF REP" / "⢿  Generating... ORT").
+# Spinner repaints can split a marker across two adjacent rows ("  FINAL_RE" / "⡿  Working..PORT_END",
+# "  FINAL_REPOR*· wrapping up   ctrl+t" / "⣻  Loading... T_END*", or "  END*" / "⢿  Lo OF REPORT").
 _SPINNER_PREFIX_RE = re.compile(r"^[ \t]*[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]")
 _SPLIT_END_HEAD_RE = re.compile(
-    r"^[ \t]*FINAL_(?:R|RE|REP|REPO|REPOR|REPORT|REPORT_|REPORT_E|REPORT_EN)?[ \t]*$"
+    r"^[ \t]*FINAL_(?:R|RE|REP|REPO|REPOR|REPORT|REPORT_|REPORT_E|REPORT_EN)?(?:[^\w\n]*|[^\n]*\bctrl\+t[ \t]*)[ \t]*$"
 )
 _SPLIT_END_TAIL_RE = re.compile(
     r"(?:FINAL_REPORT_END|INAL_REPORT_END|NAL_REPORT_END|AL_REPORT_END|L_REPORT_END|_REPORT_END"
     r"|REPORT_END|EPORT_END|PORT_END|ORT_END|RT_END|T_END|_END|[.… \t]END)[^\w\n]*[ \t]*$"
 )
-_SPLIT_FIN_HEAD_RE = re.compile(r"^[ \t]*END OF R(?:E|EP|EPO|EPOR)?[ \t]*$")
-_SPLIT_FIN_TAIL_RE = re.compile(r"(?:[ \t]|[.…])(?:EPORT|PORT|ORT|RT|T)[ \t]*$")
+_SPLIT_FIN_HEAD_RE = re.compile(
+    r"^[ \t]*END(?:[ \t]+OF(?:[ \t]+R(?:E(?:P(?:O(?:R)?)?)?)?)?)?[^\w\n]*[ \t]*$"
+)
+_SPLIT_FIN_TAIL_RE = re.compile(
+    r"(?:[ \t]|[.…])(?:OF[ \t]+REPORT|REPORT|EPORT|PORT|ORT|RT|T)[^\w\n]*[ \t]*$"
+)
 _PROMPT_LINE_RE = re.compile(r"^[ \t]*>[ \t]*$")
 _DIVIDER_LINE_RE = re.compile(r"^[ \t]*─{20,}[ \t]*$")
 _SHORTCUTS_LINE_RE = re.compile(r"^[ \t]*\? for shortcuts\b")
+_FEEDBACK_PROMPT_RE = re.compile(r"^[ \t]*(?:How's the CLI experience so far\?|\[1\]\s+Good\s+\[2\]\s+Fine)\b", re.I)
 _ESC_ONLY_LINE_RE = re.compile(r"^[ \t]*esc to cancel\b", re.I)
 _TASKS_ACTIVE_RE = re.compile(r"\b[1-9]\d*\s+task\(s\)\s+·\s+/tasks", re.I)
 
@@ -461,8 +467,14 @@ def _is_prompt_echo(body: str) -> bool:
     return body == "` and `" or "standalone marker lines" in body or "\nTask:\n" in body
 
 
-# A start line painted over an older line keeps that line's tail ("FINAL_REPORT_START261 : ...").
-REPORT_START_RESIDUE_RE = re.compile(r"^[ \t]*FINAL_REPORT_START")
+# A start line painted over an older line keeps that line's tail ("FINAL_REPORT_START261 : ...",
+# "FINAL_REPORT_, 567 tokens", or "FINAL_REPORT_START   /home/...").
+REPORT_START_RESIDUE_RE = re.compile(r"^[ \t]*FINAL_REPORT_(?:START|(?=[,·*─]))")
+_OVERPAINTED_START_LINE_RE = re.compile(r"^[ \t]*FINAL_REPORT_(?:START(?=[\s,.:;·*─/\\-])|(?=[,·*─]))")
+_REPORT_BODY_ANCHOR_RE = re.compile(
+    r"^[ \t]*(?:POINTS[ \t]*:|CONFIRMED_POINTS[ \t]*:|ROUND REPORT\b|FINAL REPORT\b|SHARD_RESULT\b)",
+    re.M,
+)
 
 
 def _report_block(lines: list[str], start: int, stop: int) -> str:
@@ -534,23 +546,46 @@ def extract_report(text: str, final: bool = False) -> str | None:
     lines = text.split("\n")
     starts = [i for i, line in enumerate(lines) if REPORT_START_LINE_RE.match(line)]
     ends = _find_end_indices(lines)
-    if not starts:
-        return None
-    last_start = starts[-1]
-    if not any(end > last_start for end in ends):
-        if not final:
-            return None
-        last_line = _find_last_fin_index(lines, last_start)
-        if last_line is not None:
-            body = _report_block(lines, last_start, last_line + 1)
+    if starts:
+        last_start = starts[-1]
+        if not any(end > last_start for end in ends):
+            if not final:
+                return None
+            last_line = _find_last_fin_index(lines, last_start)
+            if last_line is not None:
+                body = _report_block(lines, last_start, last_line + 1)
+                if body and not _is_prompt_echo(body):
+                    return body
+        for end in reversed(ends):
+            start = max((i for i in starts if i < end), default=None)
+            if start is None:
+                continue
+            body = _report_block(lines, start, end)
             if body and not _is_prompt_echo(body):
                 return body
+
+    # Fallback when the only FINAL_REPORT_START row was overpainted by a TUI counter or path
+    # (e.g. "FINAL_REPORT_, 567 tokens"): require an authentic report anchor inside the block.
+    overpainted = [
+        i for i, line in enumerate(lines) if _OVERPAINTED_START_LINE_RE.match(line) and not REPORT_START_LINE_RE.match(line)
+    ]
+    if not overpainted:
+        return None
+    last_over = overpainted[-1]
+    if not any(end > last_over for end in ends):
+        if not final:
+            return None
+        last_line = _find_last_fin_index(lines, last_over)
+        if last_line is not None:
+            body = _report_block(lines, last_over, last_line + 1)
+            if body and not _is_prompt_echo(body) and _REPORT_BODY_ANCHOR_RE.search(body):
+                return body
     for end in reversed(ends):
-        start = max((i for i in starts if i < end), default=None)
+        start = max((i for i in overpainted if i < end), default=None)
         if start is None:
             continue
         body = _report_block(lines, start, end)
-        if body and not _is_prompt_echo(body):
+        if body and not _is_prompt_echo(body) and _REPORT_BODY_ANCHOR_RE.search(body):
             return body
     return None
 
@@ -576,6 +611,10 @@ def _live_status_lines(viewport: str) -> list[str]:
             div_idx = max((i for i, line in enumerate(tail[:-1]) if _DIVIDER_LINE_RE.match(line)), default=None)
             if div_idx is not None:
                 below = tail[div_idx + 1 :]
+                return [line for i, line in enumerate(below) if i == len(below) - 1 or not _ESC_ONLY_LINE_RE.match(line)]
+            fb_idx = max((i for i, line in enumerate(tail[:-1]) if _FEEDBACK_PROMPT_RE.match(line)), default=None)
+            if fb_idx is not None:
+                below = tail[fb_idx:]
                 return [line for i, line in enumerate(below) if i == len(below) - 1 or not _ESC_ONLY_LINE_RE.match(line)]
         return tail
     below = tail[prompt_idx + 1 :]

@@ -180,11 +180,16 @@ def terminal_failure(events: list[tuple[str, str, str]]) -> tuple[str, str] | No
     if meta is None:
         return None
     is_err, turns = meta
+    # Anchor at the previous non-error result that actually executed turns (turns > 0), so repeated
+    # empty turns=0 wakeups after a rate-limit stop never hide the preceding rate_limit / banner.
     prev_ok_result = max(
         (
             i
             for i, (_, kind, body) in enumerate(events[:-1])
-            if kind == "result" and (_parse_result_meta(body) or (True, 0))[0] is False
+            if kind == "result"
+            and (parsed_meta := _parse_result_meta(body)) is not None
+            and parsed_meta[0] is False
+            and parsed_meta[1] > 0
         ),
         default=-1,
     )
@@ -195,7 +200,7 @@ def terminal_failure(events: list[tuple[str, str, str]]) -> tuple[str, str] | No
         "",
     )
     has_limit_banner = bool(LIMIT_BANNER_RE.match(last_asst))
-    if has_rate_limit_rej and (is_err or (turns == 0 and has_limit_banner)):
+    if (has_rate_limit_rej and (is_err or turns == 0)) or (turns == 0 and has_limit_banner):
         raw = last_asst if has_limit_banner else last_body
         return ("RATE_LIMITED", " ".join(raw.split())[:200])
     if is_err:

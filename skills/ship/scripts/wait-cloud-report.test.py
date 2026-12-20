@@ -284,6 +284,45 @@ class TerminalFailure(unittest.TestCase):
         ))["events"]
         self.assertEqual(wcr.terminal_failure(no_window_rl), ("RATE_LIMITED", "You've hit your limit · resets 10am (UTC)"))
 
+    def test_double_zero_turn_wakeup_and_omitted_rate_limit_event_still_detect_rate_limited(self):
+        # Cold state: empty event list returns None.
+        self.assertIsNone(wcr.terminal_failure([]))
+        # Background wakeup emits a second empty turns=0 result after the rate_limit: rejected + weekly limit banner.
+        double_wakeup = wcr.parse_log(log(
+            "rate_limit: rejected (seven_day) resets_at=1797429600",
+            "assistant: You've hit your weekly limit · resets 2pm (UTC)",
+            "init: model=claude-opus-5-5 cwd=/home/user/repo",
+            "result: success is_error=false turns=0 duration=0s",
+            "init: model=claude-opus-5-5 cwd=/home/user/repo",
+            "result: success is_error=false turns=0 duration=0s",
+        ))["events"]
+        self.assertEqual(
+            wcr.terminal_failure(double_wakeup),
+            ("RATE_LIMITED", "You've hit your weekly limit · resets 2pm (UTC)"),
+        )
+        # Condensed log omits rate_limit event, keeping only the platform-injected limit banner followed by empty turns=0 results.
+        banner_only = wcr.parse_log(log(
+            "tool_result: src/Toast.tsx:324",
+            "assistant: You've hit your 5-hour limit · resets 4:30pm (UTC)",
+            "init: model=claude-opus-5-5 cwd=/home/user/repo",
+            "result: success is_error=false turns=0 duration=0s",
+            "init: model=claude-opus-5-5 cwd=/home/user/repo",
+            "result: success is_error=false turns=0 duration=0s",
+        ))["events"]
+        self.assertEqual(
+            wcr.terminal_failure(banner_only),
+            ("RATE_LIMITED", "You've hit your 5-hour limit · resets 4:30pm (UTC)"),
+        )
+        # If a later real turn (turns > 0) actually ran after an old rate limit, it is NOT aborted.
+        recovered = wcr.parse_log(log(
+            "rate_limit: rejected (five_hour) resets_at=1797429600",
+            "assistant: You've hit your 5-hour limit · resets 4:30pm (UTC)",
+            "result: success is_error=false turns=0 duration=0s",
+            "assistant: Resumed and completed review.",
+            "result: success is_error=false turns=4 duration=30s - done",
+        ))["events"]
+        self.assertIsNone(wcr.terminal_failure(recovered))
+
 
 class Activity(unittest.TestCase):
     def test_signature_moves_with_a_new_event(self):
