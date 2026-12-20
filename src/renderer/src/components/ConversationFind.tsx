@@ -5,7 +5,7 @@ import { IconChevronDown, IconSearch, IconX } from './icons'
 
 export const OPEN_CONVERSATION_FIND = 'apex:conversation-find'
 
-const SKIP_SELECTOR = '.message-copy, .read-code, .message-check-delivery, .message-delivery, button.tool-head'
+const SKIP_SELECTOR = '.message-copy, .read-code, .message-check-delivery, .message-delivery, button.tool-head, .bubble-disclosure-kind, .bubble-disclosure-meta, .bubble-disclosure-preview, .bubble-disclosure-footer, .bubble-source-link, .bubble-long-toggle'
 const HIGHLIGHT_ALL = 'conv-find'
 const HIGHLIGHT_ACTIVE = 'conv-find-active'
 
@@ -67,14 +67,23 @@ function collectMatches(container: HTMLElement, query: string): { matches: DomMa
 }
 
 function scrollToMatch(scroller: HTMLElement, match: DomMatch): void {
-  const rect = match.range.getBoundingClientRect?.()
-  const host = scroller.getBoundingClientRect?.()
-  if (rect && host && (rect.height > 0 || rect.width > 0) && host.height > 0) {
-    const top = scroller.scrollTop + (rect.top - host.top) - host.height / 2 + rect.height / 2
-    scroller.scrollTo?.({ top: Math.max(0, top), behavior: 'smooth' })
-    return
+  const scrollRange = (): boolean => {
+    const rect = match.range.getBoundingClientRect?.()
+    const host = scroller.getBoundingClientRect?.()
+    if (rect && host && (rect.height > 0 || rect.width > 0) && host.height > 0) {
+      const top = scroller.scrollTop + (rect.top - host.top) - host.height / 2 + rect.height / 2
+      scroller.scrollTo?.({ top: Math.max(0, top), behavior: 'smooth' })
+      return true
+    }
+    return false
   }
+  if (scrollRange()) return
   match.element.scrollIntoView?.({ block: 'center' })
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(() => {
+      if (scroller.isConnected && match.element.isConnected) scrollRange()
+    })
+  }
 }
 
 export function ConversationFindToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {

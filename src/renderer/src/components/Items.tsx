@@ -1,5 +1,6 @@
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Item } from '../../../shared/types'
+import { parseUserMessage } from '../../../shared/userMessage'
 import { useI18n } from '../i18n'
 import { clearSentImagePreviewAt, getSentImagePreviews } from '../sentImagePreviews'
 import { toast } from '../store'
@@ -9,6 +10,7 @@ import { FileCards } from './FileCards'
 import { IconCheck, IconChevron, IconCopy } from './icons'
 import { Markdown } from './Markdown'
 import { errorText } from './ui'
+import { UserMessageContent } from './UserMessageContent'
 
 type ToolItem = Extract<Item, { kind: 'tool' }>
 const str = (v: unknown): string => typeof v === 'string' ? v : ''
@@ -166,17 +168,35 @@ function SentAwareImage({ messageId, index, url, width, height, alt }: {
   )
 }
 
-export const ItemView = memo(function ItemView({ item, onCheckDelivery }: { item: Item; onCheckDelivery?: () => Promise<void> }) {
+export const ItemView = memo(function ItemView({ item, onCheckDelivery, searchHighlight = false, onInspect }: {
+  item: Item
+  onCheckDelivery?: () => Promise<void>
+  searchHighlight?: boolean
+  onInspect?: () => void
+}) {
   const { t, language } = useI18n()
   const [copied, setCopied] = useState(false)
   const [checking, setChecking] = useState(false)
+  const parsedUser = useMemo(
+    () => (item.kind === 'user' && !item.resumeRequest) || (item.kind === 'notice' && item.fromConversation)
+      ? parseUserMessage(item.text)
+      : null,
+    [item]
+  )
   switch (item.kind) {
     case 'user': {
       const safeAttachments = item.attachments?.filter(img => /^apex-image:\/\/local\/[a-f0-9]{64}$/.test(img.url)) ?? []
       const localPreviews = !safeAttachments.length ? getSentImagePreviews(item.id)?.filter((img): img is NonNullable<typeof img> => !!img) : undefined
+      const structured = parsedUser?.kind === 'conversation' || parsedUser?.kind === 'agent-chat'
+      const bubbleClass = [
+        'bubble',
+        structured ? 'bubble-structured' : '',
+        parsedUser?.collapsible ? 'bubble-collapsible' : '',
+        parsedUser?.kind === 'long' ? 'bubble-has-long' : ''
+      ].filter(Boolean).join(' ')
       return (
         <div className="msg user">
-          <div className="bubble">
+          <div className={bubbleClass}>
             {!!item.files?.length && <FileCards files={item.files} />}
             {safeAttachments.length ? (
               <div className="message-images">
@@ -187,7 +207,11 @@ export const ItemView = memo(function ItemView({ item, onCheckDelivery }: { item
                 {localPreviews.map((img, i) => <img key={`${item.id}:local:${i}`} src={img.url} width={img.width} height={img.height} decoding="sync" alt={`${t('Image jointe', 'Attached image')} ${i + 1}`} />)}
               </div>
             ) : item.images ? <div className="attach-note">{item.images} image{item.images > 1 ? 's' : ''} jointe{item.images > 1 ? 's' : ''}</div> : null}
-            {item.resumeRequest ? t(item.delivery === 'sent' ? 'Reprise confirmée par Google' : 'Reprise demandée', item.delivery === 'sent' ? 'Google confirmed the restart' : 'Resume requested') : <ConversationText text={item.text} />}
+            {item.resumeRequest
+              ? t(item.delivery === 'sent' ? 'Reprise confirmée par Google' : 'Reprise demandée', item.delivery === 'sent' ? 'Google confirmed the restart' : 'Resume requested')
+              : parsedUser
+                ? <UserMessageContent key={item.id} parsed={parsedUser} searchHighlight={searchHighlight} onInspect={onInspect} />
+                : <ConversationText text={item.text} />}
             {item.delivery === 'queued' && <div className="message-delivery" role="status">{t('En attente de confirmation du moteur', 'Waiting for the engine to acknowledge this message')}</div>}
             {item.delivery === 'unconfirmed' && <div className="message-delivery" role="status">{t('Envoi non confirmé : vérifier le fil avant de renvoyer.', 'Send unconfirmed: check the thread before resending.')}</div>}
             {onCheckDelivery && (item.delivery === 'queued' || item.delivery === 'unconfirmed') && (
@@ -220,7 +244,21 @@ export const ItemView = memo(function ItemView({ item, onCheckDelivery }: { item
     case 'thinking': return <Thinking text={item.text} />
     case 'tool': return <ToolRow item={item} />
     case 'notice':
-      if (item.fromConversation) return <div className="notice info incoming-message"><ConversationText text={item.text} /></div>
+      if (item.fromConversation) {
+        const structured = parsedUser?.kind === 'conversation' || parsedUser?.kind === 'agent-chat'
+        const incomingClass = [
+          'notice info incoming-message',
+          structured ? 'incoming-structured' : '',
+          parsedUser?.kind === 'long' ? 'incoming-long' : ''
+        ].filter(Boolean).join(' ')
+        return (
+          <div className={incomingClass}>
+            {parsedUser
+              ? <UserMessageContent key={item.id} parsed={parsedUser} searchHighlight={searchHighlight} onInspect={onInspect} />
+              : <ConversationText text={item.text} />}
+          </div>
+        )
+      }
       return (
         <div className={`notice ${item.tone}`}>
           {language === 'en' && item.text.startsWith('Suite avec ')

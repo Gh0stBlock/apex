@@ -1,5 +1,4 @@
 [
-  "Secure local password vault: save website logins and optional 2FA (TOTP) secrets in Settings > Vault or from the integrated browser key button. Sealed with macOS Keychain + domain-bound AES-256-GCM; Touch ID protects manual reveals and copies.",
-  "Direct blind autofill for agents: Claude, Codex and Google Antigravity can sign into saved HTTPS (or localhost) sites automatically via browser_vault_list and browser_vault_fill without ever seeing passwords or 2FA seeds.",
-  "CSV import for Apple Passwords, Chrome, Bitwarden, 1Password and KeePassXC exports."
+  "Collapsible dropdown for long messages: inter-conversation messages, Agent Chat wakes and large user prompts now collapse by default into a compact card with sender title, line count, preview and a separate Open link. Cmd+F and search jumps expand matching messages automatically.",
+  "Google Antigravity model catalog: automatic refresh, Gemini Helium support and native onboarding sync so newly released models appear automatically."
 ]

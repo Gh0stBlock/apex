@@ -125,6 +125,11 @@ struct ApexLayoutProbe: App {
             store.prefs?.customFolders = [CustomFolder(id: folder, name: "Dossier du Mac")]
             store.prefs?.collapsedCategories?[folder] = false
             if let i = store.sessions.firstIndex(where: { $0.id == "demo-4" }) { store.sessions[i].folderId = folder }
+        case "long-history":
+            // A long synthetic conversation, opened from another one (see APEX_PROBE_MODE=open).
+            model.items = longHistory(turns: Int(env("APEX_PROBE_TURNS") ?? "30") ?? 30); model.revision += 1
+            if env("APEX_PROBE_LATE_ITEMS") == "1" { model.items = []; model.loaded = false; model.revision += 1 }
+            store.selected = "demo-3"
         case _ where scenario.hasPrefix("media"): store.phase = .loading
         default: break
         }
@@ -268,6 +273,77 @@ struct ApexLayoutProbe: App {
         if mode == "interactive" || mode == "hold" { return }
         let style = style + (store.accounts.count > 1 ? "-accounts\(store.accounts.count)" : "") + (env("APEX_PROBE_REDUCE_MOTION") == "1" ? "-reduced" : "")
             + (store.drawerTab == "projects" ? "-projects" : "") + (store.showArchived ? "-archived" : "")
+        if mode == "open" {
+            // Opening a long conversation: frames right after the switch, then once settled.
+            try? await Task.sleep(for: .seconds(1.2))
+            store.select(env("APEX_PROBE_OPEN") ?? "parent")
+            if let model = store.convs["parent"] {
+                if env("APEX_PROBE_LATE_ITEMS") == "1" {
+                    // The first page arriving from the Mac after the conversation is already on screen.
+                    try? await Task.sleep(for: .milliseconds(600))
+                    model.items = longHistory(turns: Int(env("APEX_PROBE_TURNS") ?? "30") ?? 30); model.loaded = true; model.revision += 1
+                }
+                if env("APEX_PROBE_FOLD") == "1" {
+                    // A long working turn whose progress notes fold into "Process" when it finishes.
+                    try? await Task.sleep(for: .seconds(1.2))
+                    model.status = "running"
+                    if let i = store.sessions.firstIndex(where: { $0.id == "parent" }) { store.sessions[i].status = "running" }
+                    model.items.append(ChatItem(id: "fold-u", kind: "user", text: "Dernière question : refais tout le module."))
+                    for k in 1...8 {
+                        model.items.append(ChatItem(id: "fold-t\(k)", kind: "tool", name: "Edit", input: .object(["file_path": .string("Sources/Fold/F\(k).swift")]), result: "ok", done: true))
+                        model.items.append(ChatItem(id: "fold-p\(k)", kind: "text", text: String(repeating: "Étape \(k) : je modifie le fichier et je vérifie le rendu. ", count: 6)))
+                    }
+                    model.revision += 1
+                    try? await Task.sleep(for: .seconds(1.2))
+                    model.items.append(ChatItem(id: "fold-final", kind: "text", text: "Réponse finale courte.\n\nFIN-APRES-REPLI", phase: "final"))
+                    model.status = "idle"
+                    if let i = store.sessions.firstIndex(where: { $0.id == "parent" }) { store.sessions[i].status = "idle" }
+                    model.revision += 1
+                }
+            }
+            for (delay, name) in [(0.15, "a"), (0.35, "b"), (0.8, "c"), (2.0, "d")] {
+                try? await Task.sleep(for: .seconds(delay))
+                capture("open-\(name)-\(style)", writeGeometry: name == "d")
+                if let window = window() {
+                    let scrolls = descendants(window).compactMap { $0 as? UIScrollView }.filter { $0.frame.width > 300 && $0.frame.height > 300 }
+                    var metrics: [[String: Any]] = []
+                    for sv in scrolls {
+                        let visible = CGRect(x: 0, y: sv.contentOffset.y, width: sv.bounds.width, height: sv.bounds.height)
+                        let leaves = descendants(sv).filter { $0 !== sv && $0.subviews.isEmpty && !$0.isHidden && $0.alpha > 0.01 && $0.bounds.height > 2
+                            && !String(describing: type(of: $0)).contains("ScrollIndicator") }
+                        let rects = leaves.map { $0.convert($0.bounds, to: sv) }
+                        let layers = (sv.subviews.first?.layer.sublayers ?? []).map { $0.frame }
+                        metrics.append(["offset": Double(sv.contentOffset.y), "contentHeight": Double(sv.contentSize.height), "frameHeight": Double(sv.frame.height),
+                                        "insetTop": Double(sv.adjustedContentInset.top), "insetBottom": Double(sv.adjustedContentInset.bottom),
+                                        "leafCount": rects.count, "visibleLeaves": rects.filter { $0.intersects(visible) }.count,
+                                        "leafMinY": Double(rects.map(\.minY).min() ?? -1), "leafMaxY": Double(rects.map(\.maxY).max() ?? -1),
+                                        "layerCount": layers.count, "layerMaxY": Double(layers.map(\.maxY).max() ?? -1),
+                                        "visibleLayers": layers.filter { $0.intersects(visible) }.count])
+                    }
+                    let m = store.convs["parent"]
+                    let modelState: [String: Any] = ["status": m?.status ?? "-", "items": m?.items.count ?? -1, "lastItem": m?.items.last?.id ?? "-",
+                                                     "turns": m?.turns.count ?? -1, "lastTurnActive": m?.turns.last?.active ?? false,
+                                                     "lastTurnMessages": m?.turns.last?.messages.map(\.id) ?? [], "selected": store.selected ?? "-"]
+                    writeJSON(["scrolls": metrics, "model": modelState], to: "open-\(name)-\(style)-scroll.json")
+                }
+            }
+            if env("APEX_PROBE_POKE") == "1", let model = store.convs["parent"] {
+                // Diagnostic: a later unrelated revision bump, then a small manual scroll.
+                model.revision += 1
+                try? await Task.sleep(for: .seconds(1.0))
+                capture("open-e-\(style)", writeGeometry: false)
+                if let window = window(), let sv = descendants(window).compactMap({ $0 as? UIScrollView }).first(where: { $0.frame.width > 300 && $0.frame.height > 300 }) {
+                    sv.setContentOffset(CGPoint(x: 0, y: sv.contentOffset.y - 300), animated: false)
+                    try? await Task.sleep(for: .seconds(0.6))
+                    capture("open-f-\(style)", writeGeometry: false)
+                    sv.setContentOffset(CGPoint(x: 0, y: max(0, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)), animated: false)
+                    try? await Task.sleep(for: .seconds(0.6))
+                    capture("open-g-\(style)", writeGeometry: false)
+                }
+            }
+            if env("APEX_PROBE_HOLD") == "1" { return }
+            exit(0)
+        }
         if mode == "screen" {
             try? await Task.sleep(for: .seconds(1.5))
             capture("screen-\(scenario.isEmpty ? "conversation" : scenario)-\(style)")
@@ -310,6 +386,41 @@ struct ApexLayoutProbe: App {
             text.becomeFirstResponder(); await step(0.8, "keyboard")
         }
         exit(0)
+    }
+
+    /// Synthetic long history: each turn has a prompt, tool steps, a progress note and a final answer
+    /// with Markdown (list, code, table). The very last answer ends with a recognisable marker.
+    static func longHistory(turns: Int) -> [ChatItem] {
+        var items: [ChatItem] = []
+        for t in 1...max(1, turns) {
+            items.append(ChatItem(id: "u\(t)", kind: "user", text: "Question \(t) : vérifie le module \(t) et dis-moi ce qui change pour la mise en page."))
+            for k in 1...5 {
+                items.append(ChatItem(id: "t\(t)-\(k)", kind: "tool", name: k % 2 == 0 ? "Edit" : "Read",
+                    input: .object(["file_path": .string("Sources/Module\(t)/File\(k).swift")]), result: "\(40 + k) lines", done: true))
+            }
+            items.append(ChatItem(id: "p\(t)", kind: "text", text: "Je relis les fichiers du module \(t) avant de répondre.", phase: "progress"))
+            let marker = t == turns ? "\n\nFIN-DERNIERE-REPONSE" : ""
+            items.append(ChatItem(id: "a\(t)", kind: "text", text: """
+            ### Module \(t)
+
+            Voici ce qui change, en détail :
+
+            - Le premier point concerne l'alignement des colonnes et des marges.
+            - Le deuxième point concerne la hauteur des lignes sur petit écran.
+            - Le troisième point concerne la couleur des séparateurs en mode sombre.
+
+            ```swift
+            let spacing: CGFloat = \(t)
+            let rows = (0..<12).map { Row(index: $0) }
+            ```
+
+            | Élément | Avant | Après |
+            | --- | --- | --- |
+            | Marge | 12 | 16 |
+            | Ligne | 44 | 48 |
+            """ + marker, phase: "final"))
+        }
+        return items
     }
 
     static func window() -> UIWindow? {

@@ -32,6 +32,8 @@ const STALE_BACKGROUND_STOP_MS = 6 * 60 * 60 * 1000
 const TRANSCRIPT_POLL_MS = 1000
 const REACTIVE_FILE_STALL_MS = 4_000
 const REACTIVE_TOOL_STALL_MS = 30_000
+const MODELS_REFRESH_MS = 30 * 60 * 1000
+const MODELS_RETRY_MS = 5 * 60 * 1000
 
 type Selection = { id: string; name?: string; category?: string; currentValue: string; options: unknown[] }
 type Setup = { sessionId?: string; configOptions?: Selection[]; _meta?: { antigravity?: { tier?: { name?: unknown } } } }
@@ -164,6 +166,8 @@ interface Deps {
   pollMs?: number
   reactiveFileStallMs?: number
   reactiveToolStallMs?: number
+  modelsRefreshMs?: number
+  modelsRetryMs?: number
 }
 const cancelPermission = { outcome: { outcome: 'cancelled' } }
 const authMethod = 'oauth-personal'
@@ -221,6 +225,8 @@ export class Antigravity {
   private trustedHooks = new Set<string>()
   private shuttingDown = false
   private quota = new Map<string, Promise<void>>()
+  private modelsSyncedAt = new Map<string, number>()
+  private modelRefresh = new Map<string, { task: Promise<void>; cancel: () => void }>()
   private reaper?: NodeJS.Timeout
   private poller?: NodeJS.Timeout
   /** Streamed chunks coalesced like Claude's; any other event of the conversation sends the pending draft first. */
@@ -442,21 +448,107 @@ export class Antigravity {
     for (const [id, auth] of this.auth) if (!accountId || id === accountId) auth.cancel()
   }
 
+  hasFreshModels(accountId: string, now = Date.now()): boolean {
+    const checked = this.modelsSyncedAt.get(accountId)
+    return checked !== undefined && now - checked < (this.deps.modelsRefreshMs ?? MODELS_REFRESH_MS)
+  }
+
+  private cancelModelRefresh(accountId?: string): void {
+    for (const [id, entry] of this.modelRefresh) if (!accountId || id === accountId) entry.cancel()
+  }
+
+  /** Updates the account's Gemini model catalog from an ACP setup payload without failing live turns. */
+  private syncAccountSetup(accountId: string, setup: Setup, markChecked = false, email?: string): boolean {
+    const account = this.account(accountId)
+    if (!account) return false
+    let parsed: ReturnType<typeof modelsFrom>
+    try { parsed = modelsFrom(setup) } catch { return false }
+    const rawTier = setup._meta?.antigravity?.tier?.name
+    const subscriptionType = typeof rawTier === 'string' ? rawTier.slice(0, 80) : undefined
+    const now = Date.now()
+    this.modelsSyncedAt.set(accountId, now)
+    const changed = JSON.stringify(account.models ?? []) !== JSON.stringify(parsed.models)
+      || account.defaultModel !== parsed.defaultModel
+      || account.defaultEffort !== parsed.defaultEffort
+      || (subscriptionType !== undefined && account.subscriptionType !== subscriptionType)
+      || (!!email && account.email !== email)
+    if (changed || markChecked) {
+      this.patchAccount(accountId, {
+        ...parsed,
+        ...(subscriptionType !== undefined ? { subscriptionType } : {}),
+        ...(email ? { email } : {}),
+        ...(markChecked ? { checkedAt: now } : {})
+      })
+    }
+    return true
+  }
+
+  /** Silently refreshes advertised Gemini models via ACP when stale or forced, keeping current models on transient errors. */
+  refreshModels(accountId: string, force = false): Promise<void> {
+    if (this.shuttingDown || this.auth.has(accountId)) return Promise.resolve()
+    const current = () => {
+      const account = this.account(accountId)
+      return !!account?.loggedIn && !account.loginPending && !this.shuttingDown && !this.auth.has(accountId)
+    }
+    if (!current()) return Promise.resolve()
+    if (!force && this.hasFreshModels(accountId)) return Promise.resolve()
+    const running = this.modelRefresh.get(accountId)
+    if (running) return running.task
+    let rpc: AcpConnection | undefined, cancelled = false
+    const entry = { task: Promise.resolve(), cancel: () => { cancelled = true; rpc?.close() } }
+    this.modelRefresh.set(accountId, entry)
+    entry.task = (async () => {
+      try {
+        const cwd = this.probeFolder()
+        rpc = await this.deps.connect(cwd, {}, undefined, accountId)
+        if (cancelled || !current()) return
+        const init = await this.initialize(rpc)
+        if (cancelled || !current()) return
+        const setup = await rpc.request<Setup>('session/new', { cwd, mcpServers: [] })
+        if (cancelled || !current()) return
+        const identity = this.deps.identity?.(accountId)
+        if (identity && !identity.saved) return
+        if (identity?.email && this.accounts().some(other => other.id !== accountId && other.email?.toLowerCase() === identity.email)) return
+        this.syncAccountSetup(accountId, setup, true, identity?.email)
+        if (setup.sessionId && init.agentCapabilities?.sessionCapabilities?.close != null) {
+          await rpc.request('session/close', { sessionId: setup.sessionId }, 3000).catch(() => undefined)
+        }
+      } catch (error) {
+        if (cancelled || !current()) return
+        if (authRequired(error)) {
+          this.modelsSyncedAt.delete(accountId)
+          this.patchAccount(accountId, { loggedIn: false })
+        } else {
+          const interval = this.deps.modelsRefreshMs ?? MODELS_REFRESH_MS
+          const retry = Math.min(interval, this.deps.modelsRetryMs ?? MODELS_RETRY_MS)
+          this.modelsSyncedAt.set(accountId, Date.now() - interval + retry)
+        }
+      } finally {
+        rpc?.close()
+        if (this.modelRefresh.get(accountId) === entry) this.modelRefresh.delete(accountId)
+      }
+    })()
+    return entry.task
+  }
+
   /** Without an id, reads every signed-in Google account. */
-  refreshUsage(accountId?: string): Promise<void> {
-    if (!accountId) return Promise.all(this.accounts().map(account => this.refreshUsage(account.id))).then(() => {})
-    const running = this.quota.get(accountId)
-    if (running) return running
+  refreshUsage(accountId?: string, force = false): Promise<void> {
+    if (!accountId) return Promise.all(this.accounts().map(account => this.refreshUsage(account.id, force))).then(() => {})
     const current = () => !!this.account(accountId)?.loggedIn && !this.shuttingDown
     if (!current()) return Promise.resolve()
-    const task: Promise<void> = Promise.resolve().then(() => this.deps.readUsage(this.probeFolder(), accountId)).catch(() => undefined)
-      .then(usage => {
-        if (this.quota.get(accountId) === task && current()) {
-          this.patchAccount(accountId, { usage: usage ?? { status: 'unavailable', updatedAt: Date.now() } })
-        }
-      }).finally(() => { if (this.quota.get(accountId) === task) this.quota.delete(accountId) })
-    this.quota.set(accountId, task)
-    return task
+    let usageTask = this.quota.get(accountId)
+    if (!usageTask) {
+      const task: Promise<void> = Promise.resolve().then(() => this.deps.readUsage(this.probeFolder(), accountId)).catch(() => undefined)
+        .then(usage => {
+          if (this.quota.get(accountId) === task && current()) {
+            this.patchAccount(accountId, { usage: usage ?? { status: 'unavailable', updatedAt: Date.now() } })
+          }
+        }).finally(() => { if (this.quota.get(accountId) === task) this.quota.delete(accountId) })
+      this.quota.set(accountId, task)
+      usageTask = task
+    }
+    const modelsTask = this.refreshModels(accountId, force)
+    return Promise.all([usageTask, modelsTask]).then(() => {})
   }
 
   private checkAccount(accountId: string, signIn: boolean): Promise<void> {
@@ -467,7 +559,8 @@ export class Antigravity {
     if (!this.account(accountId)) return Promise.reject(new Error('Compte Antigravity introuvable.'))
     if (signIn && this.busyIds(accountId).length) return Promise.reject(new Error('Arrête les conversations Antigravity avant de reconnecter le compte.'))
     let rpc: AcpConnection | undefined, cancelled = false
-    if (signIn) { this.quota.delete(accountId); this.patchAccount(accountId, { loginPending: true, usage: undefined, error: undefined }) }
+    this.cancelModelRefresh(accountId)
+    if (signIn) { this.quota.delete(accountId); this.modelsSyncedAt.delete(accountId); this.patchAccount(accountId, { loginPending: true, usage: undefined, error: undefined }) }
     // Registered before the work starts, so even an immediate failure clears this account's entry.
     const entry = { task: Promise.resolve(), signIn, cancel: () => { cancelled = true; rpc?.close() } }
     this.auth.set(accountId, entry)
@@ -497,7 +590,9 @@ export class Antigravity {
         if (duplicate && signIn && accountId !== ANTIGRAVITY_ACCOUNT_ID) await rpc.request('logout', {}).catch(() => undefined)
         if (duplicate) throw new GoogleIdentityError(`Ce compte Google (${identity.email}) est déjà connecté dans Apex sous « ${duplicate.label} ». Connecte un autre compte Google.`)
         const tier = setup._meta?.antigravity?.tier?.name
-        this.patchAccount(accountId, { ...modelsFrom(setup), loggedIn: true, checkedAt: Date.now(),
+        const now = Date.now()
+        this.modelsSyncedAt.set(accountId, now)
+        this.patchAccount(accountId, { ...modelsFrom(setup), loggedIn: true, checkedAt: now,
           ...(identity?.email ? { email: identity.email } : {}),
           subscriptionType: typeof tier === 'string' ? tier.slice(0, 80) : undefined, error: undefined })
         if (setup.sessionId && init.agentCapabilities?.sessionCapabilities?.close != null) {
@@ -523,6 +618,7 @@ export class Antigravity {
 
   async logout(accountId: string): Promise<void> {
     this.quota.delete(accountId)
+    this.modelsSyncedAt.delete(accountId)
     if (!this.account(accountId)) return
     await this.release(accountId)
     this.trustedHooks.clear()
@@ -538,11 +634,14 @@ export class Antigravity {
   /** Cancels the account's sign-in in progress, then stops its conversations. */
   private async release(accountId: string): Promise<void> {
     this.cancelLogin(accountId)
+    this.cancelModelRefresh(accountId)
     await this.auth.get(accountId)?.task.catch(() => undefined)
+    await this.modelRefresh.get(accountId)?.task.catch(() => undefined)
     await this.stopAll(accountId)
   }
 
   async removeAccount(accountId: string): Promise<void> {
+    this.modelsSyncedAt.delete(accountId)
     const account = this.account(accountId)
     if (!account) return
     if (account.loggedIn) await this.logout(accountId)
@@ -763,6 +862,7 @@ export class Antigravity {
         capabilities?.sessionCapabilities?.resume != null ? 'session/resume' : 'session/load',
         { ...workspace, sessionId: previous }) : await rpc.request<Setup>('session/new', workspace)
       if(previous && setup.sessionId && setup.sessionId!==previous) throw new Error('Google a renvoyé une autre session. La reprise a été arrêtée.')
+      this.syncAccountSetup(accountId, setup)
       const nativeId = previous ?? setup.sessionId
       if (!nativeId) throw new Error('Antigravity n’a pas renvoyé de session.')
       session.nativeId = nativeId
@@ -1292,6 +1392,10 @@ export class Antigravity {
       }
       return
     }
+    if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
+      this.syncAccountSetup(session.accountId, { configOptions: update.configOptions as Selection[] })
+      return
+    }
     if (!session.promptId) return
     if (kind === 'user_message_chunk') {
       if (session.awaitingUserEcho) {
@@ -1496,6 +1600,7 @@ export class Antigravity {
   async shutdown(): Promise<void> {
     this.shuttingDown = true
     this.cancelLogin()
+    this.cancelModelRefresh()
     await this.stopAll()
   }
 }

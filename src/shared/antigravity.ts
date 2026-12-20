@@ -10,7 +10,7 @@ export type AntigravityPermissionOption = { id: string; label: string; kind: 'al
 
 export const geminiEffortById: Record<string, Effort> = { low: 'low', medium: 'medium', high: 'high', extra: 'xhigh', 'extra-high': 'xhigh', xhigh: 'xhigh', max: 'max' }
 export const geminiEffortLevels: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
-const preferredFamilies = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen']
+const preferredFamilies = ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'gemini-helium', 'gemini-4-hydrogen']
 
 export function defaultGeminiModel(models: readonly ModelOption[], nativeDefault?: string): string | undefined {
   for (const family of preferredFamilies) {

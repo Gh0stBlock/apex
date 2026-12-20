@@ -7,7 +7,18 @@ import SwiftUI
 private struct ReadingGeometry: Equatable { var y: CGFloat = 0; var height: CGFloat = 0; var viewport: CGFloat = 0; var overshoot: CGFloat = 0 }
 private struct ReadingAnchor: Equatable { var geometry: ReadingGeometry; var revision: Int }
 /// Holds high-frequency scroll metrics outside SwiftUI state so 120 Hz scrolling never invalidates the view tree.
-private final class ScrollTracker { var geometry = ReadingGeometry(); var historyRevision: Int?; var phase: ScrollPhase = .idle }
+private final class ScrollTracker {
+    var geometry = ReadingGeometry(); var historyRevision: Int?; var phase: ScrollPhase = .idle
+    private var lastAutoScroll: TimeInterval = 0, lastNote: TimeInterval = 0
+    /// Programmatic scrolls from geometry callbacks are spaced out so a settling layout cannot loop.
+    func mayAutoScroll() -> Bool { spaced(&lastAutoScroll, 0.1) }
+    func mayNote() -> Bool { spaced(&lastNote, 5) }
+    private func spaced(_ last: inout TimeInterval, _ gap: TimeInterval) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - last >= gap else { return false }
+        last = now; return true
+    }
+}
 
 /// "Updating…" over the bottom of the conversation while its fresh page is on the way (e.g. just
 /// opened from a notification), so a missing latest reply reads as coming. Appears only when the wait
@@ -127,14 +138,9 @@ struct ConversationView: View {
                                 }
                             }
                             ForEach(model.turns) { turn in
-                                let mLabel = label(for: turn.engineModel, in: labels), hi = activeMatchId == turn.id
-                                if turn.active {
-                                    ActiveTurnView(turn: turn, model: model, provider: provider, summaryStatus: summaryStatus,
-                                                   modelLabel: mLabel, conversationId: model.id, highlighted: hi).id(turn.id)
-                                } else {
-                                    TurnView(turn: turn, provider: provider, summaryStatus: summaryStatus,
-                                             modelLabel: mLabel, conversationId: model.id, highlighted: hi).equatable().id(turn.id)
-                                }
+                                TurnRow(turn: turn, model: model, provider: provider, summaryStatus: summaryStatus,
+                                        modelLabel: label(for: turn.engineModel, in: labels), conversationId: model.id,
+                                        highlighted: activeMatchId == turn.id).id(turn.id)
                             }
                             ForEach(model.outgoing) { OutgoingBubble(out: $0, conversationId: model.id) }
                             ActiveDraftFooter(model: model)
@@ -174,12 +180,12 @@ struct ConversationView: View {
                         }
                         let idle = tracker.phase == .idle
                         if ReadingScroll.shouldRecover(overshoot: next.overshoot, idle: idle) {
-                            showLatest(afterOvershoot: next.overshoot)
+                            showLatest(proxy, afterOvershoot: next.overshoot)
                             return
                         }
                         let nextAtBottom = next.y + next.viewport >= next.height - 80
                         if olderAnchor == nil, ReadingScroll.shouldStayPinned(wasAtBottom: atBottom, isAtBottom: nextAtBottom, idle: idle) {
-                            position.scrollTo(edge: .bottom)
+                            if tracker.mayAutoScroll() { proxy.scrollTo("bottom", anchor: .bottom) }
                             return
                         }
                         if nextAtBottom != atBottom { atBottom = nextAtBottom }
@@ -188,12 +194,20 @@ struct ConversationView: View {
                     .onScrollPhaseChange { _, phase in
                         tracker.phase = phase
                         if ReadingScroll.shouldRecover(overshoot: tracker.geometry.overshoot, idle: phase == .idle) {
-                            showLatest(afterOvershoot: tracker.geometry.overshoot)
+                            showLatest(proxy, afterOvershoot: tracker.geometry.overshoot)
                         }
                     }
-                    .onAppear {
-                        atBottom = model.followsLatest
-                        if !atBottom, let y = model.scrollY { position.scrollTo(y: y) }
+                    // Opening a conversation always shows its latest messages (a new view per conversation
+                    // starts pinned). A lazy stack's bottom offset comes from estimated row heights: on a
+                    // long conversation it landed on blank space below the real end. Scrolling to the end
+                    // marker lays the last rows out for real; repeated while the estimate settles, and
+                    // again whenever the content changes under a reader who follows the latest.
+                    .task(id: "\(model.id)|\(model.revision)|\(model.isWorking)") {
+                        for delay in [0, 120, 350, 800] {
+                            try? await Task.sleep(for: .milliseconds(delay))
+                            guard !Task.isCancelled, atBottom, olderAnchor == nil, tracker.phase == .idle else { return }
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
                     }
                     .environment(\.holdReadingPosition, { atBottom = false; model.followsLatest = false })
                     .onChange(of: model.approvals.count) { old, new in
@@ -268,10 +282,11 @@ struct ConversationView: View {
     }
 
     /// The screen sat past the conversation's end (blank until scrolled back up): show the latest again.
-    private func showLatest(afterOvershoot overshoot: CGFloat) {
+    private func showLatest(_ proxy: ScrollViewProxy, afterOvershoot overshoot: CGFloat) {
         olderAnchor = nil; atBottom = true; model.followsLatest = true
-        position.scrollTo(edge: .bottom)
-        store.note("scroll: \(Int(overshoot)) pt past the end, back to latest")
+        guard tracker.mayAutoScroll() else { return }
+        proxy.scrollTo("bottom", anchor: .bottom)
+        if tracker.mayNote() { store.note("scroll: \(Int(overshoot)) pt past the end, back to latest") }
     }
 
     private func findBar(matches: [String], proxy: ScrollViewProxy) -> some View {
@@ -350,13 +365,16 @@ struct ConversationView: View {
 }
 
 /// Observes live draft/thinking exclusively for the currently streaming turn so finished turns skip 4 Hz re-renders.
-private struct ActiveTurnView: View {
+/// One view type for every turn. A finishing turn used to switch from a live view to a cached one under
+/// the same id, and the lazy stack kept drawing the old live row: "Working…" with no final answer and a
+/// stale height, until it was scrolled out and back. Only the active turn reads live draft/thinking.
+private struct TurnRow: View {
     let turn: Turn; let model: ConversationModel; let provider: String; let summaryStatus: String
     let modelLabel: String?; let conversationId: String; let highlighted: Bool
 
     var body: some View {
-        TurnView(turn: turn, thinking: model.thinking, draft: model.draft, provider: provider,
-                 summaryStatus: summaryStatus, modelLabel: modelLabel, conversationId: conversationId, highlighted: highlighted)
+        TurnView(turn: turn, thinking: turn.active && model.thinking, draft: turn.active ? model.draft : nil, provider: provider,
+                 summaryStatus: summaryStatus, modelLabel: modelLabel, conversationId: conversationId, highlighted: highlighted).equatable()
     }
 }
 

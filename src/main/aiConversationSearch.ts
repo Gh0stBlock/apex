@@ -343,7 +343,7 @@ export function parseAiSearchMatches(rawText: string, indexMap: Map<number, Sess
 /** Picks the fastest non-API subscription model for Antigravity accounts. */
 export function fastestAntigravityModel(account: Account): string {
   const models = account.models ?? []
-  const preferred = ['gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon']
+  const preferred = ['gemini-helium', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon']
   for (const family of preferred) {
     const exact = models.find(option => option.value === family)
     if (exact) return exact.value

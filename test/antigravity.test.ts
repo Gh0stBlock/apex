@@ -40,7 +40,7 @@ const configOptions = [
   { id: 'thought_level', currentValue: 'medium', options: [{value:'medium',name:'Medium'},{value:'high',name:'High'}] }
 ]
 
-function fixture(extra: Partial<Pick<ConstructorParameters<typeof Antigravity>[0], 'projectContext' | 'notify' | 'workspaceConfig' | 'releaseTools' | 'profileDir' | 'idleStopMs' | 'staleBackgroundStopMs' | 'pollMs' | 'reactiveFileStallMs' | 'reactiveToolStallMs' | 'connectionLost' | 'identity' | 'forget'>> = {}) {
+function fixture(extra: Partial<Pick<ConstructorParameters<typeof Antigravity>[0], 'projectContext' | 'notify' | 'workspaceConfig' | 'releaseTools' | 'profileDir' | 'idleStopMs' | 'staleBackgroundStopMs' | 'pollMs' | 'reactiveFileStallMs' | 'reactiveToolStallMs' | 'modelsRefreshMs' | 'modelsRetryMs' | 'connectionLost' | 'identity' | 'forget'>> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'apex-acp-test-')); dirs.push(root)
   const store = new Store(root), journal = new ConversationJournal(join(root, 'journal'))
   activeStores.push(store)
@@ -1734,5 +1734,76 @@ describe('Antigravity transcript reader', () => {
     expect(sendSpy).toHaveBeenCalledTimes(1)
     expect(f.store.session(id).antigravitySessionId).toBe('native-1')
     expect(f.store.session(id).accountId).toBe(f.account.id)
+  })
+
+  it('auto-discovers newly advertised Gemini models on boot refresh, live session setup, and forced refresh, keeping cached models on transient errors', async () => {
+    const f = fixture({ modelsRefreshMs: 60_000, modelsRetryMs: 60_000 })
+    const initialModels = [
+      { value: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['medium', 'high'] as ('medium' | 'high')[], defaultEffort: 'high' as const },
+      { value: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', efforts: ['medium', 'high'] as ('medium' | 'high')[], defaultEffort: 'high' as const }
+    ]
+    // Simulate an account restored from disk before any model sync has run in this process.
+    f.store.patchAccount(f.account.id, { loggedIn: true, models: [...initialModels], defaultModel: 'gemini-4-neon', defaultEffort: 'high' })
+    expect(f.provider.hasFreshModels(f.account.id)).toBe(false)
+
+    // Cold/initial transient failure: keeps existing models, does not set an account error, and backs off.
+    f.deps.connect.mockRejectedValueOnce(new Error('network down'))
+    await f.provider.refreshUsage(f.account.id)
+    expect(f.store.account(f.account.id)).toMatchObject({ loggedIn: true, models: initialModels })
+    expect(f.store.account(f.account.id)?.error).toBeUndefined()
+    expect(f.provider.hasFreshModels(f.account.id)).toBe(true)
+
+    // Forced refresh (e.g. manual refresh or engine update) bypasses the cache and picks up newly advertised models.
+    const withHelium = configOptions.map(opt => opt.id !== 'gemini-model' ? opt : {
+      ...opt,
+      options: [...opt.options, { value: 'gemini-helium', name: 'Gemini Helium' }]
+    })
+    f.deps.connect.mockImplementationOnce(async () => ({
+      async request<T>(method: string) {
+        if (method === 'initialize') return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } } as T
+        if (method === 'session/new') return { sessionId: 'probe-1', configOptions: withHelium, _meta: { antigravity: { tier: { name: 'Google AI Ultra' } } } } as T
+        return {} as T
+      },
+      notify() {},
+      close() {}
+    }))
+    await f.provider.refreshUsage(f.account.id, true)
+    expect(f.store.account(f.account.id)?.models?.map(m => m.value)).toContain('gemini-helium')
+    expect(f.provider.hasFreshModels(f.account.id)).toBe(true)
+
+    // Starting a live session also syncs newly advertised models directly from setup without waiting for a poll.
+    const withNext = withHelium.map(opt => opt.id !== 'gemini-model' ? opt : {
+      ...opt,
+      options: [...opt.options, { value: 'gemini-lithium', name: 'Gemini Lithium' }]
+    })
+    let liveHandlers: AcpHandlers = {}
+    let finishPrompt!: (v: object) => void
+    f.deps.connect.mockImplementationOnce(async (_cwd, callbacks) => {
+      liveHandlers = callbacks
+      return {
+        async request<T>(method: string) {
+          if (method === 'initialize') return { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {}, close: {} } } } as T
+          if (method === 'session/new') return { sessionId: 'live-1', configOptions: withNext } as T
+          if (method === 'session/prompt') return new Promise<T>(resolve => { finishPrompt = v => resolve(v as T) })
+          return {} as T
+        },
+        notify() {},
+        close() {}
+      }
+    })
+    const id = await f.provider.startSession({ ...f.input, model: 'gemini-helium' }, 'Hello', [], [])
+    expect(f.store.account(f.account.id)?.models?.map(m => m.value)).toContain('gemini-lithium')
+
+    // Live config_option_update notification also refreshes models.
+    const withNext2 = withNext.map(opt => opt.id !== 'gemini-model' ? opt : {
+      ...opt,
+      options: [...opt.options, { value: 'gemini-beryllium', name: 'Gemini Beryllium' }]
+    })
+    liveHandlers.update?.({ sessionId: 'live-1', update: { sessionUpdate: 'config_option_update', configOptions: withNext2 } })
+    expect(f.store.account(f.account.id)?.models?.map(m => m.value)).toContain('gemini-beryllium')
+
+    finishPrompt({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(f.provider.summary(id)?.status).toBe('idle'))
+    f.store.flush()
   })
 })

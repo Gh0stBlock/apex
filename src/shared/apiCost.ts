@@ -57,6 +57,7 @@ const PRICES:Record<string,Price>={
   'claude-mythos-5':claude(10,50,1),
   'gemini-4-carbon':google(4,20,.2,4),
   'gemini-4-neon':google(3,15,.15,3),
+  'gemini-helium':google(1.5,7.5,.075,1.5),
   'gemini-4-hydrogen':google(1.5,7.5,.075,1.5),
   'gemini-4-argon':google(4,20,.2,4),
   'gemini-3.8-flash':google(.75,3.75,.075),

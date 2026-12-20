@@ -240,9 +240,9 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
                   : turnProvider === s.provider ? currentModel : undefined
                 return (
                 <div className={`conversation-turn${deferredUserTurn(turn.user) && turn.user?.kind === 'user' && turn.user.delivery === 'queued' ? ' queued-turn' : ''}`} key={turn.id} data-turn-id={turn.id}>
-                  {turn.user && <div data-message-id={turn.user.id} tabIndex={-1} className={activeHighlightId === turn.user.id ? 'search-message-highlight' : undefined}><ItemView item={turn.user} onCheckDelivery={checkDelivery} /></div>}
+                  {turn.user && <div data-message-id={turn.user.id} tabIndex={-1} className={activeHighlightId === turn.user.id ? 'search-message-highlight' : undefined}><ItemView item={turn.user} searchHighlight={activeHighlightId === turn.user.id} onInspect={scroll.pauseFollow} onCheckDelivery={checkDelivery} /></div>}
                   <Process startedAt={turn.user?.kind === 'user' ? turn.user.timestamp : undefined} acknowledged={turn.user?.kind === 'user' && turn.user.delivery === 'sent'} provider={turnProvider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={simulationModel} backgroundActive={!!background?.count && !background.unconfirmed && turn.id === foregroundTurn} onInspect={scroll.pauseFollow} />
-                  {turn.messages.map(item => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={activeHighlightId === item.id ? 'search-message-highlight' : undefined}><ItemView item={item} />{!compact && item.kind==='text' && item.text.trim() && <button className="work-reply" type="button" title={t('Vérifier tout ou partie de cette réponse','Check this reply or the selected passage')} onMouseDown={e=>e.preventDefault()} onClick={e=>{
+                  {turn.messages.map(item => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={activeHighlightId === item.id ? 'search-message-highlight' : undefined}><ItemView item={item} searchHighlight={activeHighlightId === item.id} onInspect={scroll.pauseFollow} />{!compact && item.kind==='text' && item.text.trim() && <button className="work-reply" type="button" title={t('Vérifier tout ou partie de cette réponse','Check this reply or the selected passage')} onMouseDown={e=>e.preventDefault()} onClick={e=>{
                     const selection=window.getSelection(), host=e.currentTarget.parentElement
                     const selected=selection && !selection.isCollapsed && host?.contains(selection.anchorNode) && host.contains(selection.focusNode) ? selection.toString().trim() : ''
                     setWork({action:'opinion',message:item.id,quote:(selected || item.text).slice(0,16000)})
@@ -250,7 +250,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
                 </div>
                 )
               })}
-              {sendingItems?.filter(item => !conv?.index.has(item.id)).map(item => <ItemView key={item.id} item={item} />)}
+              {sendingItems?.filter(item => !conv?.index.has(item.id)).map(item => <ItemView key={item.id} item={item} onInspect={scroll.pauseFollow} />)}
               {conv?.pending.map(p => <PermissionCard key={p.requestId} sessionId={sessionId} req={p} />)}
             </div>
           </div>

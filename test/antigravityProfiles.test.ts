@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { antigravityProfile, isolatedGoogleAccount, isolatedGoogleIdentity, prepareMirrorHome, removeMirrorHome } from '../src/main/antigravityProfiles'
+import { antigravityProfile, isolatedGoogleAccount, isolatedGoogleIdentity, prepareMirrorHome, removeMirrorHome, syncNativeOnboarding } from '../src/main/antigravityProfiles'
 import { antigravityEnvironment } from '../src/main/antigravityRpc'
 import { ANTIGRAVITY_ACCOUNT_ID, isGoogleAccountId } from '../src/shared/antigravity'
 
@@ -140,5 +140,39 @@ describe('Google account profiles', () => {
     expect(existsSync(join(home, '..'))).toBe(false)
     expect(tree(real)).toEqual(before)
     expect(readFileSync(join(real, '.gemini', 'config', 'skills', 'ship', 'SKILL.md'), 'utf8')).toBe('ship\n')
+  })
+
+  it('copies the terminal CLI onboarding into the first account profile, starting from nothing, and never invents one', () => {
+    const home = realHome(), profile = join(temp('apex-native-'), 'antigravity-profile')
+    const source = join(home, '.gemini', 'antigravity-cli', 'cache', 'onboarding.json')
+    const target = join(profile, 'antigravity-cli', 'cache', 'onboarding.json')
+    const done = { consumerOnboardingComplete: true, enterpriseOnboardingComplete: false, onboardingComplete: true }
+    // Nothing onboarded anywhere: nothing is written, not even the profile folder.
+    expect(syncNativeOnboarding(profile, home)).toBe(false)
+    expect(existsSync(profile)).toBe(false)
+    mkdirSync(join(home, '.gemini', 'antigravity-cli', 'cache'), { recursive: true })
+    writeFileSync(source, JSON.stringify({ ...done, consumerOnboardingComplete: false, onboardingComplete: false }))
+    expect(syncNativeOnboarding(profile, home)).toBe(false)
+    writeFileSync(source, '{broken')
+    expect(syncNativeOnboarding(profile, home)).toBe(false)
+    expect(existsSync(target)).toBe(false)
+    // Cold profile: the engine never wrote a record yet.
+    writeFileSync(source, JSON.stringify(done))
+    expect(syncNativeOnboarding(profile, home)).toBe(true)
+    expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual(done)
+    expect(lstatSync(target).mode & 0o777).toBe(0o600)
+    expect(syncNativeOnboarding(profile, home)).toBe(false)
+    // The engine's own incomplete record is completed, keeping fields it added.
+    writeFileSync(target, JSON.stringify({ consumerOnboardingComplete: false, onboardingComplete: false, extra: 1 }))
+    expect(syncNativeOnboarding(profile, home)).toBe(true)
+    expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({ ...done, extra: 1 })
+    // Never writes through a link.
+    rmSync(target)
+    const elsewhere = join(temp('apex-elsewhere-'), 'onboarding.json')
+    writeFileSync(elsewhere, '{}')
+    symlinkSync(elsewhere, target)
+    expect(syncNativeOnboarding(profile, home)).toBe(false)
+    expect(readFileSync(elsewhere, 'utf8')).toBe('{}')
+    expect(JSON.parse(readFileSync(source, 'utf8'))).toEqual(done)
   })
 })

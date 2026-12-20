@@ -177,6 +177,10 @@ describe('selectAiSearchCandidates', () => {
       ['codex', 'x-1', 'gpt-6.2-astra']
     ])
     expect(fastestAntigravityModel(google)).toBe('gemini-4-hydrogen')
+    expect(fastestAntigravityModel({
+      ...google,
+      models: [...google.models!, { value: 'gemini-helium', label: 'Gemini Helium' }]
+    })).toBe('gemini-helium')
   })
 })
 

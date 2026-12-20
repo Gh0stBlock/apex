@@ -468,12 +468,12 @@ export class Accounts {
    * Starts claude without sending anything: `initialize` gives the account and its models, `get_usage`
    * the usage gauges (what the app's usage ring shows). No model request, so no quota is used.
    */
-  async probe(id: string): Promise<void> {
+  async probe(id: string, force = false): Promise<void> {
     this.syncCloudSelections()
     const a = this.get(id)
     if(a && isApiAccount(a))return this.apiService(a)!.check(id)
     if (a && providerOf(a) === 'codex') return this.codex!.refresh(id)
-    if (a?.provider === 'antigravity') { if (a.loggedIn && !a.loginPending) await this.antigravity?.refreshUsage(id); return }
+    if (a?.provider === 'antigravity') { if (a.loggedIn && !a.loginPending) await this.antigravity?.refreshUsage(id, force); return }
     if (!a || !a.loggedIn) return
     if (a.loginExpiresAt !== undefined && a.loginExpiresAt <= Date.now()) {
       await this.check(id)
@@ -540,12 +540,17 @@ export class Accounts {
   private refreshing = new Map<string, Promise<void>>()
 
   /** Fresh gauges for one account, at most one probe at a time per account. */
-  refreshUsage(id: string): Promise<void> {
+  refreshUsage(id: string, force = false): Promise<void> {
     let p = this.refreshing.get(id)
-    if (!p) {
-      p = this.probe(id).finally(() => this.refreshing.delete(id))
-      this.refreshing.set(id, p)
+    if (p) {
+      const a = this.get(id)
+      if (force && a?.provider === 'antigravity' && a.loggedIn && !a.loginPending) {
+        return Promise.all([p, this.antigravity?.refreshModels(id, true)]).then(() => {})
+      }
+      return p
     }
+    p = this.probe(id, force).finally(() => this.refreshing.delete(id))
+    this.refreshing.set(id, p)
     return p
   }
 
@@ -566,7 +571,8 @@ export class Accounts {
         continue
       }
       const checked=isApiAccount(a)?a.checkedAt:a.usage?.updatedAt
-      if (a.loggedIn && (force || !checked || Date.now() - checked >= 60000)) await this.refreshUsage(a.id).catch(() => undefined)
+      const needsModels = a.provider === 'antigravity' && !!this.antigravity && !this.antigravity.hasFreshModels(a.id)
+      if (a.loggedIn && (force || needsModels || !checked || Date.now() - checked >= 60000)) await this.refreshUsage(a.id, force).catch(() => undefined)
     }
   }
 

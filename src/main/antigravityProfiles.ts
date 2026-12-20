@@ -94,6 +94,40 @@ export function removeMirrorHome(home: string): void {
   remove(join(home, '..'))
 }
 
+const ONBOARDING = ['antigravity-cli', 'cache', 'onboarding.json']
+
+/**
+ * The first account shares the terminal CLI's Google sign-in but runs the engine with Apex's own profile, where the
+ * engine never runs its interactive onboarding. Without a completed record there, Google withholds newly released
+ * models from that profile (Gemini Helium stayed hidden until the record matched the terminal's). Copies the
+ * terminal's completed record for the same account; never marks an account onboarded on its own, and never writes
+ * through a link. Returns whether the record changed.
+ */
+export function syncNativeOnboarding(profileDir: string, realHome: string): boolean {
+  const read = (path: string): Record<string, unknown> | undefined => {
+    if (!entry(path)?.isFile()) return undefined
+    try {
+      const value = JSON.parse(readFileSync(path, 'utf8')) as unknown
+      return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+    } catch { return undefined }
+  }
+  const done = read(join(realHome, PROFILE, ...ONBOARDING))
+  if (done?.onboardingComplete !== true) return false
+  const target = join(profileDir, ...ONBOARDING)
+  const existing = entry(target)
+  if (existing && !existing.isFile()) return false
+  const current = read(target)
+  if (current?.onboardingComplete === true) return false
+  const cache = join(profileDir, 'antigravity-cli', 'cache')
+  for (const path of [profileDir, join(profileDir, 'antigravity-cli'), cache]) {
+    const folder = entry(path)
+    if (folder && !folder.isDirectory()) return false
+  }
+  mkdirSync(cache, { recursive: true, mode: 0o700 })
+  writeFileSync(target, JSON.stringify({ ...current, ...done }, null, 2), { mode: 0o600 })
+  return true
+}
+
 /** Reads only the Google email that the CLI records next to an isolated account's own sign-in. Never returns tokens. */
 export function isolatedGoogleIdentity(profileDir: string): { saved: boolean; email?: string } {
   const path = join(profileDir, ...TOKEN)

@@ -6,7 +6,7 @@ import {GroupPullRequestLinks} from './groupPullRequestLinks'
 import { accountMode, accountModel, defaultAccountMode, modelEffort, permissionModesFor, permissionRank } from '../shared/accountModels'
 import { Antigravity, antigravityWorkspace } from './antigravity'
 import { AntigravityRpc, readGeminiUsage } from './antigravityRpc'
-import { antigravityProfile, isolatedGoogleAccount, isolatedGoogleIdentity, prepareMirrorHome, removeMirrorHome } from './antigravityProfiles'
+import { antigravityProfile, isolatedGoogleAccount, isolatedGoogleIdentity, prepareMirrorHome, removeMirrorHome, syncNativeOnboarding } from './antigravityProfiles'
 import { app, BrowserWindow, clipboard, ClipboardItem,dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
@@ -570,6 +570,8 @@ function googleProfile(accountId:string) {
   const profile=googleProfileOf(accountId)
   if(profile.home)prepareMirrorHome(profile.home,HOME)
   mkdirSync(profile.profileDir,{recursive:true,mode:0o700})
+  // The first account's engine never onboards in Apex's profile; Google then hides new models from it.
+  if(!profile.home)try{syncNativeOnboarding(profile.profileDir,HOME)}catch(error){console.error('Google onboarding sync',error)}
   return profile
 }
 const antigravity = new Antigravity({

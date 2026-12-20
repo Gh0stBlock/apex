@@ -79,6 +79,7 @@ describe('Counterfactual API token costs',()=>{
     expect(neon.models[0].price.provider).toBe('google');expect(neon.partial).toBe(false);expect(neon.simulation).toBe(false)
     expect(apiPrice('gemini-4-carbon-high')?.rates).toMatchObject({input:4,output:20,cacheRead:.2,cacheWrite:4})
     expect(apiPrice('gemini-4-neon-extra-high')?.rates).toMatchObject({input:3,output:15,cacheRead:.15})
+    expect(apiPrice('gemini-helium')?.rates).toMatchObject({input:1.5,output:7.5,cacheRead:.075})
     expect(apiPrice('models/gemini-4-hydrogen')?.rates).toMatchObject({input:1.5,output:7.5,cacheRead:.075})
     expect(apiPrice('gemini-4-argon')?.rates).toMatchObject({input:4,output:20,cacheRead:.2})
     expect(apiPrice('gemini-3.8-flash')?.rates).toMatchObject({input:.75,output:3.75,cacheRead:.075})
