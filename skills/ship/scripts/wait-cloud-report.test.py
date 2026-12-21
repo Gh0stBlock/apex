@@ -378,6 +378,12 @@ class ChildEnv(unittest.TestCase):
         self.assertIn("CLAUDE_CONFIG_DIR", env)
         self.assertEqual(wcr.child_env("/tmp/other")["CLAUDE_CONFIG_DIR"], "/tmp/other")
 
+    def test_default_cli_account_drops_the_calling_profile(self):
+        import os
+        os.environ["CLAUDE_CONFIG_DIR"] = "/tmp/app-profile"
+        self.assertNotIn("CLAUDE_CONFIG_DIR", wcr.child_env(""))
+        self.assertEqual(wcr.child_env(None)["CLAUDE_CONFIG_DIR"], "/tmp/app-profile")
+
 
 if __name__ == "__main__":
     unittest.main()

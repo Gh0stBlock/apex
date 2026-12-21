@@ -284,9 +284,13 @@ def tool_result_from_stream(stream: str, session_id: str) -> str:
 
 
 def child_env(config_dir: str | None) -> dict[str, str]:
+    """None keeps the calling session's profile; "" is the default CLI profile (~/.claude), as in account.sh."""
     env = {k: v for k, v in os.environ.items() if k not in CHILD_ENV_DROP}
     if config_dir:
         env["CLAUDE_CONFIG_DIR"] = config_dir
+    elif config_dir == "":
+        # A session that exports its own profile would otherwise read another account's sessions (HTTP 404).
+        env.pop("CLAUDE_CONFIG_DIR", None)
     return env
 
 
