@@ -274,7 +274,11 @@ if [[ -t 0 && -t 1 ]]; then
   [[ -n $CONTINUE_COL ]] && print -r -- "LEDGER_CONTINUE=$CONTINUE_COL"
   CCR_FORCE_BUNDLE=1 claude "${CLAUDE_CLOUD_FLAGS[@]}" --cloud "$PROMPT"
 else
-  OUT=$(CCR_FORCE_BUNDLE=1 python3 "$HERE/ptyrun.py" --until 'claude --teleport [A-Za-z0-9_]+' --timeout 900 \
+  # Claude Code 2.1.354 asks "Upload this repository to Anthropic?" before a bundle session and defaults to No,
+  # which left every launch waiting until the timeout. This launcher uploads a clean temporary worktree on
+  # purpose (CCR_FORCE_BUNDLE=1), so it selects "Yes, upload it".
+  OUT=$(CCR_FORCE_BUNDLE=1 python3 "$HERE/ptyrun.py" --until 'claude --teleport [A-Za-z0-9_]+|Nothing was uploaded' --timeout 900 \
+    --respond 'Upload this repository to Anthropic\?' '\x1b[B\r' \
     -- claude "${CLAUDE_CLOUD_FLAGS[@]}" --cloud "$PROMPT") || true
   print -r -- "$OUT"
   ID=$(print -r -- "$OUT" | grep -o 'claude --teleport session_[A-Za-z0-9]*' | head -1 | sed 's/.*session_//')

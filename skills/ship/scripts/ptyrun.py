@@ -9,7 +9,11 @@ non-interactive shell (a Claude session's Bash tool) goes through this wrapper:
 Prints the command's output without terminal escape codes. Once the pattern is seen the command
 gets --grace seconds to exit on its own (`claude --cloud` exits by itself right after printing the
 session link) before it is stopped. Exit 0 when the pattern was seen, 1 otherwise.
+
+--respond PATTERN KEYS answers a known interactive question once: when PATTERN first appears in the output, KEYS
+(backslash escapes allowed, e.g. '\\x1b[B\\r' for arrow down then Enter) are typed into the terminal.
 """
+import codecs
 import argparse
 import fcntl
 import os
@@ -58,6 +62,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--grace", type=float, default=60, help="seconds to let the command exit after a match")
     parser.add_argument("--log", help="also append the raw output to this file as it arrives")
+    parser.add_argument("--respond", nargs=2, action="append", default=[], metavar=("PATTERN", "KEYS"),
+                        help="type KEYS once when PATTERN first appears in the output")
     parser.add_argument("cmd", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
@@ -70,6 +76,7 @@ def main() -> int:
     os.close(slave)
 
     pattern = re.compile(args.until) if args.until else None
+    answers = [[re.compile(p), codecs.decode(k, "unicode_escape").encode("latin-1"), False] for p, k in args.respond]
     raw, match = b"", None
     deadline = time.time() + args.timeout
     while time.time() < deadline:
@@ -85,7 +92,13 @@ def main() -> int:
             if args.log:
                 with open(args.log, "ab") as log:
                     log.write(chunk)
-            if match is None and pattern and (found := pattern.search(clean(raw))):
+            text = clean(raw)
+            for answer in answers:
+                if not answer[2] and answer[0].search(text):
+                    answer[2] = True
+                    time.sleep(0.3)  # let the menu finish drawing before typing
+                    os.write(master, answer[1])
+            if match is None and pattern and (found := pattern.search(text)):
                 match = found.group(0)
                 deadline = min(deadline, time.time() + args.grace)
         elif proc.poll() is not None:

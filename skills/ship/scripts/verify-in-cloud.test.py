@@ -178,6 +178,39 @@ class VerifyInCloud(unittest.TestCase):
         self.assertNotIn("Claude account:", res.stdout)
 
 
+class PtyRun(unittest.TestCase):
+    """ptyrun.py answers the upload-consent question that Claude Code 2.1.354 asks before a bundled cloud launch."""
+
+    FAKE = (
+        "import sys\n"
+        "print('Upload this repository to Anthropic?')\n"
+        "print('> No, don\\'t start the session')\n"
+        "sys.stdout.flush()\n"
+        "line = sys.stdin.readline()\n"
+        "print('claude --teleport session_ABC' if '\\x1b[B' in line else 'Nothing was uploaded')\n"
+    )
+
+    def run_fake(self, *respond):
+        with tempfile.TemporaryDirectory(prefix="ptyrun-test-") as tmp:
+            fake = Path(tmp) / "fake_claude.py"
+            fake.write_text(self.FAKE)
+            return subprocess.run(
+                ["python3", "-I", str(HERE / "ptyrun.py"), "--until", r"claude --teleport \S+|Nothing was uploaded",
+                 "--timeout", "20", "--grace", "5", *respond, "--", "python3", "-I", str(fake)],
+                capture_output=True, text=True, timeout=60,
+            )
+
+    def test_respond_moves_to_yes_and_creates_the_session(self):
+        out = self.run_fake("--respond", r"Upload this repository to Anthropic\?", r"\x1b[B\r")
+        self.assertIn("matched: claude --teleport session_ABC", out.stdout)
+        self.assertEqual(out.returncode, 0)
+
+    def test_without_respond_the_default_no_is_detected_not_hung(self):
+        # Enter alone keeps the default answer; the launcher must stop on "Nothing was uploaded".
+        out = self.run_fake("--respond", r"Upload this repository to Anthropic\?", r"\r")
+        self.assertIn("matched: Nothing was uploaded", out.stdout)
+
+
 class CloudInstall(unittest.TestCase):
     def test_known_issues_land_apart_from_the_reviewers_files(self):
         tmp = Path(tempfile.mkdtemp(prefix="install-test-"))
