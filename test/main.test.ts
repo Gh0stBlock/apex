@@ -155,7 +155,7 @@ describe('transcripts', () => {
 })
 
 describe('state and usage', () => {
-  it('moves old defaults to Opus 5.5, very high effort, no permission prompts, and keeps the rest', async () => {
+  it('moves old defaults to Opus, very high effort, no permission prompts, and keeps the rest', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'relais-state-'))
     writeFileSync(
       join(dir, 'state.json'),
@@ -163,7 +163,7 @@ describe('state and usage', () => {
     )
     const { Store } = await import('../src/main/store')
     const s = new Store(dir)
-    expect(s.state.prefs).toMatchObject({ defaultModel: 'claude-opus-5-5', defaultEffort: 'xhigh', defaultMode: 'bypassPermissions', autoSwitch: true })
+    expect(s.state.prefs).toMatchObject({ defaultModel: 'opus', defaultEffort: 'xhigh', defaultMode: 'bypassPermissions', autoSwitch: true })
     expect(s.state.sessions.s.pinned).toBe(true)
     expect(s.state.accounts).toHaveLength(1)
   })

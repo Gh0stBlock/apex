@@ -21,9 +21,9 @@ it('adopts the Mac language once for a new profile and never overrides a saved l
   fresh.adoptSystemLanguage(['fr-FR']);expect(fresh.state.prefs.language).toBe('en')
   fresh.flush();const reopened=new Store(dir);reopened.adoptSystemLanguage(['fr-FR']);expect(reopened.state.prefs.language).toBe('en')
 })
-it('keeps every explicitly saved choice of an existing profile, including No approvals and Opus at xhigh',()=>{
+it('keeps every explicitly saved choice of an existing profile, migrating legacy pinned Opus 5.5 to opus',()=>{
   const dir=directory()
   writeFileSync(join(dir,'state.json'),JSON.stringify({version:1,prefsVersion:2,accounts:[],sessions:{},prefs:{setupCompleted:true,language:'fr',defaultMode:'bypassPermissions',defaultModel:'claude-opus-5-5',defaultEffort:'xhigh'}}))
   const store=new Store(dir);store.adoptSystemLanguage(['en-US'])
-  expect(store.state.prefs).toMatchObject({language:'fr',defaultMode:'bypassPermissions',defaultModel:'claude-opus-5-5',defaultEffort:'xhigh'})
+  expect(store.state.prefs).toMatchObject({language:'fr',defaultMode:'bypassPermissions',defaultModel:'opus',defaultEffort:'xhigh'})
 })

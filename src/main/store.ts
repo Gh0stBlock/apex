@@ -103,7 +103,10 @@ export interface SessionRecord {
 
 export interface State {
   version: 1
-  /** 2 = defaults are Opus 5.5, very high effort, no permission prompts. */
+  /**
+   * 2 = legacy defaults (very high effort, no permission prompts).
+   * 3 = unpin legacy `claude-opus-5-5` defaultModel to `opus` so Opus 5.6+ is picked automatically.
+   */
   prefsVersion: number
   accounts: Account[]
   sessions: Record<string, SessionRecord>
@@ -119,7 +122,7 @@ export interface State {
   launchRelaunch?:Record<string,LaunchRelaunchOutcome>
 }
 
-const PREFS_VERSION = 2
+const PREFS_VERSION = 3
 
 /** Delay of a debounced save: changes made meanwhile are written together, at most once per window. */
 export const SAVE_DELAY_MS = 1000
@@ -330,10 +333,13 @@ export class Store {
     prefs.expandedOrganizers=prefs.expandedOrganizers.filter(id=>!prefs.collapsedOrganizers!.includes(id))
     if(typeof prefs.fallbackToChatGPT!=='boolean') prefs.fallbackToChatGPT=false
     if(prefs.jarvis!==undefined) prefs.jarvis=sanitizeJarvisPrefs(prefs.jarvis)
-    if ((raw.prefsVersion ?? 1) < PREFS_VERSION) {
+    if ((raw.prefsVersion ?? 1) < 2) {
       prefs.defaultModel = DEFAULT_MODEL
       prefs.defaultEffort = DEFAULT_EFFORT
       prefs.defaultMode = DEFAULT_MODE
+    }
+    if ((raw.prefsVersion ?? 1) < 3 && prefs.defaultModel === 'claude-opus-5-5') {
+      prefs.defaultModel = DEFAULT_MODEL
     }
     const projects=savedProjects(raw.projects)
     for (const rec of Object.values(sessions)) {

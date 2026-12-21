@@ -153,7 +153,7 @@ describe('Abliteration project accounts',()=>{
     const apiSegment=t.store.session('stable').claudeSessionId
     expect(apiSegment).toMatch(/^[a-f0-9-]{36}$/);expect(t.store.session('stable').handoffContext).toContain('protocol invariants')
     await router.update('stable',{accountId:native.id})
-    expect(t.store.session('stable')).toMatchObject({provider:'claude',model:'claude-opus-5-5'})
+    expect(t.store.session('stable')).toMatchObject({provider:'claude',model:'opus'})
     expect(t.store.session('stable').nativeSegments).toContainEqual({provider:'abliteration',accountId:api.id,nativeId:apiSegment})
     expect(journal.read('stable').some(item=>item.kind==='user' && item.text==='Remember the protocol invariants.')).toBe(true)
   })

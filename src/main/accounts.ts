@@ -492,6 +492,8 @@ export class Accounts {
       sessionId: randomUUID(),
       resume: false,
       mode: 'default',
+      // Keep the probe on a fast-mode-capable model so fast_mode_state reports accurately (Opus 5.6 runs at standard speed);
+      // initialize still advertises the account's full model list including opus -> claude-opus-5-6 and sonnet -> claude-sonnet-5-6.
       model: 'claude-opus-5-5',
       noPersist: true,
       // Capability only, with no prompt. Prevent user hooks from generating a turn in this probe.

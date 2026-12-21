@@ -1,4 +1,3 @@
 [
-  "Collapsible dropdown for long messages: inter-conversation messages, Agent Chat wakes and large user prompts now collapse by default into a compact card with sender title, line count, preview and a separate Open link. Cmd+F and search jumps expand matching messages automatically.",
-  "Google Antigravity model catalog: automatic refresh, Gemini Helium support and native onboarding sync so newly released models appear automatically."
+  "Claude Opus 5.6 and Sonnet 5.6 support: added verified first-party API token pricing, migrated legacy pinned Opus 5.5 defaults to the live opus alias so new chats automatically pick Opus 5.6 (and future Opus upgrades), and preserved Fast Mode capability probing on models that support it."
 ]

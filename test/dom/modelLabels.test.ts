@@ -50,6 +50,22 @@ it('labels the newer engine list and sets superseded pinned versions apart',()=>
   expect([...previousModelValues(engine321)]).toEqual(['claude-fable-5-1','claude-haiku-4-5-20251001','claude-sonnet-5','claude-opus-4-8'])
   // Without a newer alias of its family, a pinned id is the current version, not a previous one.
   expect(previousModelValues(claudeModels).size).toBe(0)
+
+  // Engine 2.1.354 (2026-12-21): Opus 5.6 and Sonnet 5.6 move 5.5 ids into Previous versions.
+  const engine354:ModelOption[]=[
+    {value:'default',label:'Default (recommended)',resolvedModel:'claude-opus-5-6'},
+    {value:'opus',label:'Opus 5.6',resolvedModel:'claude-opus-5-6'},
+    {value:'claude-opus-5-5',label:'Opus 5.5',resolvedModel:'claude-opus-5-5',supportsFastMode:true},
+    {value:'fable',label:'Fable 5.2',resolvedModel:'claude-fable-5-2',supportsFastMode:true},
+    {value:'sonnet',label:'Sonnet 5.6',resolvedModel:'claude-sonnet-5-6'},
+    {value:'claude-sonnet-5-5',label:'Sonnet 5.5',resolvedModel:'claude-sonnet-5-5'},
+    {value:'haiku',label:'Haiku 5.5',resolvedModel:'claude-haiku-5-5'}
+  ]
+  expect(engine354.map(option=>modelOptionLabel(option,true))).toEqual([
+    'Par défaut du compte · Opus 5.6','Opus 5.6','Opus 5.5','Fable 5.2','Sonnet 5.6','Sonnet 5.5','Haiku 5.5'
+  ])
+  expect([...previousModelValues(engine354)]).toEqual(['claude-opus-5-5','claude-sonnet-5-5'])
+  expect(modelLabel('opus',{id:'c354',models:engine354} as unknown as Account)).toBe('Opus 5.6')
 })
 
 it('keeps the provider’s own labels outside native Claude accounts',()=>{

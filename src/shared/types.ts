@@ -37,8 +37,8 @@ export const PERMISSION_MODES: { value: PermissionMode; label: string; hint: str
 
 export const EFFORTS: Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
 
-/** Legacy Apex defaults, kept for preference migrations and explicit choices already saved by the user. */
-export const DEFAULT_MODEL = 'claude-opus-5-5'
+/** Legacy Apex defaults: `opus` tracks the newest Opus exposed by Claude Code (Opus 5.6 on 2.1.354+). */
+export const DEFAULT_MODEL = 'opus'
 export const DEFAULT_EFFORT: Effort = 'xhigh'
 export const DEFAULT_MODE: PermissionMode = 'bypassPermissions'
 /** A new installation: the account's own default model, high effort and approval before changes. */

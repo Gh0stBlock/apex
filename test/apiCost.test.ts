@@ -70,7 +70,7 @@ describe('Counterfactual API token costs',()=>{
     expect(sonnet4.unpricedTokens).toBe(300200);expect(sonnet4.partial).toBe(true)
   })
   it('prices official Google Gemini models, Antigravity effort suffixes and long-context bounds without guessing previews',()=>{
-    expect(API_PRICING_DATE).toBe('2026-12-15')
+    expect(API_PRICING_DATE).toBe('2026-12-21')
     expect(API_PRICING_SOURCES.google).toBe('https://aistudio.google.com/docs/pricing')
     const ag=antigravityTokens({inputTokens:1000000,outputTokens:400000,cachedReadTokens:200000,thoughtTokens:100000,totalTokens:1500000},'gemini-4-neon')!
     const neon=estimateApiCost(ag)
@@ -103,6 +103,8 @@ describe('Counterfactual API token costs',()=>{
     expect(apiPrice('gpt-5.2-codex')?.rates).toMatchObject({input:1.75,output:14,cacheRead:.175})
     expect(apiPrice('gpt-5.1-codex-mini')?.rates).toMatchObject({input:.25,output:2,cacheRead:.025})
     expect(apiPrice('codex-mini-latest')?.rates).toMatchObject({input:1.5,output:6,cacheRead:.375})
+    expect(apiPrice('claude-opus-5-6')?.rates).toMatchObject({input:4,output:20,cacheRead:.2,cacheWrite:5,cacheWriteLong:8})
+    expect(apiPrice('claude-sonnet-5-6')?.rates).toMatchObject({input:2,output:10,cacheRead:.1,cacheWrite:2.5,cacheWriteLong:4})
     expect(apiPrice('claude-mythos-5-2')?.rates).toMatchObject({input:8,output:40,cacheRead:.2,cacheWrite:10,cacheWriteLong:16})
     expect(apiPrice('abliterated-model-large-flash-v2')?.rates).toMatchObject({input:1,output:2,cacheRead:.1,cacheWrite:1})
   })

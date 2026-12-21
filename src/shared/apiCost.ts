@@ -1,6 +1,6 @@
 import type {TokenCounts,TokenUsage} from './tokenUsage'
 
-export const API_PRICING_DATE='2026-12-15'
+export const API_PRICING_DATE='2026-12-21'
 export const API_PRICING_SOURCES={
   claude:'https://platform.claude.com/docs/en/about-claude/pricing',
   openai:'https://developers.openai.com/api/docs/pricing',
@@ -33,6 +33,7 @@ const PRICES:Record<string,Price>={
   'abliterated-model-large-flash':{provider:'abliteration',rates:{input:1,output:2,cacheRead:.1,cacheWrite:1}},
   'abliterated-model-large-v2':{provider:'abliteration',rates:{input:3,output:5,cacheRead:.3,cacheWrite:3}},
   'abliterated-model-large':{provider:'abliteration',rates:{input:3,output:5,cacheRead:.3,cacheWrite:3}},
+  'claude-opus-5-6':claude(4,20,.2),
   'claude-opus-5-5':claude(4,20,.2),
   'claude-opus-5':claude(5,25,.5),
   'claude-opus-4-8':claude(5,25,.5),
@@ -41,6 +42,7 @@ const PRICES:Record<string,Price>={
   'claude-opus-4-5':claude(5,25,.5),
   'claude-opus-4-1':claude(15,75,1.5),
   'claude-opus-4':claude(15,75,1.5),
+  'claude-sonnet-5-6':claude(2,10,.1),
   'claude-sonnet-5-5':claude(2,10,.1),
   'claude-sonnet-5':claude(2,10,.2),
   'claude-sonnet-4-6':claude(3,15,.3),
