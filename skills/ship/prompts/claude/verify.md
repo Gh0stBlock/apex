@@ -47,10 +47,9 @@ Known issues (the known-issues file, entries ALREADY on the base branch): {{KNOW
    it blocks at every round and is never a `[follow-up]`. No list: write "no bug test to prove" or "no fix to prove".
 
 4. Section 1 of the protocol: fresh subagents, in parallel, read-only.
-   - Models: follow "Models and efforts" in the protocol from the risk grade above (if `{{MODELS_MODE}}` is
-     `opus-only`, or if Fable is unavailable or refused on the account, every Fable role runs on `"opus"` at `"xhigh"`).
-     On EVERY Agent call (lenses and verifiers alike), pass `model` (`"fable"` or `"opus"`) and `effort`
-     (`"high"` or `"xhigh"`) explicitly: never inherit, never `max`, never Fable above `high`.
+   - Models: follow "Models and efforts" in the protocol from the risk grade above (every role runs on `"opus"`;
+     models mode `{{MODELS_MODE}}`). On EVERY Agent call (lenses and verifiers alike), pass `model: "opus"` and
+     `effort` (`"high"` or `"xhigh"`) explicitly: never inherit, never `max`.
    - Scope selection:
      - When the scope mode is `full`: launch the protocol's full lenses (Bugs, Review `reviewer`, Design when round 1
        or a file was added) on `git diff {{BASE}}` (or `/tmp/ship-cloud/branch.diff`). In addition, if
@@ -60,7 +59,7 @@ Known issues (the known-issues file, entries ALREADY on the base branch): {{KNOW
        regressions of the fix).
        Wide round: when the round input says "Round 1" or carries a line "Wide round: <reason>", ALSO launch, in the
        same message as the Bugs agents, the protocol's focused lenses for the grade ("Focused lenses": grades A and B
-       none; grade C F1 `"opus"` `"xhigh"`, F2 `"fable"` `"high"`, F3 `"opus"` `"high"`, F4 `"fable"` `"high"` only
+       none; grade C F1 `"opus"` `"xhigh"`, F2 `"opus"` `"xhigh"`, F3 `"opus"` `"high"`, F4 `"opus"` `"xhigh"` only
        when the diff touches a UI component, a stylesheet or a translation file). Each lens gets the same context as
        the Bugs agents plus its own paragraph of the protocol, and reports only `[B/M]` in its angle, at most 3.
      - When the scope mode is `fixes`: `/tmp/ship-cloud/fixes.diff` MUST exist. Launch ONLY the `Fix-Diff & Siblings`
@@ -111,7 +110,7 @@ Known issues (the known-issues file, entries ALREADY on the base branch): {{KNOW
    session must not lose, in exactly this order, each item on its own line:
    a. `ROUND REPORT` alone on line 1.
    b. The `LEDGER` line:
-   `LEDGER grade=<A|B|C> gates=<pass|fail> bugproof=<proven>/<listed> fixproof=<proven>/<listed> important=<kept total> bm=<kept B/M> s=<kept S> nits=<listed> rejected=<rejected> preexisting=<listed> scope={{SCOPE}} verdict=<empty|non-empty> models=<e.g. fable-high+opus-xhigh or opus-only>`
+   `LEDGER grade=<A|B|C> gates=<pass|fail> bugproof=<proven>/<listed> fixproof=<proven>/<listed> important=<kept total> bm=<kept B/M> s=<kept S> nits=<listed> rejected=<rejected> preexisting=<listed> scope={{SCOPE}} verdict=<empty|non-empty> models=<e.g. opus-xhigh+opus-high>`
    (`verdict=empty` when no Important is kept and the protocol's other empty-round conditions hold; `[follow-up]`
    items do not count.)
    c. `POINTS :` then one item per kept Important, numbered from `P1`: `P1 [B/M] file:line · trigger · fix · <agent>`

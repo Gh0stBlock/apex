@@ -25,7 +25,7 @@ Start with one line to the user: "Heavy checks in the cloud of the selected acco
 - **Other agents** with no cloud lane of their own: hand `/ship` to a Claude or Google Antigravity conversation.
 
 ## Models and variants
-- **Claude**: by default (`--models default`), the protocol routes the agents by risk grade (A, B, C). When the user asks for an "all Opus" `/ship`, or the Fable quota is used up, pass `--models opus-only` to `verify-in-cloud.sh`. The cloud session itself runs on `claude.model` (`opus`). The conversation that orchestrates `/ship` runs on Opus `xhigh`; if it runs on another model, say so to the user in one line at the start, then continue. Any local agent you start gets an explicit `model` and `effort` (never `max`).
+- **Claude**: the protocol routes the agents by risk grade (A, B, C), all on Opus (on a replay of three past branches on 2026-12-21, Opus 5.6 everywhere kept 17 of 19 known bugs against 13 with Fable 5.2, all three money points in both, in 16.8 min against 22.4). `--models opus-only` is still accepted and changes nothing. The cloud session itself runs on `claude.model` (`opus`). The conversation that orchestrates `/ship` runs on Opus `xhigh`; if it runs on another model, say so to the user in one line at the start, then continue. Any local agent you start gets an explicit `model` and `effort` (never `max`).
 - **Google Antigravity**: the review VM runs on `google.reviewModel` (`--model` overrides it), the optional shards on `google.shardModel`. The Google launcher refuses Claude models.
 
 ## Account and guard rails

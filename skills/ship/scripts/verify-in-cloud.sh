@@ -6,7 +6,7 @@
 #                      [--fixed-since commit] [--base ref] [--skip-preflight] [--continue reason]
 #                      [--dry-run] [--render-prompt-only] [--prompt file] [--protocol file] <worktree> [round-file]
 #
-# --models: default (Fable 5.2 high + Opus per the protocol) or opus-only (every Fable role runs on Opus xhigh).
+# --models: default (the protocol's routing, Opus only since 2026-12-22) or opus-only (kept for old callers, same thing).
 # --scope: full (default) or fixes (needs --fixed-since; gates + proofs + focused review of fixes.diff and its siblings).
 # --fixed-since: the commit sent to the previous round; uploads fix.diff (for ship-proof.mjs) and fixes.diff (Fix-Diff review).
 # --base: the ref the branch is reviewed against (default: <remote>/<baseBranch> of the settings); a branch stacked
