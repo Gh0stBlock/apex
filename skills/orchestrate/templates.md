@@ -25,7 +25,7 @@ Orchestrator: Apex conversation <id>. Re-read this file and the /orchestrate ski
 
 ## 2. A worker's mission
 
-`create_grouped_conversation`, with explicit `account_id`, `model`, `effort`, and `cwd` = its worktree (subagents of some engines stall when they read outside the conversation's folder). For an existing conversation, send only what it is missing.
+`create_grouped_conversation`, with explicit `account_id`, `model`, `effort`, and `cwd` = its worktree (subagents of some engines stall when they read outside the conversation's folder). For a Claude worker, pass the current alias (`opus`), never a model id copied from an old `STATE.md` or an old mission: older ids stay selectable, so a copied id keeps the worker on the previous model. For an existing conversation, send only what it is missing.
 
 ```
 You lead the work stream "<name>" of campaign <campaign>. Orchestrator: conversation <id>, on the owner's mandate of <date>:
@@ -65,7 +65,7 @@ Write the report to <runs folder>/gpt-final-audit.md (the only file you may crea
 
 ## 4. Final cold review
 
-Fable: Agent tool, `model: "fable"`, `effort: "high"` (from a Google orchestrator: a grouped conversation on a Claude account, `fable`, `high`). Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree.
+Fable: Agent tool, `model: "fable"`, `effort: "high"` (from a Google orchestrator: a grouped conversation on a Claude account, `fable`, `high`). If Fable is refused or out of quota: `model: "opus"`, `effort: "xhigh"`, and the report says so. Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree.
 
 ```
 You are a cold final reviewer. Read-only: no edit, commit, push or install; never read .env* or keys. Mutation tests only in a throwaway copy under /tmp.
@@ -88,7 +88,7 @@ To the owner: a brief note if a fact changed, otherwise one line at most.
 
 ## 6. Consultation: Gemini 4 Carbon and Fable
 
-First message, identical for both, sent at the same time (Fable: Agent tool, `fable`, `high`; Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree concerned):
+First message, identical for both, sent at the same time (Fable: Agent tool, `fable`, `high`, or `opus` `xhigh` when Fable is refused or out of quota, stated in the decision; Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree concerned):
 
 ```
 Give your own answer to one question. Another expert answers it separately; you will then discuss until you agree. Read-only: no edit, commit, push or install; never read .env* or keys.
