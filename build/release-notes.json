@@ -1,3 +1,3 @@
 [
-  "Fixed image scaling notes (\"[Image: original ..., displayed at ...]\") that Claude Code writes to itself after reading a large image: they no longer appear as your messages or split a response into several turns, including in conversations where they were already saved."
+  "Conversations keep their name: once a conversation has a title, agents no longer rename it when the subject drifts, so you can find it again. It only changes when you rename it yourself or explicitly ask for it."
 ]

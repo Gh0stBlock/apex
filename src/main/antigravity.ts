@@ -1388,7 +1388,7 @@ export class Antigravity {
     if (kind === 'session_info_update' && typeof update.title === 'string') {
       const rec = this.deps.store.session(id)
       if (!rec.title && !rec.autoTitle && update.title.trim()) {
-        try { if (this.deps.store.suggestTitle(id, update.title).changed) this.deps.changed() } catch { /* Invalid or placeholder title. */ }
+        try { if (this.deps.store.suggestTitle(id, update.title, true).changed) this.deps.changed() } catch { /* Invalid or placeholder title. */ }
       }
       return
     }

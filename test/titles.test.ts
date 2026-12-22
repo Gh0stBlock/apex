@@ -21,6 +21,23 @@ describe('Task-oriented conversation titles', () => {
     expect(reloaded.session('task').title).toBe('My own name')
     reloaded.flush()
   })
+  it('names a conversation once: a later subject never replaces the name, an engine title stays provisional', () => {
+    const store=new Store(mkdtempSync(join(tmpdir(),'apex-titles-')))
+    store.patchSession('tenders',{createdInRelais:true,autoTitlePending:true})
+    expect(store.isNamed('tenders')).toBe(false)
+    expect(store.suggestTitle('tenders','Raw engine title',true)).toEqual({title:'Raw engine title',changed:true})
+    expect(store.isNamed('tenders')).toBe(false)
+    expect(store.suggestTitle('tenders','Tender response workflow')).toEqual({title:'Tender response workflow',changed:true})
+    expect(store.isNamed('tenders')).toBe(true)
+    for(const provisional of [false,true]) expect(store.suggestTitle('tenders','More natural English voices',provisional)).toEqual({title:'Tender response workflow',changed:false})
+    // The agent keeps the engine's wording: that makes it the name.
+    store.patchSession('kept',{createdInRelais:true,autoTitle:'Same words',autoTitlePending:true})
+    expect(store.suggestTitle('kept','Same words').changed).toBe(true)
+    expect(store.isNamed('kept')).toBe(true)
+    store.flush()
+    expect(new Store(store.dir).session('tenders')).toMatchObject({autoTitle:'Tender response workflow',autoTitlePending:false})
+    expect(CONVERSATION_TITLE_INSTRUCTIONS).toContain('never rename it')
+  })
   it('does not rename imported or removed conversations', () => {
     const store=new Store(mkdtempSync(join(tmpdir(),'apex-titles-')))
     store.patchSession('imported',{firstPrompt:'Imported prompt'})
@@ -109,8 +126,16 @@ describe('Task-oriented conversation titles', () => {
       })
       expect(catalog.summary('imported')?.title).toBe('Renamed imported')
 
-      // 4. Cross-conversation rename via target_id succeeds explicitly even without force.
-      expect(setConversationTitle(deps, {conversation_id: 'alpha', target_id: 'imported', title: 'AlphaDesk Watchlist'})).toEqual({
+      // 4. Another conversation is named once too: without force, an existing name stays.
+      store.patchSession('worker', {createdInRelais: true, autoTitlePending: true})
+      expect(setConversationTitle(deps, {conversation_id: 'alpha', target_id: 'worker', title: 'Tender response workflow'})).toMatchObject({changed: true})
+      for (const conversation_id of ['alpha', 'worker']) {
+        expect(setConversationTitle(deps, {conversation_id, target_id: 'worker', title: 'More natural English voices'})).toMatchObject({
+          title: 'Tender response workflow', changed: false, protected: true
+        })
+      }
+      expect(setConversationTitle(deps, {conversation_id: 'alpha', target_id: 'imported', title: 'AlphaDesk Watchlist'})).toMatchObject({title: 'Renamed imported', changed: false, protected: true})
+      expect(setConversationTitle(deps, {conversation_id: 'alpha', target_id: 'imported', title: 'AlphaDesk Watchlist', force: true})).toEqual({
         title: 'AlphaDesk Watchlist',
         changed: true,
         conversationId: 'imported'

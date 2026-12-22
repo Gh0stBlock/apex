@@ -154,6 +154,8 @@ describe('Abliteration project accounts',()=>{
     expect(apiSegment).toMatch(/^[a-f0-9-]{36}$/);expect(t.store.session('stable').handoffContext).toContain('protocol invariants')
     await router.update('stable',{accountId:native.id})
     expect(t.store.session('stable')).toMatchObject({provider:'claude',model:'opus'})
+    // A label carried over from the first prompt is not a name: the agent may still name the conversation once.
+    expect(t.store.isNamed('stable')).toBe(false)
     expect(t.store.session('stable').nativeSegments).toContainEqual({provider:'abliteration',accountId:api.id,nativeId:apiSegment})
     expect(journal.read('stable').some(item=>item.kind==='user' && item.text==='Remember the protocol invariants.')).toBe(true)
   })

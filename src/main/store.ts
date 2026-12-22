@@ -635,12 +635,19 @@ export class Store {
     return true
   }
 
-  suggestTitle(id: string, value: unknown): {title?: string; changed: boolean} {
+  /** A name chosen by the user or once by the agent. A provisional title (`autoTitlePending`) is not a name yet. */
+  isNamed(id: string): boolean {
     const rec = this.state.sessions[id]
-    if (!rec?.createdInRelais || rec.deleted || rec.title) return {title: rec?.title, changed: false}
+    return !!rec?.title || (!!rec?.autoTitle && rec.autoTitlePending !== true)
+  }
+
+  /** Names a conversation once: later suggestions never replace that name. `provisional` leaves the naming to the agent. */
+  suggestTitle(id: string, value: unknown, provisional = false): {title?: string; changed: boolean} {
+    const rec = this.state.sessions[id]
+    if (!rec?.createdInRelais || rec.deleted || this.isNamed(id)) return {title: rec?.title ?? rec?.autoTitle, changed: false}
     const title = automaticTitle(value)
-    if (rec.autoTitle === title) return {title, changed: false}
-    this.patchSession(id, {autoTitle: title, autoTitlePending: false})
+    if (rec.autoTitle === title && provisional) return {title, changed: false}
+    this.patchSession(id, {autoTitle: title, autoTitlePending: provisional})
     return {title, changed: true}
   }
 

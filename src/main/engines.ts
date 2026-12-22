@@ -414,6 +414,8 @@ export class Engines {
       createdInRelais: true, fastMode:false,
       title: rec.title ?? (!rec.createdInRelais ? from.title : undefined),
       autoTitle: rec.autoTitle ?? (from.title !== 'Nouvelle conversation' ? from.title : undefined),
+      // A label derived from the first prompt is carried over, but the agent may still name the conversation.
+      ...(rec.title || rec.autoTitle || !rec.createdInRelais ? {} : { autoTitlePending: true }),
       cwd: from.cwd, model, effort, pinned: from.pinned, archived: from.archived,
       createdAt: from.createdAt, permissionMode: keepStricter ? accountMode(account, capPermissionMode(previousMode, nextMode)) : nextMode,
       threadId: undefined, antigravitySessionId: undefined, claudeSessionId: provider !== 'codex' && provider !== 'antigravity' ? randomUUID() : undefined,

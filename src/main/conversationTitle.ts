@@ -35,22 +35,20 @@ export function setConversationTitle(
     throw new Error('Une conversation restreinte ne peut pas renommer une conversation verrouillée ou avec moins de garde-fous.')
   }
 
-  const explicit = args.force === true || targetId !== args.conversation_id
-  if (explicit) {
+  if (args.force === true) {
     const result = deps.store.renameTitle(targetId, args.title)
     if (result.changed) deps.changed()
     return { ...result, conversationId: targetId }
   }
 
-  const rec = deps.store.session(targetId)
-  const native = deps.nativeTitle(targetId)
-  if (native || !rec.createdInRelais || rec.title) {
+  // The user finds a conversation again by its name: a drifting subject never changes it.
+  if (deps.nativeTitle(targetId) || !deps.store.session(targetId).createdInRelais || deps.store.isNamed(targetId)) {
     return {
       title: current.title,
       changed: false,
       conversationId: targetId,
       protected: true,
-      hint: 'Pass force:true to replace a manual or imported title when the user explicitly asked to rename this conversation.'
+      hint: 'This conversation already has a name and keeps it. Pass force:true only when the user explicitly asked to rename it.'
     }
   }
 
