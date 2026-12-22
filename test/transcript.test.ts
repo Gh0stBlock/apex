@@ -33,6 +33,35 @@ describe('normalizeEntry', () => {
     expect(items).toEqual([])
   })
 
+  it('hides the notes the engine writes to itself in the live stream, and keeps its notices and tool results', () => {
+    const note = '[Image: original 2784x1600, displayed at 2535x1456. Multiply coordinates by 1.10 to map to original image.]'
+    const items = build([
+      { type: 'user', uuid: 'u', message: { role: 'user', content: 'Regarde la capture' } },
+      { type: 'assistant', uuid: 'a', message: { id: 'm', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: { file_path: '/tmp/big.png' } }] } },
+      { type: 'user', uuid: 'n', isSynthetic: true, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text: note }] } },
+      { type: 'user', uuid: 'r', isSynthetic: true, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'image' }] }] } },
+      { type: 'user', uuid: 'k', isSynthetic: true, message: { content: '<task-notification><summary>Build done</summary></task-notification>' } }
+    ])
+    expect(items.map((i) => [i.id, i.kind])).toEqual([['u', 'user'], ['toolu_1', 'tool'], ['k', 'notice']])
+    expect(items[1]).toMatchObject({ done: true })
+  })
+
+  it('drops image notes already saved in a timeline, but never a message that only mentions one', () => {
+    const note = '[Image: original 390x3102, displayed at 324x2576. Multiply coordinates by 1.20 to map to original image.]'
+    const items: Item[] = []
+    const index = new Map<string, number>()
+    applyPatches(items, index, [
+      { id: 'old', kind: 'user', text: note, delivery: 'sent' },
+      { id: 'sourced', kind: 'user', text: note.replace('original', 'source: /tmp/a b.png, original') },
+      { id: 'asked', kind: 'user', text: `Why do I see ${note}` },
+      { id: 'pasted', kind: 'user', text: note, images: 1 },
+      { id: 'answer', kind: 'text', text: note }
+    ])
+    applyPatches(items, index, [{ id: 'old', delivery: 'sent' }])
+    expect(items.map((i) => i.id)).toEqual(['asked', 'pasted', 'answer'])
+    expect(index).toEqual(new Map([['asked', 0], ['pasted', 1], ['answer', 2]]))
+  })
+
   it('keeps human slash commands as user turns while interruptions and compaction are notices', () => {
     const items = build([
       { type: 'user', uuid: 'c', message: { content: '<command-name>/model</command-name> <command-message>model</command-message> <command-args>opus</command-args>' } },

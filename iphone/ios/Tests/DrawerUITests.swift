@@ -341,6 +341,70 @@ import XCTest
         XCTAssertTrue(app.buttons["group.toggle.parent"].exists)
     }
 
+    /// Every group folds and unfolds, whatever is open inside it: a nested group, the open conversation, both.
+    func testNestedGroupsFoldAndUnfold() {
+        launch("groups")
+        open()
+        // The open conversation sits two groups down: both opened by themselves.
+        waitFor(app.buttons["conversation.a-sub-2"])
+        tapButton("group.toggle.a-sub")
+        XCTAssertTrue(app.buttons["conversation.a-sub-2"].waitForNonExistence(timeout: 2), "nested group stays open")
+        tapButton("group.toggle.a-sub"); waitFor(app.buttons["conversation.a-sub-2"])
+        tapButton("group.toggle.org-a")
+        XCTAssertTrue(app.buttons["conversation.a-sub"].waitForNonExistence(timeout: 2), "outer group stays open while a nested one is open")
+        tapButton("group.toggle.org-b"); waitFor(app.buttons["conversation.b-2"])
+        tapButton("group.toggle.org-a"); waitFor(app.buttons["conversation.a-sub-2"])
+        tapButton("group.toggle.org-b")
+        XCTAssertTrue(app.buttons["conversation.b-2"].waitForNonExistence(timeout: 2), "a second open group stays open")
+        screenshot("nested-groups")
+    }
+
+    func testGroupsFoldWhileTheirConversationsWork() {
+        launch("groups", extraEnv: ["APEX_PROBE_LIVE": "1"])
+        open()
+        waitFor(app.buttons["conversation.a-sub-2"])
+        for _ in 0..<4 {
+            let toggle = app.buttons["group.toggle.org-a"], before = toggle.value as? String
+            tap(toggle)
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in (toggle.value as? String) != before }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 2), .completed, "a working group ignored the tap")
+        }
+    }
+
+    func testGroupsAndFoldersFoldDuringASearch() {
+        launch("groups")
+        open()
+        let field = app.textFields["drawer.search"]
+        tap(field); field.typeText("tâche")
+        waitFor(app.buttons["conversation.b-2"])
+        tapButton("group.toggle.org-b")
+        XCTAssertTrue(app.buttons["conversation.b-2"].waitForNonExistence(timeout: 2), "a group cannot be folded in search results")
+        tapButton("group.toggle.org-b"); waitFor(app.buttons["conversation.b-2"])
+    }
+
+    /// Sends from the real composer with the keyboard up, then checks the recorded frames: the end of the
+    /// conversation never leaves an empty screen behind (see ScrollRecorder).
+    private func sendAndSettle(scrollUpFirst: Bool, dismissKeyboard: Bool, env: [String: String] = [:]) {
+        launch("send", extraEnv: ["APEX_PROBE_RECORD": "1"].merging(env) { _, new in new })
+        let input = app.textFields["composer.input"]
+        waitFor(input)
+        sleep(1)
+        if scrollUpFirst { app.scrollViews.firstMatch.swipeDown(); app.scrollViews.firstMatch.swipeDown(); sleep(1) }
+        tap(input); input.typeText("Nouveau message envoyé depuis le test")
+        tapButton("composer.send")
+        usleep(600_000)
+        if dismissKeyboard {
+            let from = app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            from.press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)), withVelocity: .fast, thenHoldForDuration: 0)
+        }
+        sleep(6)
+        screenshot("after-send")
+    }
+
+    func testSendWithKeyboardUp() { sendAndSettle(scrollUpFirst: false, dismissKeyboard: false) }
+    func testSendAfterReadingHigherUp() { sendAndSettle(scrollUpFirst: true, dismissKeyboard: false) }
+    func testSendThenDismissKeyboard() { sendAndSettle(scrollUpFirst: false, dismissKeyboard: true) }
+
     func testMacCustomFolderListsItsConversationAndStartsInIt() {
         launch("custom-folder")
         open()

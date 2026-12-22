@@ -1197,6 +1197,11 @@ final class AppStore {
 
     func send(text: String, images: [String], to target: String?, composerRevision: UInt64? = nil) async -> SendResult {
         let draft = newDraft, gen = generation
+        #if APEX_UI_LAYOUT_PROBE
+        if let target, LayoutProbe.env("APEX_PROBE_SCENARIO") == "send" {
+            await LayoutProbe.simulateSend(self, target, text: text); return .recorded
+        }
+        #endif
         guard let client else { return .notSent }
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty || !images.isEmpty else { return .notSent }

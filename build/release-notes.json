@@ -1,3 +1,3 @@
 [
-  "Claude Opus 5.6 and Sonnet 5.6 support: added verified first-party API token pricing, migrated legacy pinned Opus 5.5 defaults to the live opus alias so new chats automatically pick Opus 5.6 (and future Opus upgrades), and preserved Fast Mode capability probing on models that support it."
+  "Fixed image scaling notes (\"[Image: original ..., displayed at ...]\") that Claude Code writes to itself after reading a large image: they no longer appear as your messages or split a response into several turns, including in conversations where they were already saved."
 ]

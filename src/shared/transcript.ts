@@ -49,6 +49,14 @@ const TAG = (name: string, s: string): string | null => {
   return m ? m[1].trim() : null
 }
 
+const IMAGE_NOTE=/^\[Image: (?:source: [^\n]+, )?original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+(?:\.\d+)? to map to original image\.\]$/
+/** The scaling note Claude Code gives the model after it reads a large image: never something the user wrote. */
+function isImageNote(p: ItemPatch): boolean {
+  if (p.kind !== 'user') return false
+  const message = p as Partial<Extract<Item, { kind: 'user' }>>
+  return typeof message.text === 'string' && message.text.startsWith('[Image: ') && !message.images && !message.files?.length && IMAGE_NOTE.test(message.text)
+}
+
 /** Classifies one piece of user text. Returns null when it should not be shown. */
 function userTextPatch(text: string, id: string): ItemPatch | null {
   const t = visibleProjectPrompt(text).trim()
@@ -191,7 +199,9 @@ export function normalizeEntry(e: unknown, image?: (block: unknown) => MessageIm
       case 'assistant':
         return assistantPatches(entry,fallbackId)
       case 'user': {
-        const patches=userPatches(entry,image,fallbackId),timestamp=typeof entry.timestamp==='string'?Date.parse(entry.timestamp):undefined
+        // The saved transcript marks the engine's own notes `isMeta`; the live stream marks the same ones `isSynthetic`.
+        // Its notices (background task, compaction) stay visible.
+        const patches=userPatches(entry,image,fallbackId).filter(patch=>!(entry.isSynthetic===true && patch.kind==='user')),timestamp=typeof entry.timestamp==='string'?Date.parse(entry.timestamp):undefined
         if(timestamp!==undefined && Number.isFinite(timestamp))for(const patch of patches)if(patch.kind==='user')patch.timestamp=timestamp
         return patches
       }
@@ -222,6 +232,8 @@ export function applyPatches(items: Item[], index: Map<string, number>, patches:
         ? {...previous, ...p, usage: maxTokens(previous.usage, p.usage as typeof previous.usage)} as Item
         : { ...previous, ...p } as Item
     } else if (p.kind) {
+      // Timelines written before the live filter kept these notes as user messages.
+      if (isImageNote(p)) continue
       index.set(p.id, items.length)
       items.push(p as unknown as Item)
     }

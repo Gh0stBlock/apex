@@ -130,6 +130,10 @@ struct ApexLayoutProbe: App {
             model.items = longHistory(turns: Int(env("APEX_PROBE_TURNS") ?? "30") ?? 30); model.revision += 1
             if env("APEX_PROBE_LATE_ITEMS") == "1" { model.items = []; model.loaded = false; model.revision += 1 }
             store.selected = "demo-3"
+        case "send":
+            // A long conversation on screen, whose composer really sends (see simulateSend).
+            model.items = longHistory(turns: Int(env("APEX_PROBE_TURNS") ?? "14") ?? 14); model.revision += 1
+        case "groups": nestedGroups(store)
         case _ where scenario.hasPrefix("media"): store.phase = .loading
         default: break
         }
@@ -177,6 +181,62 @@ struct ApexLayoutProbe: App {
         store.wallet = nil
         if store.newDraft.folder != nil { store.newDraft.folder = "~/code/weather-app" }
         if let text = env("APEX_PROBE_DRAFT_TEXT") { store.composerDraft(store.selected).text = text }
+    }
+
+    /// Groups inside a group, as with an organizer whose workers organize their own: two top-level
+    /// organizers, one holding a nested organizer, all with several conversations.
+    static func nestedGroups(_ store: AppStore) {
+        let now = Date().timeIntervalSince1970 * 1000
+        func add(_ id: String, _ title: String, under organizer: String?, status: String = "idle", age: Double) {
+            store.sessions.append(Summary(id: id, provider: "claude", title: title, folder: "~/code/demo", accountId: "demo", model: "demo",
+                effort: "high", permissionMode: "plan", pinned: false, archived: false, category: "dev",
+                lastActivityAt: now - age * 60000, status: status, heldElsewhere: false, projectId: nil, unread: false, coordinatorId: organizer, createdAt: now - 1_000_000 + age))
+        }
+        store.sessions.removeAll()
+        add("org-a", "Orchestrateur A", under: nil, age: 1)
+        add("a-1", "A, tâche une", under: "org-a", status: "running", age: 2)
+        add("a-sub", "A, sous-orchestrateur", under: "org-a", age: 3)
+        for i in 1...4 { add("a-sub-\(i)", "A, sous-tâche \(i)", under: "a-sub", status: i == 1 ? "running" : "idle", age: 3 + Double(i)) }
+        add("a-2", "A, tâche deux", under: "org-a", age: 9)
+        add("org-b", "Orchestrateur B", under: nil, age: 10)
+        for i in 1...3 { add("b-\(i)", "B, tâche \(i)", under: "org-b", status: i == 1 ? "running" : "idle", age: 10 + Double(i)) }
+        for i in 1...6 { add("solo-\(i)", "Conversation seule \(i)", under: nil, age: 20 + Double(i)) }
+        store.prefs?.expandedOrganizers = []
+        store.selected = env("APEX_PROBE_OPEN") ?? "a-sub-2"
+        guard env("APEX_PROBE_LIVE") == "1" else { return }
+        // Working conversations report activity several times a second, as on a busy Mac.
+        Task { @MainActor in
+            var tick = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250)); tick += 1
+                let id = ["a-1", "b-1", "a-sub-1"][tick % 3]
+                if let i = store.sessions.firstIndex(where: { $0.id == id }) { store.sessions[i].lastActivityAt = Date().timeIntervalSince1970 * 1000 }
+                store.sessions.sort { $0.lastActivityAt > $1.lastActivityAt }
+            }
+        }
+    }
+
+    /// Plays the Mac's side of a send: the message appears as sending, comes back as a history item,
+    /// the turn works (steps, streamed progress), then folds into a short final answer.
+    static func simulateSend(_ store: AppStore, _ id: String, text: String) async {
+        let m = store.conv(id), op = UUID().uuidString, n = m.items.count
+        m.enqueue(Outgoing(id: op, text: text, images: 0, state: .sending, prepared: nil))
+        Task { @MainActor in
+            func pause(_ ms: Int) async { try? await Task.sleep(for: .milliseconds(ms)) }
+            @MainActor func setStatus(_ s: String) { m.status = s; if let i = store.sessions.firstIndex(where: { $0.id == id }) { store.sessions[i].status = s } }
+            await pause(250); m.apply([ChatItem(id: "su\(n)", kind: "user", text: text)]); setStatus("running")
+            await pause(120); m.acknowledge(op)
+            for k in 1...6 {
+                await pause(200)
+                m.apply([ChatItem(id: "st\(n)-\(k)", kind: "tool", name: "Read", input: .object(["file_path": .string("Sources/F\(k).swift")]), result: "ok", done: true)])
+                m.apply([ChatItem(id: "sp\(n)-\(k)", kind: "text", text: String(repeating: "Étape \(k) : je lis le fichier et je vérifie le rendu. ", count: 5))])
+            }
+            var draft = ""
+            for k in 1...8 { await pause(180); draft += "Paragraphe \(k) de la réponse en cours d’écriture, avec assez de texte pour passer à la ligne.\n\n"; m.draft = draft }
+            await pause(200)
+            m.apply([ChatItem(id: "sa\(n)", kind: "text", text: env("APEX_PROBE_LONG_ANSWER") == "1" ? draft + "FIN-ENVOI" : "Réponse finale courte.\n\nFIN-ENVOI", phase: "final")])
+            m.draft = nil; setStatus("idle")
+        }
     }
 
     static func syntheticImage() -> UIImage {
@@ -270,6 +330,7 @@ struct ApexLayoutProbe: App {
         }
         let mode = env("APEX_PROBE_MODE")
         if mode == "checks" { await runtimeChecks(store); return }
+        if env("APEX_PROBE_RECORD") == "1" { ScrollRecorder.shared.start(store) }
         if mode == "interactive" || mode == "hold" { return }
         let style = style + (store.accounts.count > 1 ? "-accounts\(store.accounts.count)" : "") + (env("APEX_PROBE_REDUCE_MOTION") == "1" ? "-reduced" : "")
             + (store.drawerTab == "projects" ? "-projects" : "") + (store.showArchived ? "-archived" : "")
@@ -486,5 +547,53 @@ struct ApexLayoutProbe: App {
             LayoutProbe.writeJSON(frames, to: name + "-frames.json")
             completion?.resume(); completion = nil
         }
+    }
+}
+
+/// Samples what the reader really sees in the conversation: how much of the viewport's bottom is empty.
+@MainActor final class ScrollRecorder: NSObject {
+    static let shared = ScrollRecorder()
+    private var link: CADisplayLink?, started: CFTimeInterval = 0, rows: [[String: Any]] = [], store: AppStore?, lastWrite: CFTimeInterval = 0
+
+    func start(_ store: AppStore) {
+        self.store = store; started = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 15, preferred: 12)
+        link.add(to: .main, forMode: .common); self.link = link
+    }
+
+    @objc private func tick() {
+        guard let window = LayoutProbe.window(), let store, let id = store.selected,
+              let sv = LayoutProbe.descendants(window).compactMap({ $0 as? UIScrollView }).first(where: { $0.frame.width > 300 && $0.frame.height > 200 && !($0 is UICollectionView) }) else { return }
+        let ink = Self.ink(sv), m = store.convs[id]
+        rows.append(["t": ((CACurrentMediaTime() - started) * 100).rounded() / 100, "offset": Double(sv.contentOffset.y).rounded(), "content": Double(sv.contentSize.height).rounded(),
+                     "view": Double(sv.bounds.height).rounded(), "past": Double(sv.contentOffset.y + sv.bounds.height - sv.adjustedContentInset.bottom - sv.contentSize.height).rounded(),
+                     "emptyBottom": ink.emptyBottom, "blank": ink.blank, "touching": sv.isTracking || sv.isDecelerating, "outgoing": m?.outgoing.count ?? 0, "status": m?.status ?? "-", "follows": m?.followsLatest ?? false])
+        let now = CACurrentMediaTime()
+        if now - lastWrite > 0.4 { lastWrite = now; LayoutProbe.writeJSON(rows, to: "scroll-record.json") }
+    }
+
+    /// Points without any drawing at the bottom of the scroll view, from its pixels.
+    private static func ink(_ sv: UIScrollView) -> (emptyBottom: Double, blank: Bool) {
+        let scale: CGFloat = 0.25, w = Int(sv.bounds.width * scale), h = Int(sv.bounds.height * scale)
+        guard w > 8, h > 8, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return (0, false) }
+        ctx.setFillColor(UIColor.white.cgColor); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.translateBy(x: 0, y: CGFloat(h)); ctx.scaleBy(x: scale, y: -scale)
+        UIGraphicsPushContext(ctx)
+        sv.drawHierarchy(in: CGRect(origin: .zero, size: sv.bounds.size), afterScreenUpdates: false)
+        UIGraphicsPopContext()
+        guard let data = ctx.data else { return (0, false) }
+        let px = data.bindMemory(to: UInt8.self, capacity: w * h * 4)
+        // Leave out the scroll indicator on the right edge.
+        let usable = w - 6
+        var last = -1
+        for y in 0..<h {
+            let base = y * w * 4
+            var ink = 0
+            for x in 0..<usable where abs(Int(px[base + x * 4]) - Int(px[base])) + abs(Int(px[base + x * 4 + 1]) - Int(px[base + 1])) + abs(Int(px[base + x * 4 + 2]) - Int(px[base + 2])) > 60 { ink += 1 }
+            if ink >= 1 { last = y }
+        }
+        return (Double(h - 1 - last) / Double(scale), last < 0)
     }
 }
