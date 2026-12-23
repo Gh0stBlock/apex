@@ -1,4 +1,5 @@
 [
+  "Conversations no longer open at the top: they show their latest message at once, even while their history is still loading on a busy Mac, and keep your place if you switch away before it finishes.",
   "Scheduled tasks now run from Apex itself: ask any agent for \"every day at 4:30 pm, check…\" and Apex sends it, even after an update, a restart or a sleep. The Scheduled tasks panel lists them all with their last results, and a red badge appears when one needs you.",
   "A conversation relaunched at each opening is now tried again if its account was out of quota or signed out.",
   "Messages sent between conversations no longer fail when Apex moves the receiving one to another account.",

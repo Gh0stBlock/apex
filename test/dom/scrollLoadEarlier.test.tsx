@@ -28,7 +28,7 @@ interface HarnessRef {
   scroll: ReturnType<typeof useConversationScroll>
 }
 
-function ScrollHarness({ sessionId, deps, hasMore, loading, auto, load, onRef, children, extra }: {
+function ScrollHarness({ sessionId, deps, hasMore, loading, auto, load, onRef, children, extra, ready = true, complete }: {
   sessionId: string
   deps: unknown[]
   hasMore: boolean
@@ -38,8 +38,10 @@ function ScrollHarness({ sessionId, deps, hasMore, loading, auto, load, onRef, c
   onRef: (ref: HarnessRef) => void
   children: ReactNode
   extra?: (scroll: ReturnType<typeof useConversationScroll>) => ReactNode
+  ready?: boolean
+  complete?: boolean
 }) {
-  const scroll = useConversationScroll(sessionId, true, deps, { hasMore, loading, auto, load })
+  const scroll = useConversationScroll(sessionId, ready, deps, { hasMore, loading, auto, load }, complete)
   return (
     <>
       <div
@@ -238,4 +240,51 @@ it('cancels scroll anchor restoration if the user jumps to latest while earlier 
     await nextFrame()
   })
   expect(ref.scroller.scrollTop).toBe(3200)
+})
+
+/** Opens a thread of 200px messages in a 600px view, `ids` being what is on screen so far. */
+async function openThread(sessionId: string, ids: string[], state: { ready?: boolean; complete?: boolean } = {}): Promise<HTMLDivElement> {
+  let ref!: HarnessRef
+  const box = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 800, width: 800, height, x: 0, y: top, toJSON: () => ({}) })
+  const place = (el: HTMLElement) => {
+    const scroller = el.closest<HTMLElement>('.messages')!
+    el.getBoundingClientRect = () => box([...scroller.querySelectorAll('[data-message-id]')].indexOf(el) * 200 - scroller.scrollTop, 200)
+    scroller.getBoundingClientRect = () => box(0, 600)
+    setScrollMetrics(scroller, { scrollHeight: scroller.querySelectorAll('[data-message-id]').length * 200, clientHeight: 600 })
+  }
+  await dom.render(
+    <ScrollHarness sessionId={sessionId} deps={[ids.join()]} hasMore={false} loading={false} auto load={async () => {}} onRef={r => { ref = r }}
+      extra={s => <button type="button" id="latest" onClick={s.latest}>Latest</button>} {...state}>
+      {ids.map(id => <div key={id} data-message-id={id} ref={(el) => { if (el) place(el) }}>{id}</div>)}
+    </ScrollHarness>
+  )
+  return ref.scroller
+}
+const tenMessages = Array.from({ length: 10 }, (_, i) => `m${i}`)
+
+it('opens a cached conversation at its latest message while its history is still being read again', async () => {
+  const opened = await openThread('cached-refresh-1', tenMessages, { complete: false })
+  expect(opened.scrollTop).toBe(2000)
+  // The refresh ends with one more message: still at the end.
+  expect((await openThread('cached-refresh-1', [...tenMessages, 'm10'])).scrollTop).toBe(2200)
+})
+
+it('keeps the reading position when the conversation is left before it could be shown again', async () => {
+  await dispatchScroll(await openThread('left-early-1', tenMessages), 1000)
+  await dom.remount()
+  // Back while the read is slow, then away again before anything is on screen.
+  expect((await openThread('left-early-1', [], { ready: false, complete: false })).scrollTop).toBe(0)
+  await dom.remount()
+  expect((await openThread('left-early-1', tenMessages)).scrollTop).toBe(1000)
+})
+
+it('waits for the message being read when only live messages are on screen, unless the reader asks for the latest', async () => {
+  await dispatchScroll(await openThread('partial-1', tenMessages), 1000)
+  await dom.remount()
+  await openThread('partial-1', ['m9'], { complete: false })
+  expect((await openThread('partial-1', tenMessages)).scrollTop).toBe(1000)
+  await dom.remount()
+  await openThread('partial-1', ['m9'], { complete: false })
+  await act(async () => { document.querySelector<HTMLButtonElement>('#latest')!.click() })
+  expect((await openThread('partial-1', tenMessages)).scrollTop).toBe(2000)
 })

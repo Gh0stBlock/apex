@@ -168,9 +168,9 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
   const turns = useMemo(() => (prevTurns.current = stabilizeTurns(prevTurns.current, conversationTurns(conv?.items ?? [], working))), [conv?.items, working])
   const account = resolveDisplayAccount(accounts, summary, working || !!background?.count)
   const loadEarlierPage = useCallback(() => loadEarlier(sessionId), [sessionId])
-  const scroll = useConversationScroll(sessionId, !!conv?.loaded, [conv?.items, conv?.draft, conv?.pending, conv?.limit, status, sendingItems], {
+  const scroll = useConversationScroll(sessionId, !!conv && (conv.loaded || conv.items.length > 0), [conv?.items, conv?.draft, conv?.pending, conv?.limit, status, sendingItems], {
     hasMore: !!conv?.history.hasMore, loading: !!conv?.loading, auto: !conv?.loadError && !jump?.pending, load: loadEarlierPage
-  })
+  }, !!conv?.loaded)
   const foregroundTurn = useMemo(() => turns.findLast(turn => !deferredUserTurn(turn.user))?.id, [turns])
   const releaseTurn = useMemo(() => turns.find(turn => turn.id === foregroundTurn), [turns, foregroundTurn])
   const checkDelivery = useCallback(() => refreshConversation(sessionId), [sessionId])

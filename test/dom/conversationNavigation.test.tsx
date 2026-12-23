@@ -81,3 +81,38 @@ it('keeps sidebar focus across conversation changes so repeated arrow keys work'
   await act(async()=>composer.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',metaKey:true,bubbles:true})))
   expect(store.getState().activeId).toBe('second')
 })
+
+it('opens a conversation at its latest message when a queued message was accepted while it was out of view, even if the read is slow or fails',async()=>{
+  const t=fixture=navigationFixture()
+  const listeners:((value:RelaisEvent)=>void)[]=[],event=(value:RelaisEvent)=>listeners.forEach(listener=>listener(value))
+  let failing=false
+  const height=vi.spyOn(Element.prototype,'scrollHeight','get').mockImplementation(function(this:Element){return this.classList.contains('messages')?this.querySelectorAll('[data-message-id]').length*500:0})
+  const api=new Proxy({
+    onEvent:(listener:typeof event)=>{listeners.push(listener);return()=>{}},boot:async()=>({prefs:t.store.state.prefs,accounts:t.store.state.accounts,sessions:t.engines.summaries(),projects:[],dataDir:'/fixture'}),
+    setActive:async()=>{},open:async(id:string)=>{const view=await t.read(id);if(failing)throw Error('Read timed out');return view},cloudTasks:async()=>({tasks:[]}),
+    pullRequests:async()=>({pullRequests:[],unavailable:0}),localServers:async()=>({servers:[],checkedAt:1})
+  },{get:(target,key)=>key in target?target[key as keyof typeof target]:async()=>undefined})
+  Object.defineProperty(window,'relais',{value:api,configurable:true})
+  try {
+    const store=await import('../../src/renderer/src/store'),{Conversation}=await import('../../src/renderer/src/components/Conversation')
+    await store.boot();root=createRoot(host)
+    function AppFixture(){const active=store.useApp(state=>state.activeId);return active?<Conversation key={active} sessionId={active}/>:null}
+    await act(async()=>root!.render(<AppFixture/>))
+    const messages=()=>host.querySelector<HTMLElement>('.messages')!
+    const patch=(value:{id:string;delivery:string}&Record<string,unknown>)=>act(async()=>event({type:'session',sessionId:'first',event:{type:'items',patches:[value]}} as RelaisEvent))
+    await act(async()=>store.select('first'))
+    expect(messages().scrollTop).toBe(1000)
+    await patch({id:'queued',kind:'user',text:'Sent during the turn',delivery:'queued'})
+    await act(async()=>store.select('second'))
+    await patch({id:'queued',delivery:'sent'})
+    await vi.waitFor(()=>expect(store.getState().convs.first.loaded).toBe(false))
+    let finish!:()=>void;t.waits.set('first',new Promise(resolve=>{finish=resolve}));failing=true
+    let opening!:Promise<void>
+    await act(async()=>{opening=store.select('first')})
+    expect(store.getState().convs.first).toMatchObject({loaded:false,loading:true})
+    expect(messages().scrollTop).toBe(1500)
+    await act(async()=>{finish();await opening})
+    expect(store.getState().convs.first.loadError).toContain('Read timed out')
+    expect(messages().scrollTop).toBe(1500)
+  } finally {height.mockRestore()}
+})

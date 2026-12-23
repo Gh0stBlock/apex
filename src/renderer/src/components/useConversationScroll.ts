@@ -41,8 +41,12 @@ function hasScrollableUpwardAncestor(target: EventTarget | null, boundary: HTMLE
   return false
 }
 
-/** Follow only while the reader is at the end. Scrolling near the top loads earlier history while keeping the visible message anchored. */
-export function useConversationScroll(id: string, ready: boolean, changes: readonly unknown[], earlier?: EarlierHistoryOptions) {
+/**
+ * Follow only while the reader is at the end. Scrolling near the top loads earlier history while keeping the visible message anchored.
+ * `ready` means messages are on screen, `complete` that their read has finished: a cached thread is positioned at once,
+ * without waiting for a refresh that can be slow or fail.
+ */
+export function useConversationScroll(id: string, ready: boolean, changes: readonly unknown[], earlier?: EarlierHistoryOptions, complete = true) {
   const scroller = useRef<HTMLDivElement>(null)
   const follow = useRef(positions.get(id)?.follow ?? true)
   const restoring = useRef(true)
@@ -155,14 +159,19 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
     const element = scroller.current
     if (!element || !ready) return
     if (restoring.current) {
-      restoring.current = false
       const previous = positions.get(id)
       if (previous && !previous.follow) {
-        if (!previous.anchor || !restoreAnchor(element, previous.anchor)) element.scrollTop = previous.top
+        if (!previous.anchor || !restoreAnchor(element, previous.anchor)) {
+          // The message being read is not there yet: keep its saved place until the read finishes.
+          if (!complete) return
+          element.scrollTop = previous.top
+        }
+        restoring.current = false
         lastScrollTop.current = element.scrollTop
         setFollowState(false)
         return
       }
+      restoring.current = false
     }
     if (preserving.current) {
       applyPreserve(element, preserving.current)
@@ -174,13 +183,14 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
       element.scrollTop = element.scrollHeight
       lastScrollTop.current = element.scrollTop
     }
-  }, [id, ready, ...changes])
+  }, [id, ready, complete, ...changes])
 
   useLayoutEffect(() => {
     const element = scroller.current
     return () => {
       cancelPendingFrame()
-      if (!element) return
+      // Left before it was positioned: its scroll offset is still 0, not a place the reader chose.
+      if (!element || restoring.current) return
       positions.delete(id)
       positions.set(id, { top: element.scrollTop, follow: follow.current, anchor: anchorFor(element) })
       while (positions.size > 128) positions.delete(positions.keys().next().value!)
@@ -191,6 +201,7 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
   const latest = useCallback(() => {
     const element = scroller.current
     preserving.current = null
+    restoring.current = false
     cancelPendingFrame()
     if (element) { element.scrollTop = element.scrollHeight; lastScrollTop.current = element.scrollTop; setFollowState(true) }
   }, [cancelPendingFrame, setFollowState])
