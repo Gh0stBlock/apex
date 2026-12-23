@@ -14,6 +14,7 @@ import { ProjectsPage } from './components/ProjectsPage'
 import { RecurrencesPanel } from './components/RecurrencesPanel'
 import { SetupWizard } from './components/SetupWizard'
 import { Sidebar } from './components/Sidebar'
+import { VaultRequestDialog } from './components/VaultRequestDialog'
 import { errorText } from './components/ui'
 import { api, boot, getState, newSession, openAccounts, openDesignPalette, select, toast as showToast, useApp } from './store'
 import './components/delivery.css'
@@ -109,6 +110,7 @@ export function App() {
       {activityOpen && <ActivityPanel />}
       {recurrencesOpen && <RecurrencesPanel close={() => setRecurrencesOpen(false)} />}
       {designPaletteOpen && <DesignPalette />}
+      {!designPreset && !artifactWorkspace && <VaultRequestDialog conversationId={detachedId} />}
       {toast && <div className={`toast ${toast.tone}`}>{toast.text}</div>}
     </div>
   )

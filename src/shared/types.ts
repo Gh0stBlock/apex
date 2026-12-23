@@ -1,4 +1,5 @@
 // Types shared by the main process and the window.
+import type { VaultRequest } from './passwordVault'
 import type { CollapsedCategories, ConversationFolder,ConversationFolderId } from './categories'
 import type {TokenUsage} from './tokenUsage'
 import type {FastModeAvailability, FastModeStatus} from './fastMode'
@@ -365,6 +366,7 @@ export interface ImageAttachment {
 export interface MessageImage { url: string; width: number; height: number }
 
 export interface BootState {
+  vaultRequests?:VaultRequest[]
   eventCursor?:number
   projects?:ApexProject[]
   recovery?:RecoveryView
@@ -418,6 +420,7 @@ export type RelaisEvent = (
   | {type:'github-bridge';snapshot:import('./githubBridge').GitHubBridgeSnapshot}
   | {type:'test-wallet';wallet?:TestWalletInfo;error?:string}
   | {type:'vault';count:number}
+  | {type:'vault-requests';requests:VaultRequest[]}
   | {type:'engine';claudeVersion:string|null}
   | { type: 'session'; sessionId: string; event: SessionEvent;sequence?:number;revision?:number }
   | { type: 'catalog'; sessions: SessionSummary[] }

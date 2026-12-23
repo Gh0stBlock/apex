@@ -63,6 +63,27 @@ export interface VaultFillResult {
   note?: string
 }
 
+/** A login an agent needs, shown as a pop-up. It names the site only: the secret never travels here. */
+export interface VaultRequest {
+  id: string
+  conversationId: string
+  conversationTitle: string
+  label: string
+  domains: string[]
+  loginUrl?: string
+  reason?: string
+}
+
+/** What the user typed in the pop-up; name and site only when they changed them. */
+export interface VaultRequestAnswer {
+  username: string
+  password: string
+  totpSecret?: string
+  label?: string
+  domains?: string
+  allowSubdomains?: boolean
+}
+
 export interface ParsedTotpConfig {
   secret: string
   digits: 6 | 8

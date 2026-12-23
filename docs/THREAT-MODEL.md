@@ -28,6 +28,8 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 - **Agents cannot attach, preview or upload Apex's private files.** Everything in its data folders is private unless
   listed as shareable (`credentialFiles` and `appSecretDirs` in `src/main/index.ts`).
 - **A password is filled into the page, never returned to the agent** (`src/main/passwordVault.ts`).
+- **A login an agent needs is typed in Apex's own pop-up**, which always shows the site it is for. The agent only
+  learns that it was saved, and under which name and username (`src/main/vaultRequests.ts`).
 - **Claude Code does not inherit sign-in variables from the shell**, so an account always uses its own login
   (`src/main/env.ts`).
 

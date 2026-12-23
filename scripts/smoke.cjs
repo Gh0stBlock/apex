@@ -1,12 +1,14 @@
 // Drives the real built app in a throwaway home: sends a message, reads the streamed reply, answers a question from
-// the Activity panel, opens a group and changes a setting. A scripted engine stands in for Claude Code, so nothing is
-// signed in, sent or billed. It opens windows, so it only runs on a build machine:
+// the Activity panel, opens a group, types a login an agent asked for and changes a setting. A scripted engine stands in
+// for Claude Code, so nothing is signed in, sent or billed. It opens windows, so it only runs on a build machine:
 //   npx electron-vite build && CI=1 npx electron scripts/smoke.cjs
 // Screenshots and result.json land in test/screenshots/smoke (or SMOKE_OUT).
 'use strict'
-const { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } = require('node:fs')
+const { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
 const { homedir } = require('node:os')
 const { join } = require('node:path')
+
+const SECRET = 'smoke-S3cret-phrase'
 
 if (process.argv.includes('--engine')) engine(process.argv.slice(process.argv.indexOf('--engine') + 1))
 else if (!process.env.CI) {
@@ -39,6 +41,17 @@ function engine(args) {
     say({ ...entry, session_id: session })
     say({ type: 'result', subtype: 'success', is_error: false, result: text, queued_turn_count: 0, uuid: uuid(), session_id: session })
   }
+  /** What an agent does when a site is not in the vault: calls Apex's local tool, then says what came back. */
+  const askLogin = async () => {
+    const config = flag('--mcp-config'), server = JSON.parse(config.startsWith('{') ? config : readFileSync(config, 'utf8')).mcpServers.relais_browser
+    const conversation_id = /conversation_id="([^"]+)"/.exec(args.join(' '))[1]
+    const reply = await fetch(server.url, {
+      method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_vault_request', arguments: { conversation_id, site: 'example.com', label: 'Example shop', reason: 'To download your invoice.' } } })
+    })
+    const { result } = await reply.json(), text = result.content[0].text
+    answer(JSON.stringify(result).includes(SECRET) ? 'The password came back to the agent.' : `Login request: ${result.isError ? text : JSON.parse(text).status}.`)
+  }
   const question = { questions: [{ question: 'Which branch?', header: 'Branch', options: [{ label: 'main' }, { label: 'release' }] }] }
   require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
     const message = JSON.parse(line)
@@ -51,6 +64,7 @@ function engine(args) {
       const content = message.message.content, text = typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('')
       record({ type: 'user', uuid: message.uuid, message: message.message })
       if (text.includes('Ask me')) say({ type: 'control_request', request_id: uuid(), request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: question } })
+      else if (text.includes('Log me in')) askLogin().catch((error) => answer(`Login request failed: ${error}`))
       else answer(`The scripted engine read: ${text.slice(0, 40)}`)
     }
   })
@@ -117,11 +131,12 @@ function smoke() {
   }
   const byText = (selector, text) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find((el) => el.textContent.trim().startsWith(${JSON.stringify(text)}))`
   const page = (text) => `document.body.innerText.includes(${JSON.stringify(text)})`
+  const pressReturn = () => { for (const type of ['keyDown', 'char', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Return' }) }
   const send = async (text) => {
     await click('the composer', `document.querySelector('.composer textarea')`)
     await win.webContents.insertText(text)
     await until('the typed text', `document.querySelector('.composer textarea').value === ${JSON.stringify(text)}`)
-    for (const type of ['keyDown', 'char', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Return' })
+    pressReturn()
   }
 
   const run = async () => {
@@ -154,6 +169,24 @@ function smoke() {
       await until('the panel to show the end of the turn', `/0 running/.test(document.querySelector('.activity-modal').innerText) && /0 waiting/.test(document.querySelector('.activity-modal').innerText)`)
       if (pings.length !== 1 || !pings[0].body.includes('You chose release.')) throw Error(`Expected one notification, for the finished answer, got ${JSON.stringify(pings)}`)
       await click('Close', `document.querySelector('.activity-modal .modal-head .icon-button')`)
+    })
+    await step('an agent asks for a login', async () => {
+      await send('Log me in')
+      await until('the pop-up', `!!document.querySelector('dialog.vault-request[open]')`)
+      await until('its name, site and reason', `['Example shop', 'example.com', 'To download your invoice.'].every((text) => document.querySelector('dialog.vault-request').innerText.includes(text))`)
+      await until('the cursor in the username', `document.activeElement?.name === 'apex-login'`)
+    })
+    await step('the login is saved and the agent goes on', async () => {
+      await win.webContents.insertText('smoke@example.com')
+      pressReturn()
+      await until('the cursor in the password', `document.activeElement?.name === 'apex-password'`)
+      await win.webContents.insertText(SECRET)
+      pressReturn()
+      await until('the pop-up to close', `!document.querySelector('dialog.vault-request')`)
+      await until('the agent to go on', page('Login request: saved.'))
+      const files = readdirSync(data, { recursive: true, withFileTypes: true }).filter((file) => file.isFile()).map((file) => join(file.parentPath, file.name))
+      const readable = files.filter((file) => readFileSync(file).includes(SECRET))
+      if (readable.length) throw Error(`The password is readable in ${readable.join(', ')}`)
     })
     await step('change a setting', async () => {
       await click('Settings', `document.querySelector('.settings-button')`)

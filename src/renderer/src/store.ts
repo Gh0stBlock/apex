@@ -15,6 +15,7 @@ import { EMPTY_GITHUB_BRIDGE_SNAPSHOT, type GitHubBridgeSnapshot } from '../../s
 import { DEFAULT_HISTORY_ITEMS, MAX_HISTORY_ITEMS, type ConversationOpenOptions } from '../../shared/history'
 import { listeningLocalServers, localServerPreviewUrl, localServerTabMatches } from '../../shared/localServers'
 import { isModuleEnabled, withModuleEnabled, type PrefModuleId } from '../../shared/modules'
+import type { VaultRequest } from '../../shared/passwordVault'
 import type { ApexProject } from '../../shared/projects'
 import { routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
 import { RECENT_CONVERSATION_DWELL_MS, recentConversationIds, rememberRecentConversation } from '../../shared/recentConversations'
@@ -49,7 +50,7 @@ export interface AppState {
   booted: boolean; bootError: string | null; accounts: Account[]; prefs: Prefs; sessions: SessionSummary[]
   claudeVersion: string | null; dataDir: string; commonRulesPath: string
   testWallet?: TestWalletInfo; testWalletError?: string
-  vaultCount: number; vaultRevision: number
+  vaultCount: number; vaultRevision: number; vaultRequests: VaultRequest[]
   activeId: string | null
   sendingItems: Record<string, Extract<Item, { kind: 'user' }>[]>
   convs: Record<string, ConversationView>; statuses: Record<string, SessionStatus>
@@ -89,7 +90,7 @@ let state: AppState = {
   recovery: { conversations: [], resuming: false }, updates: null, githubBridge: EMPTY_GITHUB_BRIDGE_SNAPSHOT,
   booted: false, bootError: null, accounts: [],
   prefs: { defaultModel: DEFAULT_MODEL, defaultEffort: DEFAULT_EFFORT, defaultMode: DEFAULT_MODE, recentCwds: [], autoSwitch: false, guardConnectors: true },
-  sessions: [], claudeVersion: null, dataDir: '', commonRulesPath: '', activeId: null, vaultCount: 0, vaultRevision: 0,
+  sessions: [], claudeVersion: null, dataDir: '', commonRulesPath: '', activeId: null, vaultCount: 0, vaultRevision: 0, vaultRequests: [],
   convs: {}, sendingItems: {}, statuses: {}, unread: {}, attentionErrors: {},
   showArchived: false, accountsOpen: false, settingsTab: 'accounts', designPaletteOpen: false, search: '',
   recentConversations: storedValue(RECENT_CONVERSATIONS_KEY, recentConversationIds),
@@ -254,6 +255,7 @@ function onEvent(e: RelaisEvent): void {
     case 'routines': set({ routines: e.view }); break
     case 'github-bridge': set({ githubBridge: e.snapshot }); break
     case 'test-wallet': set({ testWallet: e.wallet, testWalletError: e.error }); break
+    case 'vault-requests': set({ vaultRequests: e.requests }); break
     case 'vault': set(s => ({ vaultCount: e.count, vaultRevision: s.vaultRevision + 1 })); break
     case 'engine': set({ claudeVersion: e.claudeVersion }); break
     case 'open-session': void revealConversation(e.sessionId, false, true).catch(err => toast(errorText(err))); break
@@ -384,6 +386,7 @@ async function doBoot(): Promise<void> {
     set({
       booted: true, bootError: null, accountsOpen: false, setupOpen: !b.prefs.setupCompleted,
       routines: b.routines ?? EMPTY_ROUTINES,
+      vaultRequests: b.vaultRequests ?? [],
       recovery: b.recovery ?? { conversations: [], resuming: false }, updates: b.updates ?? null,
       githubBridge: b.githubBridge ?? EMPTY_GITHUB_BRIDGE_SNAPSHOT,
       accounts: b.accounts, prefs: b.prefs, sessions: b.sessions, projects: b.projects ?? [], ...sessionMaps(b.sessions),

@@ -1,4 +1,5 @@
 [
+  "Agents now ask for a missing login with a pop-up: the name and the site are already filled in, you only type the username and password. It is saved encrypted in the Vault, the agent never sees the password, and it carries on by itself.",
   "Notifications now only call you for what needs you: questions, decisions, errors, and the end of what you asked for yourself, on the Mac and the iPhone. Agents messaging each other keep their unread dot in the sidebar. Settings > General brings back every finished turn.",
   "The Activity panel shows the actual question or approval a conversation is waiting for, and lets you answer it there.",
   "An agent can end a reply with [ATTENTION] and what to decide: it notifies you as a decision, even from a grouped conversation. A Claude turn that fails on an API error now notifies too.",

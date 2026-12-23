@@ -39,6 +39,7 @@ import type {
   VaultEntrySummary,
   VaultFillField,
   VaultFillResult,
+  VaultRequestAnswer,
   VaultImportResult,
   VaultRevealResult,
   VaultStatus,
@@ -203,6 +204,11 @@ export interface RelaisApi {
   vaultRemove(id: string): Promise<boolean>
   vaultReveal(id: string): Promise<VaultRevealResult>
   vaultCopy(id: string, field: 'username' | 'password' | 'totp' | 'totpSecret'): Promise<{ copied: boolean; autoClearSeconds: number; totp?: VaultTotpCode }>
+  /** Saves the login typed in an agent's pop-up. */
+  vaultAnswer(requestId: string, input: VaultRequestAnswer): Promise<VaultEntrySummary>
+  vaultDismiss(requestId: string): Promise<void>
+  /** Brings the keyboard back from a web page to the pop-up that just opened over it. */
+  vaultFocus(): Promise<void>
   vaultTotp(id: string): Promise<VaultTotpCode | null>
   vaultImportCsv(): Promise<VaultImportResult | null>
   vaultFillTab(sessionId: string, entryId: string, fields?: VaultFillField[], submit?: boolean): Promise<VaultFillResult>

@@ -90,12 +90,13 @@ import {conversationActivity} from '../shared/activity'
 import {LocalMedia} from './localMedia'
 import {BrowserSessions} from './browserSessions'
 import {PasswordVault} from './passwordVault'
-import type {VaultEntryInput,VaultFillField} from '../shared/passwordVault'
+import type {VaultEntryInput,VaultFillField,VaultRequestAnswer} from '../shared/passwordVault'
+import {VaultRequests} from './vaultRequests'
 import {ConversationSearch} from './conversationSearch'
 import {AiConversationSearch} from './aiConversationSearch'
 import type {AiConversationSearchOptions} from '../shared/conversationSearch'
 import {OutputFiles} from './outputFiles'
-import type {BrowserViewportLease} from '../shared/browser'
+import {restrictedBrowserTool,type BrowserViewportLease} from '../shared/browser'
 import {outputOpenMode,type OutputFileAction} from '../shared/outputFiles'
 import {ApiKeyVault} from './apiKeyVault'
 import {AbliterationAccounts} from './abliterationAccounts'
@@ -259,6 +260,25 @@ const codexEngineUpdates=new CodexEngineUpdates({
 const apiKeys=new ApiKeyVault(store.dir,safeStorage)
 const experientialKeys=new ApiKeyVault(store.dir,safeStorage,'experiential')
 const passwordVault=new PasswordVault(store.dir,safeStorage)
+const vaultRequests = new VaultRequests({
+  vault: passwordVault,
+  changed: requests => emit({ type: 'vault-requests', requests }),
+  opened: request => {
+    // The pop-up is already in front of someone using the main window.
+    if (win && !win.isDestroyed() && win.isFocused()) return
+    const site = request.domains[0]
+    notifyConversation(request.conversationId, request.conversationTitle, store.state.prefs.language === 'en' ? `Needs your login for ${site}. The pop-up is open in Apex on the Mac.` : `A besoin de ton identifiant pour ${site}. La fenêtre est ouverte dans Apex, sur le Mac.`, 'attention')
+  },
+  resume: (request, entry) => {
+    const en = store.state.prefs.language === 'en', id = request.conversationId
+    const text = en ? `The login for ${request.domains[0]} is saved in the vault ("${entry.label}"). Sign in and continue.` : `L’identifiant pour ${request.domains[0]} est enregistré dans le coffre (« ${entry.label} »). Connecte-toi et continue.`
+    void engines.send(id, text, [], [], () => !quitting && !store.session(id).deleted, true).catch(error => {
+      const failed = en ? 'Login saved, but this conversation could not continue on its own.' : 'Identifiant enregistré, mais la conversation n’a pas pu reprendre toute seule.'
+      emit({ type: 'session', sessionId: id, event: { type: 'items', patches: [{ id: randomUUID(), kind: 'notice', tone: 'error', text: `${failed} ${(error as Error).message}` }] } })
+      notifyConversation(id, request.conversationTitle, failed, 'attention')
+    })
+  }
+})
 const images = new ImageStore(store.dir)
 const localMedia=new LocalMedia({files:()=>credentialFiles(),dirs:()=>appSecretDirs()})
 // Additional Google accounts live outside ~/Claude: their mirror HOME links back to the whole real HOME.
@@ -379,6 +399,13 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
     }))
     throw new Error('Outil Agent Chat inconnu')
   }
+  if (name === 'browser_vault_request') {
+    const id = args.conversation_id as string, summary = engines.summary(id)
+    const refused = restrictedBrowserTool(name, {permissionMode: summary?.permissionMode, unattended: !!githubBridge?.isUnattendedTurn(id)})
+    if (refused) throw new Error(refused)
+    const view = browser.state(id)
+    return toolJson(await vaultRequests.request(args, {conversationId: id, conversationTitle: summary?.title ?? 'Apex', currentUrl: view.tabs.find(tab => tab.id === view.activeTabId)?.url, signal}))
+  }
   if (!name.startsWith('test_wallet_')) return browser.tool(name, args,signal,()=>!quitting && !store.session(args.conversation_id).deleted && !!accounts.get(scope.accountId)?.loggedIn && engines.summary(args.conversation_id)?.accountId===scope.accountId,{permissionMode:engines.summary(args.conversation_id)?.permissionMode,unattended:!!githubBridge?.isUnattendedTurn(args.conversation_id)})
   if (!testWallet) throw new Error('Wallet local indisponible')
   if (name === 'test_wallet_info') return toolJson({...testWallet.info, fundingAvailable: !!walletFunding, networks: fundingNetworks(), authorization: 'Explicit native approval per funding request; never export the private key. Return unused funds and verify receipts.'})
@@ -419,7 +446,7 @@ function emit(e: RelaisEvent): void {
     if(!quitting)void (orchestration?.settleSelfRoute(id) ?? Promise.resolve()).then(()=>flushHeldMail(id)).catch(error=>emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'error',text:String(error)}]}}))
   }
   if(e.type==='session' && e.event.type==='turn-done')setImmediate(()=>announceReleased(e.sessionId))
-  if(e.type==='session-removed') { recovery?.forget(e.sessionId); limitManager?.cancel(e.sessionId, false); pendingHeldMail.delete(e.sessionId); routines.forget(e.sessionId) }
+  if(e.type==='session-removed') { vaultRequests.forget(e.sessionId); recovery?.forget(e.sessionId); limitManager?.cancel(e.sessionId, false); pendingHeldMail.delete(e.sessionId); routines.forget(e.sessionId) }
   // Extracted once per items event, only if an observer needs it; no observer modifies it.
   let referenceTexts:string[]|undefined
   if (e.type==='session' && e.event.type==='items') pullRequests?.observe(e.sessionId,referenceTexts ??= itemReferenceTexts(e.event.patches))
@@ -1275,6 +1302,7 @@ handle('boot', async (): Promise<BootState> => {
     projects:projects!.list(),
     recovery:recovery!.view(),
     routines:routines.view(),
+    vaultRequests:vaultRequests.list(),
     updates:updateView,
     githubBridge:githubBridge!.snapshot(),
     accounts: accounts.views(),
@@ -1999,6 +2027,19 @@ function emitVaultCount(): void {
   try { emit({ type: 'vault', count: passwordVault.status(touchIdAvailable()).count }) } catch { /* ignore */ }
 }
 
+handle('vault:answer', (id: string, input: VaultRequestAnswer) => {
+  const conversationId = vaultRequests.list().find(request => request.id === id)?.conversationId
+  const entry = vaultRequests.answer(id, input)
+  // Like answering a question: the end of the work this unblocks is the user's to hear.
+  if (conversationId) alerts.asked(conversationId)
+  emitVaultCount()
+  return entry
+})
+handle('vault:dismiss', (id: string) => vaultRequests.dismiss(id))
+ipcMain.handle('vault:focus', event => {
+  assertUiSender(event)
+  if (BrowserWindow.fromWebContents(event.sender)?.isFocused()) event.sender.focus()
+})
 handle('vault:status', () => passwordVault.status(touchIdAvailable()))
 handle('vault:list', (query?: string) => passwordVault.list(query))
 handle('vault:matchUrl', (url: string) => passwordVault.matchingUrl(url))
