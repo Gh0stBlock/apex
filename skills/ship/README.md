@@ -10,7 +10,7 @@ merged pull request on the integration branch with a fixed protocol:
 - review rounds in a cloud session: the project's gates, a code proof that every bug and fix test fails without the
   change and passes with it, fresh read-only review agents, and an independent verifier for every finding;
 - triage against a registry of pre-existing issues, fixes made as a class (every sibling copy, not only the cited
-  line), a churn breaker, and a consultation of two models (Fable and Gemini 4 Carbon) until they write `AGREED`
+  line), a churn breaker, and a consultation of two models (Opus and Gemini 4 Carbon) until they write `AGREED`
   when the loop stalls;
 - deterministic guards before the push and the merge: the exact commit the last empty round reviewed, CI green on the
   exact head SHA, then the exact squash-merge command.

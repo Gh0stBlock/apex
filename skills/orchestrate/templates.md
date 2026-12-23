@@ -65,7 +65,7 @@ Write the report to <runs folder>/gpt-final-audit.md (the only file you may crea
 
 ## 4. Final cold review
 
-Fable: Agent tool, `model: "fable"`, `effort: "high"` (from a Google orchestrator: a grouped conversation on a Claude account, `fable`, `high`). If Fable is refused or out of quota: `model: "opus"`, `effort: "xhigh"`, and the report says so. Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree.
+Opus: Agent tool, a fresh agent, `model: "opus"`, `effort: "xhigh"` (from a Google orchestrator: a grouped conversation on a Claude account, `opus`, `xhigh`). Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree.
 
 ```
 You are a cold final reviewer. Read-only: no edit, commit, push or install; never read .env* or keys. Mutation tests only in a throwaway copy under /tmp.
@@ -86,9 +86,9 @@ Answer: MERGE, MERGE AFTER FIXES or DO NOT MERGE, then must-fix points (file:lin
 To the owner: a brief note if a fact changed, otherwise one line at most.
 ```
 
-## 6. Consultation: Gemini 4 Carbon and Fable
+## 6. Consultation: Gemini 4 Carbon and Opus
 
-First message, identical for both, sent at the same time (Fable: Agent tool, `fable`, `high`, or `opus` `xhigh` when Fable is refused or out of quota, stated in the decision; Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree concerned):
+First message, identical for both, sent at the same time (Opus: Agent tool, a fresh agent, `opus`, `xhigh`; Carbon: grouped conversation on a Google account, `gemini-4-carbon`, `high`, `cwd` = the worktree concerned):
 
 ```
 Give your own answer to one question. Another expert answers it separately; you will then discuss until you agree. Read-only: no edit, commit, push or install; never read .env* or keys.

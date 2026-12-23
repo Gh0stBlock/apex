@@ -104,7 +104,7 @@ class VerifyInCloud(unittest.TestCase):
             "presumed reachable",
             "two Step 4\n     subagents raised independently",  # registry override
             "it as `[follow-up] file:line",
-            "`Bugs-Fable`",
+            "`Bugs-Opus2`",
             "never in the `LEDGER`\n   line",
             "A proof `[S]`, which blocks at every round",  # protocol
             "Both launchers refuse any round past that cap without `--continue",  # protocol

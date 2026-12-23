@@ -116,8 +116,7 @@ Known issues (the known-issues file, entries ALREADY on the base branch): {{KNOW
    c. `POINTS :` then one item per kept Important, numbered from `P1`: `P1 [B/M] file:line · trigger · fix · <agent>`
    (`[B/M]` or `[S]`), at most 160 characters each, or `POINTS : none`. Never announce a `P` or `R` item as "in
    POINTS (continued)" without having sent that message first: the local session cannot read an item that is only
-   announced. `<agent>` names who produced it: `Bugs-Fable`, `Bugs-Opus` (`Bugs-Opus2` for the second Bugs agent in
-   opus-only mode), `F1-InFlight`, `F2-Numbers`, `F3-Callers`, `F4-Screens`, `Reviewer`, `Design`, `FixDiff`, or
+   announced. `<agent>` names who produced it: `Bugs-Opus` (`Bugs-Opus2` for the second Bugs agent), `F1-InFlight`, `F2-Numbers`, `F3-Callers`, `F4-Screens`, `Reviewer`, `Design`, `FixDiff`, or
    `ship-proof` / `grade` for a script line; two agents joined by `+`. The agent goes in the item, never in the `LEDGER`
    line. The local session counts the `P` items against `important=`.
    d. `REJECTIONS :` then one item per rejected or refuted finding, numbered from `R1`: `R1 file:line · 6-word reason`,

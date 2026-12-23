@@ -12,8 +12,8 @@ Why this shape (lessons from many audits):
 - Incomplete fixes most often missed a sibling caller or a copy of the same rule elsewhere. So the study groups every caller by behaviour and the bug test covers one case per group.
 - On past audits, the agent that attacks the cause did not change the diagnosed cause, but it did change the fix on send and chain bugs. So it runs on those bugs only, and the ledger records whether it changed the fix.
 - Models (dual-provider):
-  - **Claude session**: study and cause agent on Claude Opus `xhigh`, facts and synthesis on Opus `high`, pre-mortem on Fable `high` (fallback Opus `high`).
-  - **Google Antigravity (Gemini) session**: study, cause, facts and synthesis on **Gemini 4 Neon** (`xhigh` study and cause, `high` facts and synthesis), cold pre-mortem on **Fable `high`** (cross-family via Apex) or **Gemini 4 Carbon `high`** (pure Google path). Record the exact model in `<auditsDir>/ledger.tsv`.
+  - **Claude session**: study and cause agent on Claude Opus `xhigh`, facts and synthesis on Opus `high`, pre-mortem on a fresh Opus `xhigh` agent.
+  - **Google Antigravity (Gemini) session**: study, cause, facts and synthesis on **Gemini 4 Neon** (`xhigh` study and cause, `high` facts and synthesis), cold pre-mortem on **Opus `xhigh`** (cross-family via Apex) or **Gemini 4 Carbon `high`** (pure Google path). Record the exact model in `<auditsDir>/ledger.tsv`.
   - You extract the load-bearing facts yourself, with no intermediate agent: they hide in the study's prose as much as in its lists.
 - A subagent's prompt cache lasts 5 minutes: no Bash command longer than 4 minutes (240000 ms), and the second pass is sent immediately.
 
@@ -92,7 +92,7 @@ Read pass 2 of the study yourself. Do not rely only on its explicit lists: also 
 - **Short lane (proven by the study and the red test)**: if the bug is purely visual, copy or CSS (`<= 40` lines), with no link to sends, wallets, signatures, RPC or sockets, numeric parsing or formatting, money calculations (prices, balances, fees, P&L, margin) or rewards, and with 0 assumed outside fact, launch **a single fresh contrarian agent** (Opus `high` on Claude, or Gemini 4 Carbon `high` on Antigravity) that attacks together the cause, the simplicity and the sufficiency of the test.
 - **Otherwise (any money, trade, wallet, network, calculation or multi-file bug), full refutation in parallel**:
   - **Cause agent** (Opus `xhigh` on Claude, or Gemini 4 Neon `xhigh` on Antigravity), only for bugs in sends, wallets, signatures, RPC, sockets, contracts or price calculations (P&L, margin, fees included); never for UI, layout or copy (when in doubt, launch it). It attacks against the real component, SDK or contract, outside the modules mocked in step 3: "Which outcome of the real system does the study leave out?"
-  - **Pre-mortem on the recommendation** (`model: "fable"`, `effort: "high"`; fallback Opus `high` on Claude, or **Gemini 4 Carbon `high`** on a pure Google path): a concrete scenario where the bug or a regression comes back one week after the merge, and an attack on the test (would it stay green with half the fix?).
+  - **Pre-mortem on the recommendation** (fresh agent, `model: "opus"`, `effort: "xhigh"`, or **Gemini 4 Carbon `high`** on a pure Google path): a concrete scenario where the bug or a regression comes back one week after the merge, and an attack on the test (would it stay green with half the fix?).
   - **Up to 2 load-bearing-fact agents** (Opus `high` on Claude, or Gemini 4 Neon `high` on Antigravity): verification through another source (deployed contract or a fork, real API response, busy period vs quiet period).
 
 ## 6. Synthesis (`general-purpose`: Opus `high` on Claude, or Gemini 4 Neon `high` on Antigravity, whenever there was a correction, a point kept, or an idea set aside)
