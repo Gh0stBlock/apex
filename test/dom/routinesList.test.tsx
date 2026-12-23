@@ -22,6 +22,11 @@ it('opens on this Mac and says at a glance that all is well',async()=>{
   expect(text).toContain('All good');expect(text).toContain('Ops desk · Every 4 h at :10');expect(text).toContain('Every time Apex opens');expect(text).toContain('Inbox watch')
   expect(text).toContain('com.example.check');expect(text).toContain('Last exit code 1');expect(mocks.api.cloudRecurrences).not.toHaveBeenCalled()
 })
+it('names what starts outside Apex in the user’s words, and lists what runs elsewhere',async()=>{
+  await show({routines:[routine('Health')],launch:[],names:[{label:'com.example.check',name:'Backup check',when:'Ignored, macOS knows'},{label:'server:watch',name:'Server watch',when:'Server, every 5 min'},{label:'com.example.gone',name:'Retired job'}]})
+  const rows=[...dom.host.querySelectorAll('details[open] li')].map(row=>row.textContent)
+  expect(rows).toEqual(['Backup checkEvery 2 h · Last exit code 1','Server watchServer, every 5 min']);expect(dom.host.textContent).toContain('Outside Apex (2)')
+})
 it('puts what failed first with its reason, and opens, switches off or runs a routine',async()=>{
   const close=await show({routines:[routine('Health'),routine('Radar',{health:'bad',note:'No network.'})],launch:[{id:'watch',title:'Inbox watch',health:'bad',note:'Signed out.'}]})
   expect(dom.host.querySelector('.routines-summary')!.textContent).toContain('2 need you')

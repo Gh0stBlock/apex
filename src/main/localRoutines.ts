@@ -1,10 +1,11 @@
 // The one clock for routines: Apex sends each prompt itself, so an engine restart, an update or a sleep never loses one.
 import {randomBytes,randomUUID} from 'node:crypto'
 import {copyFileSync,existsSync,readFileSync} from 'node:fs'
+import {dirname,join} from 'node:path'
 import {writeJsonAtomic} from './atomicFile'
 import {
   MAX_ROUTINE_PROMPT,MAX_ROUTINE_RUNS,MAX_ROUTINES,ROUTINE_LONG_MS,dueSlot,nextSlot,parseSchedule,routineHealth,routineOpen,routinePrompt,
-  routineVerdict,savedRoutine,type LaunchView,type LocalRoutine,type RoutineRun,type RoutinesView,type RoutineView
+  routineVerdict,savedRoutine,savedServices,type LaunchView,type LocalRoutine,type RoutineRun,type RoutinesView,type RoutineView,type ServiceName
 } from '../shared/localRoutines'
 import {RECOVERY_REASON_LABELS,type RecoveryReasonCode,type RecoveryRecord} from '../shared/recovery'
 import type {Item,SessionSummary} from '../shared/types'
@@ -101,6 +102,11 @@ export class LocalRoutines {
     try {copyFileSync(this.deps.path,`${this.deps.path}.unreadable-${this.now()}`)} catch {/* the message below still shows */}
     this.problem=entries?this.say([`${lost} routine(s) illisible(s), gardée(s) à part. Recrée-les.`,`${lost} unreadable routine(s), kept aside. Set them again.`])
       :this.say(['Le fichier des routines est illisible, il est gardé à part. Recrée-les.','The routines file is unreadable and kept aside. Set them again.'])
+  }
+
+  /** Read each time, so an edit shows without a restart. Only labels: a missing or broken file changes nothing else. */
+  private names():ServiceName[] {
+    try {return savedServices(JSON.parse(readFileSync(join(dirname(this.deps.path),'services.json'),'utf8')))} catch {return []}
   }
 
   /** Saved before anything is sent. A failed write restores memory and throws, so nothing goes out unrecorded. */
@@ -385,7 +391,8 @@ export class LocalRoutines {
       return {id:routine.id,name:routine.name,targetId:routine.targetId,...(routine.cron!==undefined?{cron:routine.cron}:{at:routine.at}),enabled:routine.enabled,health,
         ...(next!==undefined?{next}:{}),...(note && health!=='off'?{note}:{}),runs:routine.runs.map(({slot,state,at,endedAt,note:text,noVerdict})=>({slot,state,at,...(endedAt?{endedAt}:{}),...(text?{note:text}:{}),...(noVerdict?{noVerdict}:{})}))}
     })
-    return {routines,launch:this.deps.launch(),...(this.problem?{problem:this.problem}:{})}
+    const names=this.names()
+    return {routines,launch:this.deps.launch(),...(names.length?{names}:{}),...(this.problem?{problem:this.problem}:{})}
   }
   publish():void {
     if(!this.deps.alive())return

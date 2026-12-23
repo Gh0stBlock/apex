@@ -63,7 +63,15 @@ export interface RoutineView {
 export interface LaunchView {id: string; title: string; at?: number; health: 'ok' | 'bad' | 'new'; note?: string}
 /** A launchd job of the user. Read only: Apex never starts or stops it. */
 export interface ServiceView {label: string; when: string; health: 'ok' | 'bad' | 'running' | 'new' | 'off'; note?: string}
-export interface RoutinesView {routines: RoutineView[]; launch: LaunchView[]; problem?: string}
+/** The user's words for what starts outside Apex, from `services.json`. With `when`, it runs where this Mac cannot see it (a server, a system service). */
+export interface ServiceName {label: string; name: string; when?: string}
+export function savedServices(value: unknown): ServiceName[] {
+  const text = (item: unknown, max: number): item is string => typeof item === 'string' && !!item.trim() && item.length <= max
+  const rows = (value as {services?: unknown} | undefined)?.services
+  return (Array.isArray(rows) ? rows as (Partial<ServiceName> | undefined)[] : []).slice(0, 100).flatMap(row =>
+    text(row?.label, 200) && text(row.name, 120) ? [{label: row.label, name: row.name, ...(text(row.when, 120) ? {when: row.when} : {})}] : [])
+}
+export interface RoutinesView {routines: RoutineView[]; launch: LaunchView[]; names?: ServiceName[]; problem?: string}
 export const EMPTY_ROUTINES: RoutinesView = {routines: [], launch: []}
 
 export function routinesNeedingUser(view: RoutinesView | undefined): number {

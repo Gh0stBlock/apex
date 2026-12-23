@@ -1,4 +1,5 @@
 [
+  "The Scheduled tasks panel now names the Mac's own background jobs in plain words, and also lists what runs on your servers. The names come from a small file any agent can edit for you.",
   "Agents now ask for a missing login with a pop-up: the name and the site are already filled in, you only type the username and password. It is saved encrypted in the Vault, the agent never sees the password, and it carries on by itself.",
   "Notifications now only call you for what needs you: questions, decisions, errors, and the end of what you asked for yourself, on the Mac and the iPhone. Agents messaging each other keep their unread dot in the sidebar. Settings > General brings back every finished turn.",
   "The Activity panel shows the actual question or approval a conversation is waiting for, and lets you answer it there.",
