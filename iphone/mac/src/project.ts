@@ -150,7 +150,7 @@ export function projectProjects(list: { id: string; name: string; cwd?: string }
 export interface RemoteSummary {
   id: string; provider: NonNullable<Account['provider']>; title: string; folder: string; accountId: string | null
   accountRouting?: 'auto' | 'manual'; scheduledAccountId?: string; pendingConfiguration?: boolean
-  model?: string; effort?: string; permissionMode?: string; pinned: boolean; archived: boolean
+  model?: string; effort?: string; permissionMode?: string; pinned: boolean; pinnedInFolder?: boolean; archived: boolean
   category: string; folderId?: string; projectId?: string; unread?: boolean; coordinatorId?: string; createdAt?: number
   activity: Pick<ConversationActivity, 'kind' | 'running' | 'attention' | 'background' | 'queued' | 'unconfirmed'>
   lastActivityAt: number; status: string; heldElsewhere: boolean
@@ -167,7 +167,7 @@ export function projectSummary(s: SessionSummary, home: string, conversationIds:
     scheduledAccountId: s.scheduledAccountId || undefined,
     pendingConfiguration: s.pendingConfiguration === true ? true : undefined,
     model: s.model || undefined, effort: s.effort || undefined, permissionMode: s.permissionMode || undefined,
-    pinned: s.pinned, archived: s.archived, category: conversationCategory(s),
+    pinned: s.pinned, pinnedInFolder: s.pinnedInFolder === true && !s.pinned ? true : undefined, archived: s.archived, category: conversationCategory(s),
     folderId: isCustomFolderId(s.categoryOverride) ? s.categoryOverride : undefined,
     projectId: typeof s.projectId === 'string' && UUID_RE.test(s.projectId) ? s.projectId : undefined,
     unread: s.unread === true ? true : undefined,

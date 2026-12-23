@@ -8,7 +8,7 @@ import {conversationActivity} from '../shared/activity'
 import {conversationAction,MAX_DELETE_RECEIPTS,type DeleteReceipt} from '../shared/conversationManagement'
 import {automaticTitle} from '../shared/titles'
 import {conversationLink} from '../shared/conversationLinks'
-import {MAX_WORKER_STARTS,MAX_CONVERSATION_MESSAGES,MAX_CONVERSATION_MESSAGES_PER_HOUR,MAX_CONVERSATION_CONFIGS,orchestrationExcerpt,orchestrationHistory,orchestrationMatch,orchestrationQuery,orchestrationSummary,orchestrationText,type WorkerStartReceipt,type ConversationMessageReceipt,type ConversationConfigReceipt} from '../shared/orchestration'
+import {MAX_WORKER_STARTS,MAX_CONVERSATION_MESSAGES,MAX_CONVERSATION_MESSAGES_PER_HOUR,MAX_CONVERSATION_CONFIGS,orchestrationExcerpt,orchestrationHistory,orchestrationMatch,orchestrationQuery,orchestrationSummary,orchestrationText,type WorkerMission,type WorkerStartReceipt,type ConversationMessageReceipt,type ConversationConfigReceipt} from '../shared/orchestration'
 import {providerOf,isApiAccount,type Account,type ConversationSnapshot,type Effort,type NewSessionInput,type SessionPatch,type SessionSummary} from '../shared/types'
 import {effortChoices,modelChoices} from '../shared/jarvis/plan'
 import {conversationQuota,quotaWindows,modelQuota,sharedQuota} from '../shared/quota'
@@ -17,8 +17,10 @@ import {accountMode,accountModel,capPermissionMode,defaultAccountMode,modelEffor
 import type {SessionRecord,Store} from './store'
 import {launchRelaunchTargets,setLaunchRelaunch} from './launchRelaunch'
 import {MAX_LAUNCH_RELAUNCH,MAX_LAUNCH_RELAUNCH_PROMPT} from '../shared/launchRelaunch'
+import type {LocalRoutines} from './localRoutines'
+import {MAX_ROUTINES,scheduleText,type LocalRoutine} from '../shared/localRoutines'
 
-interface WorkerInput {request_id?:unknown;title?:unknown;prompt?:unknown;cwd?:unknown;account_id?:unknown;model?:unknown;effort?:unknown}
+interface WorkerInput {request_id?:unknown;title?:unknown;prompt?:unknown;cwd?:unknown;account_id?:unknown;model?:unknown;effort?:unknown;cancel?:unknown}
 interface MessageInput {request_id?:unknown;target_id?:unknown;message?:unknown}
 interface ConfigInput {conversation_id?:unknown;request_id?:unknown;target_id?:unknown;account_id?:unknown;model?:unknown;effort?:unknown;fast_mode?:unknown}
 interface Deps {
@@ -40,6 +42,11 @@ interface Deps {
   hasPending?:(id:string)=>boolean
   configure?:(id:string,patch:SessionPatch,valid:()=>boolean)=>Promise<void>
   configNotice?:(id:string,source:SessionSummary,patch:SessionPatch)=>void
+  /** Shows in the organizer's conversation that a launch waits for a slot, or could not start. */
+  queueNotice?:(id:string,tone:'info'|'warn',text:string)=>void
+  routines?:Pick<LocalRoutines,'set'|'remove'|'runNow'|'running'|'find'|'list'|'view'>
+  /** Tells a conversation that another one changed its routines. */
+  routineNotice?:(id:string,text:string)=>void
   show?:(id:string)=>void
   unread?:(id:string,value:boolean)=>void
   confirmDelete?:(target:SessionSummary,source:SessionSummary,valid:Guard)=>Promise<boolean>
@@ -59,8 +66,10 @@ interface Deps {
  * those workers (depth 3) never delegate further.
  */
 export const MAX_DELEGATION_DEPTH=3
-/** Workers created by agents and still running, across all conversations. */
-export const MAX_ACTIVE_SPAWNED_WORKERS=16
+/** Workers created by agents and still running, across all conversations. Launches beyond it wait for a free slot. */
+export const MAX_ACTIVE_SPAWNED_WORKERS=24
+/** How often waiting launches look for a free slot. The timer only runs while at least one is waiting. */
+export const WORKER_QUEUE_CHECK_MS=5000
 const hash=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const working=(item:SessionSummary)=>['starting','running','waiting'].includes(item.status) || (item.background?.count ?? 0)>0 || (item.pendingMessages?.queued ?? 0)>0
 /**
@@ -80,6 +89,14 @@ const CONFIG_FIELDS:readonly [keyof ConfigInput,keyof SessionPatch,(value:unknow
   ['effort','effort',value=>typeof value==='string' && ['low','medium','high','xhigh','max','ultra'].includes(value),'Effort invalide.'],
   ['fast_mode','fastMode',value=>typeof value==='boolean','Choix du mode rapide invalide.']
 ]
+/** An exact instant: without its offset, an agent working in UTC would silently shift the run. */
+const INSTANT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/
+function instant(value:unknown,field:string):number|undefined {
+  if(value===undefined)return undefined
+  const at=typeof value==='string' && INSTANT.test(value)?Date.parse(value):NaN
+  if(!Number.isFinite(at))throw Error(`Donne « ${field} » en ISO 8601 avec son décalage, par exemple 2026-12-24T15:00:00+01:00.`)
+  return at
+}
 const REQUEST_ID=/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/
 const failure=(error:unknown)=>orchestrationText(error instanceof Error?error.message:String(error),500)
 
@@ -91,6 +108,8 @@ export class Orchestration {
   private configurations=new Map<string,Promise<ReturnType<Orchestration['configReceiptView']>>>()
   private removals=new Map<string,Promise<DeleteReceipt>>()
   private settling=new Map<string,Promise<void>>()
+  private queueTimer?:NodeJS.Timeout
+  private disposed=false
   constructor(private deps:Deps) {}
   private find(id:string):SessionSummary|undefined {return this.deps.listed?this.deps.listed(id):this.deps.summaries().find(item=>item.id===id)}
   private isListedOn(id:string,accountId:string|null):boolean {const item=this.find(id);return !!item && item.accountId===accountId && !item.archived}
@@ -167,6 +186,8 @@ export class Orchestration {
     if(typeof value.enabled!=='boolean')throw Error('Précise enabled : true pour relancer à chaque ouverture, false pour arrêter.')
     if(value.prompt!==undefined && (typeof value.prompt!=='string' || value.prompt.length>MAX_LAUNCH_RELAUNCH_PROMPT))throw Error(`Prompt de relance limité à ${MAX_LAUNCH_RELAUNCH_PROMPT} caractères.`)
     if(value.enabled && this.deps.unattended?.(id))throw Error('Relance au lancement refusée pendant une réponse automatique Agent Chat.')
+    // Same reason as manageRoutine: what a routine just read must not plant a permanent prompt.
+    if(value.enabled && this.deps.routines?.running(id))throw Error('Relance au lancement refusée pendant une routine.')
     const targets=[...new Set(ids)].map(targetId=>{
       const target=this.destination(targetId)
       if(!target)throw Error('Choisis des conversations existantes.')
@@ -183,6 +204,45 @@ export class Orchestration {
     this.organizer(id,valid)
     const conversations=launchRelaunchTargets(this.deps.store).flatMap(({id:targetId})=>{const target=this.find(targetId);return target?[this.launchRelaunchView(target)]:[]})
     return {conversations,max:MAX_LAUNCH_RELAUNCH}
+  }
+  /** Prompts Apex sends itself on a schedule. Same authorization as launch relaunch. */
+  manageRoutine(id:string,value:Record<string,unknown>,valid:Guard=()=>true) {
+    const source=this.organizer(id,valid),routines=this.deps.routines,action=value?.action
+    if(!routines)throw Error('Routines indisponibles.')
+    if(this.deps.unattended?.(id))throw Error('Routines refusées pendant une réponse automatique Agent Chat.')
+    if(action==='list')return {routines:routines.list().map(item=>this.routineView(source,item)),max:MAX_ROUTINES,note:'Apex sends these itself while it is open. Schedules use the Mac’s local time.'}
+    if(action!=='set' && action!=='remove' && action!=='run')throw Error('Choisis une action : set, list, remove ou run.')
+    const target=value.target_id===undefined?source:this.destination(value.target_id)
+    if(!target)throw Error('Choisis une conversation existante.')
+    if(!this.steerable(source,target) || this.isSteeringLocked(target.id))throw Error('Une conversation restreinte ne peut pas gérer la routine d’une conversation verrouillée ou avec moins de garde-fous.')
+    const name=typeof value.name==='string'?value.name.replace(/[\s[\]]+/g,' ').trim():''
+    if(!name || name.length>80)throw Error('Donne un nom de 1 à 80 caractères.')
+    const known=routines.find(target.id,name)
+    // Whatever this run just read (a web page, a message) must not be able to plant or alter a permanent routine.
+    if(routines.running(id) && !(action==='set' && target.id===id && value.enabled===undefined && known?.cron===undefined && (instant(value.at,'at') ?? 0)>=Date.now()+15*60_000))
+      throw Error('Pendant sa propre routine, une conversation peut seulement programmer son prochain passage unique (at) sur elle-même, dans 15 minutes ou plus.')
+    if(!valid())throw new Error('Appel d’orchestration annulé.')
+    if(action!=='set') {
+      if(!known)throw Error('Routine introuvable. Utilise action list.')
+      if(action==='run')routines.runNow(known.id);else routines.remove(known.id)
+      if(target.id!==id)this.deps.routineNotice?.(target.id,`Routine « ${name} » ${action==='run'?'lancée':'retirée'} par « ${orchestrationText(source.title,150)} ».`)
+      return {action,name,conversationId:target.id,state:action==='run'?'sent_now':'removed'}
+    }
+    if(isApiAccount(this.deps.store.account(target.accountId)))throw Error('Compte facturé à l’usage : une routine ne l’utilise jamais.')
+    if(typeof value.prompt!=='string' || (value.cron!==undefined && typeof value.cron!=='string') || (value.enabled!==undefined && typeof value.enabled!=='boolean'))throw Error('Paramètres de routine invalides.')
+    const before=known && scheduleText(known,true)
+    const saved=routines.set({name,targetId:target.id,prompt:value.prompt,cron:value.cron as string|undefined,at:instant(value.at,'at'),until:instant(value.until,'until'),enabled:value.enabled as boolean|undefined},
+      permissionRank(this.effectivePermissionMode(source)))
+    if(target.id!==id)this.deps.routineNotice?.(target.id,`Routine « ${name} » programmée par « ${orchestrationText(source.title,150)} » : ${scheduleText(saved,false)}.`)
+    return {state:known?'updated':'created',...(before && before!==scheduleText(saved,true)?{previousSchedule:before}:{}),routine:this.routineView(source,saved),
+      note:saved.enabled?'Apex sends it at that time, one catch-up after a sleep or restart. Keep no timer or cron of your own for it.':'Kept off: the user switched it off. Pass enabled:true only if they ask.'}
+  }
+  private routineView(source:SessionSummary,item:LocalRoutine) {
+    const target=this.find(item.targetId),view=this.deps.routines!.view().routines.find(row=>row.id===item.id)
+    const time=(at:number)=>({at:new Date(at).toISOString(),local:new Intl.DateTimeFormat('en-GB',{dateStyle:'medium',timeStyle:'short'}).format(new Date(at))})
+    return {name:item.name,conversationId:item.targetId,url:conversationLink(item.targetId),title:orchestrationText(target?.title ?? '',200),schedule:scheduleText(item,true),...(item.cron?{cron:item.cron}:{}),
+      enabled:item.enabled,health:view?.health,...(view?.next?{next:time(view.next)}:{}),...(item.until?{until:time(item.until)}:{}),...(view?.note?{detail:view.note}:{}),
+      lastRuns:item.runs.map(run=>({state:run.state,due:time(run.slot).local,...(run.note?{note:run.note}:{})})),...(target && this.steerable(source,target)?{prompt:item.prompt}:{})}
   }
   private launchRelaunchView(target:SessionSummary) {
     const config=this.deps.store.session(target.id).launchRelaunch,last=this.deps.store.state.launchRelaunch?.[target.id]
@@ -542,16 +602,18 @@ export class Orchestration {
     const receipt:ConversationMessageReceipt={targetId,payloadHash,state:'dispatching',createdAt:Date.now()}
     const save=(next:ConversationMessageReceipt)=>this.saveReceipt(id,'conversationMessages',key,next)
     save(receipt)
+    // Decided now: the switch this send may trigger itself writes `manual` routing.
+    const {accountRouting}=this.deps.store.session(targetId),mayRotate=accountRouting==='auto' || (accountRouting!=='manual' && this.deps.store.state.prefs.autoSwitch)
     const guard=()=>{
       const src=this.find(id),dst=this.find(targetId)
       const dstAcc=this.deps.store.account(dst?.accountId),origAcc=this.deps.store.account(target.accountId)
+      // This send may itself move an automatically routed target to another account: that switch must not cancel it.
       const canAutoRotate=!isApiAccount(origAcc) && !isApiAccount(dstAcc) && !!dstAcc?.loggedIn
-        && (dst?.provider ?? 'claude')===(target.provider ?? 'claude')
-        && (this.deps.store.session(targetId).accountRouting==='auto' || (this.deps.store.session(targetId).accountRouting!=='manual' && this.deps.store.state.prefs.autoSwitch))
+        && (dst?.provider ?? 'claude')===(target.provider ?? 'claude') && mayRotate
       return valid() && !!src && src.accountId===source.accountId && !this.deps.store.session(id).deleted && !!this.deps.store.account(source.accountId)?.loggedIn
         && !!dst && !this.deps.store.session(targetId).deleted && !this.isSteeringLocked(targetId)
         && permissionRank(this.effectivePermissionMode(src))>=permissionRank(this.effectivePermissionMode(dst))
-        && (held || (!dst.archived && !dst.heldElsewhere && dst.transition!=='switching' && !dst.scheduledAccountId && (dst.accountId===target.accountId || canAutoRotate) && !!dstAcc?.loggedIn
+        && (held || (!dst.archived && !dst.heldElsewhere && (dst.transition!=='switching' || canAutoRotate) && !dst.scheduledAccountId && (dst.accountId===target.accountId || canAutoRotate) && !!dstAcc?.loggedIn
           && dst.status!=='waiting' && !this.deps.hasPending!(targetId)))
     }
     const title=orchestrationText(source.title.replace(/[\r\n\[\]]+/g,' '),200)
@@ -594,7 +656,7 @@ export class Orchestration {
     this.deps.changed()
   }
   private receiptView(receipt:WorkerStartReceipt,duplicate:boolean) {
-    return {conversationId:receipt.childId,url:conversationLink(receipt.childId),delivery:receipt.state,duplicate,...(receipt.error?{error:receipt.error}:{}),note:receipt.state==='prepared'?'Created as a draft on the requested account. Open the conversation in Apex on the Mac, review its mission and send it from the composer.':receipt.state==='unconfirmed'?'Creation/send is unconfirmed. Inspect this same conversation; do not create a replacement automatically.':undefined}
+    return {conversationId:receipt.childId,url:conversationLink(receipt.childId),delivery:receipt.state,duplicate,...(receipt.error?{error:receipt.error}:{}),note:receipt.state==='prepared'?'Created as a draft on the requested account. Open the conversation in Apex on the Mac, review its mission and send it from the composer.':receipt.state==='unconfirmed'?'Creation/send is unconfirmed. Inspect this same conversation; do not create a replacement automatically.':receipt.state==='queued'?`All ${MAX_ACTIVE_SPAWNED_WORKERS} worker slots are busy. Apex starts this mission by itself when one frees up: do not retry or replace it. Call again with the same arguments and cancel:true to withdraw it.`:receipt.state==='cancelled'?'This launch was withdrawn before it started: nothing was sent.':undefined}
   }
   /** Child conversation id -> the conversation whose create_grouped_conversation started it. */
   private spawners():Map<string,string> {
@@ -633,25 +695,26 @@ export class Orchestration {
     for (const field of [value.account_id,value.model,value.effort]) {
       if (field !== undefined && (typeof field !== 'string' || !field.trim() || field.length>160)) throw Error('Compte, modèle ou effort invalide.')
     }
+    if(value.cancel!==undefined && typeof value.cancel!=='boolean')throw Error('Choix d’annulation invalide.')
     const selection = [value.account_id,value.model,value.effort]
     const payload = [title,value.prompt,value.cwd ?? null,...(selection.some(field=>field!==undefined)?selection:[])]
     const payloadHash=hash(payload),key=hash(value.request_id),operation=`${id}:${key}`
     const known=this.deps.store.session(id).workerStarts?.[key]
     if(known) {
       if(known.payloadHash!==payloadHash)throw new Error('Ce request_id désigne déjà une autre mission.')
+      if(value.cancel) {
+        if(known.state!=='queued')throw Error('Ce lancement n’est plus en attente.')
+        return Promise.resolve(this.receiptView(this.withdraw(id,key,known),true))
+      }
       return this.starts.get(operation) ?? Promise.resolve(this.receiptView(known.state==='starting'?{...known,state:'unconfirmed'}:known,true))
     }
+    if(value.cancel)throw Error('Aucun lancement en attente avec ce request_id.')
     const cwd=typeof value.cwd==='string'?this.workerFolder(value.cwd,parent):parent.cwd
     if(!isAbsolute(cwd) || !statSync(cwd,{throwIfNoEntry:false})?.isDirectory())throw new Error('Choisis un dossier de travail existant.')
     const spawner=this.spawners()
     let depth=0
     for(let at:string|undefined=id;at && spawner.has(at) && depth<=MAX_DELEGATION_DEPTH;at=spawner.get(at))depth++
     if(depth>=MAX_DELEGATION_DEPTH)throw Error('Profondeur de délégation maximale atteinte : un travail délégué ne crée pas d’autres conversations.')
-    // One summaries() pass for the whole count: a per-child pass blocked the main thread for seconds on large histories.
-    let busy:Set<string>|undefined
-    const isWorking=(child:string)=>(busy??=new Set(this.deps.summaries().filter(item=>!this.deps.store.session(item.id).deleted && holdsWorkerSlot(item)).map(item=>item.id))).has(child)
-    const active=[...spawner.keys()].filter(child=>this.launching.has(child) || isWorking(child)).length
-    if(active>=MAX_ACTIVE_SPAWNED_WORKERS)throw Error(`Limite de ${MAX_ACTIVE_SPAWNED_WORKERS} conversations déléguées actives atteinte. Attends la fin de certaines.`)
     const store = this.deps.store, prefs = store.state.prefs
     const account = store.account(typeof value.account_id==='string'?value.account_id:parent.accountId)
     if (!account?.loggedIn) throw Error('Reconnecte le compte demandé. Aucun autre compte ne sera utilisé.')
@@ -664,20 +727,98 @@ export class Orchestration {
     const previous=this.deps.store.session(id).workerStarts ?? {}
     if(Object.keys(previous).length>=MAX_WORKER_STARTS)throw new Error('Ce fil a atteint sa limite de créations de conversations.')
     const receipt:WorkerStartReceipt={childId:randomUUID(),payloadHash,state:'starting',createdAt:Date.now()}
-    const save=(next:WorkerStartReceipt)=>{this.deps.store.patchSession(id,{workerStarts:{...this.deps.store.session(id).workerStarts,[key]:next}});this.deps.store.flush();this.deps.changed()}
+    const mission:WorkerMission={title,prompt:value.prompt.trim(),cwd,accountId:account.id,model,effort}
+    // A metered mission only becomes a draft: it holds no slot. Others line up behind the launches already waiting.
+    if(!isApiAccount(account) && (this.queue().length || this.activeWorkers(spawner)>=MAX_ACTIVE_SPAWNED_WORKERS)) {
+      const queued={...receipt,state:'queued' as const,mission}
+      this.saveStart(id,key,queued)
+      this.notice(id,'info',title,`en attente d’une place (${MAX_ACTIVE_SPAWNED_WORKERS} conversations déléguées actives). Elle démarrera toute seule.`,`waiting for a slot (${MAX_ACTIVE_SPAWNED_WORKERS} delegated conversations active). It will start by itself.`)
+      this.armQueue()
+      return Promise.resolve(this.receiptView(queued,false))
+    }
+    return this.launch(id,key,parent,account,receipt,mission,valid)
+  }
+  private saveStart(id:string,key:string,next:WorkerStartReceipt):void {
+    this.deps.store.patchSession(id,{workerStarts:{...this.deps.store.session(id).workerStarts,[key]:next}})
+    this.deps.store.flush();this.deps.changed()
+  }
+  private notice(id:string,tone:'info'|'warn',title:string,fr:string,en:string):void {
+    const english=this.deps.store.state.prefs.language==='en',name=orchestrationText(title,150)
+    this.deps.queueNotice?.(id,tone,english?`“${name}”: ${en}`:`« ${name} » : ${fr}`)
+  }
+  /** Delegated workers that hold a slot now. One summaries() pass: a per-child pass blocked the main thread for seconds on large histories. */
+  private activeWorkers(spawner=this.spawners()):number {
+    let busy:Set<string>|undefined
+    const isWorking=(child:string)=>(busy??=new Set(this.deps.summaries().filter(item=>!this.deps.store.session(item.id).deleted && holdsWorkerSlot(item)).map(item=>item.id))).has(child)
+    return [...spawner.keys()].filter(child=>this.launching.has(child) || isWorking(child)).length
+  }
+  /** Launches waiting for a slot across all organizers, oldest first. */
+  private queue():{id:string;key:string;receipt:WorkerStartReceipt;mission:WorkerMission}[] {
+    return Object.entries(this.deps.store.state.sessions ?? {}).flatMap(([id,record])=>Object.entries(record.workerStarts ?? {})
+      .flatMap(([key,receipt])=>receipt.state==='queued' && receipt.mission?[{id,key,receipt,mission:receipt.mission}]:[]))
+      .sort((a,b)=>a.receipt.createdAt-b.receipt.createdAt)
+  }
+  private withdraw(id:string,key:string,receipt:WorkerStartReceipt,error?:string):WorkerStartReceipt {
+    const {mission:_mission,...rest}=receipt,next={...rest,state:'cancelled' as const,...(error?{error}:{})}
+    this.saveStart(id,key,next)
+    return next
+  }
+  /** Resumes the launches that were still waiting when Apex closed. */
+  resumeQueue():void {this.armQueue()}
+  dispose():void {this.disposed=true;clearTimeout(this.queueTimer)}
+  private armQueue():void {
+    if(this.queueTimer || this.disposed || !this.queue().length)return
+    this.queueTimer=setTimeout(()=>{
+      this.queueTimer=undefined
+      // A failed pass leaves the launches waiting; the next one tries again.
+      try{this.drainQueue()}catch{/* Retried on the next check. */}
+      this.armQueue()
+    },WORKER_QUEUE_CHECK_MS)
+    this.queueTimer.unref()
+  }
+  private drainQueue():void {
+    const waiting=this.queue(),store=this.deps.store
+    let free=waiting.length?MAX_ACTIVE_SPAWNED_WORKERS-this.activeWorkers():0
+    for(const {id,key,receipt,mission} of waiting) {
+      if(free<=0)return
+      const parent=this.find(id),account=store.account(mission.accountId)
+      if(store.session(id).deleted || parent?.archived){this.withdraw(id,key,receipt);continue}
+      // A disconnected account or a catalog still loading is temporary: keep waiting, never use another account.
+      if(!parent || !account?.loggedIn || !store.account(parent.accountId)?.loggedIn)continue
+      let cwd:string
+      try {
+        // The folder may have changed while waiting: same checks as at the request.
+        const real=this.workerFolder(mission.cwd,parent)
+        cwd=mission.cwd===parent.cwd?mission.cwd:real
+      } catch(error) {
+        this.withdraw(id,key,receipt,failure(error))
+        this.notice(id,'warn',mission.title,`non lancée. ${failure(error)}`,`not started. ${failure(error)}`)
+        continue
+      }
+      free--
+      const {mission:_mission,...rest}=receipt
+      void this.launch(id,key,parent,account,{...rest,state:'starting'},{...mission,cwd},()=>!this.disposed).then(view=>{
+        if(view.delivery==='unconfirmed')this.notice(id,'warn',mission.title,'lancement non confirmé. Vérifie avant de relancer.','launch unconfirmed. Check before starting it again.')
+      })
+    }
+  }
+  private launch(id:string,key:string,parent:SessionSummary,account:Account,receipt:WorkerStartReceipt,mission:WorkerMission,valid:Guard):Promise<ReturnType<Orchestration['receiptView']>> {
+    const store=this.deps.store,prefs=store.state.prefs,operation=`${id}:${key}`
+    const {title,cwd,model,effort}=mission,inherit=account.id===parent.accountId
+    const save=(next:WorkerStartReceipt)=>this.saveStart(id,key,next)
     save(receipt)
     const guard=()=>valid() && !this.deps.store.session(id).deleted && this.isListedOn(id,parent.accountId) && !!this.deps.store.account(parent.accountId)?.loggedIn && !!store.account(account.id)?.loggedIn
     const parentMode=this.effectivePermissionMode(parent)
     const candidateMode=(inherit?parent.permissionMode:undefined) ?? defaultAccountMode(account,prefs)
     const cappedMode=accountMode(account,capPermissionMode(parentMode,candidateMode))
     const input:NewSessionInput={id:receipt.childId,coordinatorId:id,autoTitle:title,cwd,accountId:account.id,model,effort,permissionMode:cappedMode,projectId:parent.projectId,categoryOverride:conversationFolder(parent,this.deps.store.state.prefs.customFolders),fastMode:false}
-    const prompt=value.prompt.trim()+'\n\nApex delegated work: focus on this assigned task. Use an isolated worktree for parallel code changes. Report the branch/worktree, any PR URL, exact checks and results, unresolved conflicts and remaining work. Do not commit, push or merge unless the user has explicitly requested it. Do not spawn additional conversations without an explicit delegation request.'
+    const prompt=mission.prompt+'\n\nApex delegated work: focus on this assigned task. Use an isolated worktree for parallel code changes. Report the branch/worktree, any PR URL, exact checks and results, unresolved conflicts and remaining work. Do not commit, push or merge unless the user has explicitly requested it. Do not spawn additional conversations without an explicit delegation request.'
     if (isApiAccount(account)) {
       if (!guard()) throw Error('Préparation de mission annulée.')
       const now = Date.now()
       store.patchSession(receipt.childId,{createdInRelais:true,provider:providerOf(account),accountId:account.id,model,effort,
         permissionMode:input.permissionMode,cwd,projectId:input.projectId,coordinatorId:id,categoryOverride:input.categoryOverride,
-        autoTitle:title,preparedMission:value.prompt.trim(),createdAt:now,lastActivityAt:now})
+        autoTitle:title,preparedMission:mission.prompt,createdAt:now,lastActivityAt:now})
       const prepared = {...receipt,state:'prepared' as const}
       save(prepared)
       this.expand(id)

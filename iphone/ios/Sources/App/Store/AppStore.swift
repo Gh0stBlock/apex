@@ -96,6 +96,7 @@ final class AppStore {
     var supportsAccountRouting: Bool { capabilities.accountRouting == true }
     var supportsOrganize: Bool { capabilities.organize == true }
     var supportsConversationManage: Bool { capabilities.conversationManage == true }
+    var supportsFolderPins: Bool { capabilities.folderPins == true }
     var supportsManageFolders: Bool { capabilities.manageFolders == true }
     var supportsDeleteConversation: Bool { capabilities.deleteConversation == true }
     var supportsDeltaBootstrap: Bool { capabilities.deltaBootstrap == true }
@@ -1443,6 +1444,7 @@ final class AppStore {
             if case .server = error as? ApexError {
                 if let i = sessions.firstIndex(where: { $0.id == id }) {
                     if sessions[i].pinned == shown.pinned { sessions[i].pinned = original.pinned }
+                    if sessions[i].pinnedInFolder == shown.pinnedInFolder { sessions[i].pinnedInFolder = original.pinnedInFolder }
                     if sessions[i].archived == shown.archived { sessions[i].archived = original.archived }
                     if sessions[i].title == shown.title { sessions[i].title = original.title }
                     if sessions[i].coordinatorId == shown.coordinatorId { sessions[i].coordinatorId = original.coordinatorId }

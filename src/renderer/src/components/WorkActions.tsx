@@ -238,7 +238,9 @@ function Variant({ side, index, close }: { side: ComparisonSide; index: number; 
             ? t('Envoi à vérifier', 'Check delivery')
             : child?.status === 'running'
               ? t('En cours', 'Running')
-              : undefined}
+              : side.state === 'queued' && !child
+                ? t('En attente d’une place', 'Waiting for a slot')
+                : undefined}
         </small>
       </div>
       {preview ? (

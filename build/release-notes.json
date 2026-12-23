@@ -1,3 +1,6 @@
 [
-  "Conversations keep their name: once a conversation has a title, agents no longer rename it when the subject drifts, so you can find it again. It only changes when you rename it yourself or explicitly ask for it."
+  "Scheduled tasks now run from Apex itself: ask any agent for \"every day at 4:30 pm, check…\" and Apex sends it, even after an update, a restart or a sleep. The Scheduled tasks panel lists them all with their last results, and a red badge appears when one needs you.",
+  "A conversation relaunched at each opening is now tried again if its account was out of quota or signed out.",
+  "Messages sent between conversations no longer fail when Apex moves the receiving one to another account.",
+  "Agents can run 24 delegated conversations at once instead of 16. Beyond that, a new launch waits, shows a note in the conversation that asked for it, and starts by itself as soon as a slot frees up."
 ]

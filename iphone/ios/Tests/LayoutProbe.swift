@@ -202,6 +202,7 @@ struct ApexLayoutProbe: App {
         for i in 1...3 { add("b-\(i)", "B, tâche \(i)", under: "org-b", status: i == 1 ? "running" : "idle", age: 10 + Double(i)) }
         for i in 1...6 { add("solo-\(i)", "Conversation seule \(i)", under: nil, age: 20 + Double(i)) }
         store.prefs?.expandedOrganizers = []
+        for id in ["b-3", "solo-4"] { if let i = store.sessions.firstIndex(where: { $0.id == id }) { store.sessions[i].pinnedInFolder = true } }
         store.selected = env("APEX_PROBE_OPEN") ?? "a-sub-2"
         guard env("APEX_PROBE_LIVE") == "1" else { return }
         // Working conversations report activity several times a second, as on a busy Mac.
@@ -330,7 +331,7 @@ struct ApexLayoutProbe: App {
         }
         let mode = env("APEX_PROBE_MODE")
         if mode == "checks" { await runtimeChecks(store); return }
-        if env("APEX_PROBE_RECORD") == "1" { ScrollRecorder.shared.start(store) }
+        if let name = env("APEX_PROBE_RECORD") { ScrollRecorder.shared.start(store, name: name) }
         if mode == "interactive" || mode == "hold" { return }
         let style = style + (store.accounts.count > 1 ? "-accounts\(store.accounts.count)" : "") + (env("APEX_PROBE_REDUCE_MOTION") == "1" ? "-reduced" : "")
             + (store.drawerTab == "projects" ? "-projects" : "") + (store.showArchived ? "-archived" : "")
@@ -553,10 +554,10 @@ struct ApexLayoutProbe: App {
 /// Samples what the reader really sees in the conversation: how much of the viewport's bottom is empty.
 @MainActor final class ScrollRecorder: NSObject {
     static let shared = ScrollRecorder()
-    private var link: CADisplayLink?, started: CFTimeInterval = 0, rows: [[String: Any]] = [], store: AppStore?, lastWrite: CFTimeInterval = 0
+    private var link: CADisplayLink?, started: CFTimeInterval = 0, rows: [[String: Any]] = [], store: AppStore?, lastWrite: CFTimeInterval = 0, name = ""
 
-    func start(_ store: AppStore) {
-        self.store = store; started = CACurrentMediaTime()
+    func start(_ store: AppStore, name: String) {
+        self.store = store; self.name = name; started = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 10, maximum: 15, preferred: 12)
         link.add(to: .main, forMode: .common); self.link = link
@@ -570,7 +571,7 @@ struct ApexLayoutProbe: App {
                      "view": Double(sv.bounds.height).rounded(), "past": Double(sv.contentOffset.y + sv.bounds.height - sv.adjustedContentInset.bottom - sv.contentSize.height).rounded(),
                      "emptyBottom": ink.emptyBottom, "blank": ink.blank, "touching": sv.isTracking || sv.isDecelerating, "outgoing": m?.outgoing.count ?? 0, "status": m?.status ?? "-", "follows": m?.followsLatest ?? false])
         let now = CACurrentMediaTime()
-        if now - lastWrite > 0.4 { lastWrite = now; LayoutProbe.writeJSON(rows, to: "scroll-record.json") }
+        if now - lastWrite > 0.4 { lastWrite = now; LayoutProbe.writeJSON(rows, to: "rec-\(name).json") }
     }
 
     /// Points without any drawing at the bottom of the scroll view, from its pixels.

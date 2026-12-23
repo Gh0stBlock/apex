@@ -1,12 +1,13 @@
-import {mkdirSync,mkdtempSync} from 'node:fs'
+import {mkdirSync,mkdtempSync,readFileSync,rmdirSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import {Store} from '../src/main/store'
 import {Coordination} from '../src/main/coordination'
-import {Orchestration} from '../src/main/orchestration'
+import {MAX_ACTIVE_SPAWNED_WORKERS as SLOTS,Orchestration,WORKER_QUEUE_CHECK_MS} from '../src/main/orchestration'
 import {conversationSearchTexts,orchestrationExcerpt,orchestrationHistory,orchestrationMatch,orchestrationQuery,savedWorkerStarts} from '../src/shared/orchestration'
 import {BROWSER_TOOLS} from '../src/main/browserMcp'
+import {LocalRoutines} from '../src/main/localRoutines'
 import {providerOf,type ConversationSnapshot,type NewSessionInput,type SessionPatch,type SessionSummary} from '../src/shared/types'
 
 function deferred<T>() {let resolve!:(value:T)=>void;const promise=new Promise<T>(done=>{resolve=done});return {promise,resolve}}
@@ -391,6 +392,27 @@ describe('Messaging existing conversations',()=>{
     t.entries.get('worker')!.status='waiting';gate.resolve()
     expect(await sent).toMatchObject({delivery:'unconfirmed'});t.store.flush()
   })
+  it('keeps its own send valid while Apex moves an automatically routed conversation to another account',async()=>{
+    const t=setup(),worker=t.entries.get('worker')!
+    t.store.state.accounts.push(...['g1','g2'].map(id=>({id,kind:'profile' as const,provider:'antigravity' as const,configDir:null,label:id,letter:'G',color:'#000',loggedIn:true})))
+    Object.assign(worker,{accountId:'g1',provider:'antigravity'})
+    t.store.patchSession('worker',{provider:'antigravity',accountId:'g1',accountRouting:'auto'})
+    const seen:boolean[]=[]
+    t.send.mockImplementation(async(_id,_text,valid)=>{
+      worker.transition='switching';seen.push(valid());worker.accountId='g2';worker.transition=undefined;seen.push(valid())
+      if(seen.includes(false))throw Error('Changement annulé.')
+    })
+    expect(await t.service.sendMessage('parent',message)).toMatchObject({delivery:'submitted'})
+    expect(seen).toEqual([true,true])
+    // Without an explicit choice, the switch itself writes `manual`: it must not cancel its own send either.
+    seen.length=0;worker.accountId='g1';t.store.patchSession('worker',{accountRouting:undefined});t.store.state.prefs.autoSwitch=true
+    t.send.mockImplementationOnce(async(_id,_text,valid)=>{t.store.patchSession('worker',{accountRouting:'manual'});worker.accountId='g2';seen.push(valid())})
+    expect(await t.service.sendMessage('parent',{...message,request_id:'message-3'})).toMatchObject({delivery:'submitted'});expect(seen).toEqual([true])
+    // A manual account choice in flight still cancels the send.
+    seen.length=0;worker.accountId='g1';t.store.patchSession('worker',{accountRouting:'manual'})
+    expect(await t.service.sendMessage('parent',{...message,request_id:'message-2'})).toMatchObject({delivery:'unconfirmed'})
+    expect(seen).toEqual([false,false]);t.store.flush()
+  })
   it('limits repeated cross-conversation messages without losing old receipts',async()=>{
     const t=setup(),at=Date.now()
     const receipts=Object.fromEntries(Array.from({length:30},(_,i)=>[i.toString(16).padStart(64,'0'),{targetId:'worker',payloadHash:'a'.repeat(64),state:'submitted' as const,createdAt:at}]))
@@ -556,17 +578,18 @@ describe('Durable worker creation',()=>{
     const first=await service.create('parent',task)
     expect(first.delivery).toBe('started')
     const cold=summaries.mock.calls.length
-    // 600 earlier workers of another organizer (finished or gone) and 15 running ones of this organizer.
+    // 600 earlier workers of another organizer (finished or gone), and this organizer one worker short of the limit.
     t.store.patchSession('unrelated',{workerStarts:Object.fromEntries(Array.from({length:600},(_,n)=>['old-'+n,{childId:'old-'+n,payloadHash:'h',state:'started' as const,createdAt:1}]))})
-    for(let n=0;n<14;n++)await service.create('parent',{...task,request_id:'running-'+n,title:'Running '+n})
+    for(let n=0;n<SLOTS-2;n++)await service.create('parent',{...task,request_id:'running-'+n,title:'Running '+n})
     summaries.mockClear()
-    // 15 active, under the limit: one extra catalog pass for the count, not one per recorded child.
-    expect((await service.create('parent',{...task,request_id:'sixteenth',title:'Sixteenth'})).delivery).toBe('started')
+    // Under the limit: one extra catalog pass for the count, not one per recorded child.
+    expect((await service.create('parent',{...task,request_id:'last-slot',title:'Last slot'})).delivery).toBe('started')
     expect(summaries.mock.calls.length).toBeLessThanOrEqual(cold+1)
-    // At the limit, refused with the same single pass.
+    // At the limit, queued with the same single pass.
     summaries.mockClear()
-    expect(()=>service.create('parent',{...task,request_id:'seventeenth',title:'Seventeenth'})).toThrow('Limite de 16')
+    expect((await service.create('parent',{...task,request_id:'over-limit',title:'Over limit'})).delivery).toBe('queued')
     expect(summaries.mock.calls.length).toBeLessThanOrEqual(cold+1)
+    service.dispose()
     t.store.flush()
   })
   it('submits one message per request for every provider pairing on idle and active destinations',async()=>{
@@ -814,6 +837,47 @@ describe('Cross-conversation privilege, account and lineage boundaries',()=>{
     expect(BROWSER_TOOLS.find(tool=>tool.name==='set_conversation_launch_relaunch')!.description).toContain('every time')
     t.store.flush()
   })
+  it('manages routines with launch relaunch authorization, and nothing permanent from inside a routine run',()=>{
+    const t=setup();t.add('bypass',{permissionMode:'bypassPermissions'});t.add('locked');t.store.patchSession('locked',{locked:true})
+    const routineNotice=vi.fn(),now=Date.parse('2026-12-23T14:00:00Z');vi.useFakeTimers();vi.setSystemTime(now)
+    const set=(source:string,value:Record<string,unknown>={})=>t.service.manageRoutine(source,{action:'set',name:'Daily check',prompt:'Check it.',cron:'30 16 * * *',...value}) as any
+    expect(()=>set('parent')).toThrow('indisponibles')
+    const routines=new LocalRoutines({path:join(t.store.dir,'routines.json'),english:()=>true,summary:id=>t.summaries().find(item=>item.id===id),deleted:()=>false,locked:()=>false,apiBilled:()=>false,rank:()=>0,held:()=>false,
+      unavailable:()=>undefined,reserved:()=>false,online:()=>true,items:async()=>[],send:async()=>undefined,recoveryPhase:()=>undefined,recoveryBusy:()=>false,resumeRecovery:async()=>undefined,launch:()=>[],notify:()=>{},changed:()=>{},alive:()=>true,now:()=>now})
+    Object.assign(t.deps,{routines,routineNotice})
+    for(const value of [{name:''},{name:'x'.repeat(81)},{prompt:''},{prompt:3},{cron:'30 16 1 * *'},{cron:undefined},{enabled:'yes'},{target_id:'missing'},{cron:undefined,at:'2026-12-24T15:00:00'},{cron:undefined,at:'tomorrow'},{until:'2026-12-23T14:01:00Z'}])
+      expect(()=>set('parent',value),JSON.stringify(value)).toThrow()
+    expect(()=>set('parent',{target_id:'bypass'})).toThrow('garde-fous');expect(()=>set('parent',{target_id:'locked'})).toThrow('verrouillée')
+    expect(()=>t.service.manageRoutine('parent',{action:'pause'})).toThrow('action')
+    expect(routines.list()).toEqual([])
+    expect(set('parent',{name:'Daily\n[check]'})).toMatchObject({state:'created',routine:{name:'Daily check',conversationId:'parent',schedule:'Every day at 16:30'}});expect(routineNotice).not.toHaveBeenCalled()
+    expect(set('parent',{cron:'0 9 * * *'})).toMatchObject({state:'updated',previousSchedule:'Every day at 16:30'})
+    expect(routines.list()).toMatchObject([{targetId:'parent',cron:'0 9 * * *',rank:0}])
+    set('parent',{target_id:'worker'});expect(routineNotice).toHaveBeenCalledWith('worker',expect.stringContaining('16:30'))
+    // Another conversation sees that a routine exists, never the prompt of one it could not steer.
+    set('bypass');const listed=(t.service.manageRoutine('parent',{action:'list'}) as any).routines
+    expect(listed.map((item:any)=>[item.conversationId,item.prompt])).toEqual([['parent','Check it.'],['worker','Check it.'],['bypass',undefined]])
+    // Inside its own run: only its next one-shot, on itself.
+    expect(()=>t.service.manageRoutine('parent',{action:'run',name:'Daily check'})).toThrow('already active')
+    t.entries.get('parent')!.status='idle'
+    t.service.manageRoutine('parent',{action:'run',name:'Daily check'});expect(routines.running('parent')).toBe(true)
+    const at={cron:undefined,at:'2026-12-23T19:00:00+01:00'}
+    for(const refused of [{name:'New'},{name:'New',...at,target_id:'worker'},at,{name:'New',...at,enabled:true},{name:'New',cron:undefined,at:'2026-12-23T14:10:00Z'}])expect(()=>set('parent',refused)).toThrow('Pendant sa propre routine')
+    expect(()=>t.service.manageRoutine('parent',{action:'remove',name:'Daily check'})).toThrow('Pendant sa propre routine')
+    expect(()=>t.service.setLaunchRelaunch('parent',{target_ids:['parent'],enabled:true})).toThrow('pendant une routine')
+    expect(set('parent',{name:'Next step',...at}).routine).toMatchObject({schedule:'Once',next:{at:'2026-12-23T18:00:00.000Z'}})
+    expect(t.service.manageRoutine('worker',{action:'remove',name:'Daily check'})).toMatchObject({state:'removed'});expect(()=>t.service.manageRoutine('worker',{action:'remove',name:'Daily check'})).toThrow('introuvable')
+    Object.assign(t.deps,{unattended:()=>true});expect(()=>t.service.manageRoutine('worker',{action:'list'})).toThrow('Agent Chat')
+    t.store.flush()
+  })
+  it('dispatches every conversation tool it declares',()=>{
+    const source=readFileSync(join(import.meta.dirname,'../src/main/index.ts'),'utf8')
+    const allowed=[...source.match(/if\(\[('list_conversations'[^\]]+)\]/)![1].matchAll(/'(\w+)'/g)].map(match=>match[1])
+    const handled=[...source.matchAll(/case '(\w+)':(?:result=|\{)/g)].map(match=>match[1])
+    expect(allowed).toContain('manage_routine')
+    for(const name of allowed){expect(handled,name).toContain(name);expect(BROWSER_TOOLS.some(tool=>tool.name===name),name).toBe(true)}
+    expect(BROWSER_TOOLS.find(tool=>tool.name==='manage_routine')!.inputSchema.required).toEqual(['conversation_id','action'])
+  })
   it('requires native consent before switching a conversation to an API-billed account',async()=>{
     const t=setup()
     t.store.state.accounts.push({id:'api',provider:'abliteration',kind:'profile',configDir:'/fixture',label:'API',letter:'P',color:'#000',loggedIn:true,defaultModel:'paid',models:[{value:'paid',label:'Paid'}]} as any)
@@ -834,7 +898,7 @@ describe('Cross-conversation privilege, account and lineage boundaries',()=>{
     expect(()=>t.service.create('parent',{...task,request_id:'cwd-ok',cwd:join(home,'code/app')})).not.toThrow()
     t.store.flush()
   })
-  it('caps delegation depth at three and active spawned workers at sixteen',async()=>{
+  it('caps delegation depth at three and active spawned workers at the slot limit',async()=>{
     const t=setup()
     const child=await t.service.create('parent',{...task,request_id:'depth-1'})
     const grandchild=await t.service.create(child.conversationId,{...task,request_id:'depth-2'})
@@ -843,16 +907,96 @@ describe('Cross-conversation privilege, account and lineage boundaries',()=>{
     const worker=await t.service.create(grandchild.conversationId,{...task,request_id:'depth-3'})
     expect(worker.delivery).toBe('started')
     expect(()=>t.service.create(worker.conversationId,{...task,request_id:'depth-4'})).toThrow('Profondeur')
-    for(let i=0;i<13;i++)expect((await t.service.create('parent',{...task,request_id:`cap-${i}`})).delivery).toBe('started')
-    expect(()=>t.service.create('parent',{...task,request_id:'cap-over'})).toThrow('16')
+    const over=async(request_id:string)=>{
+      const queued=await t.service.create('parent',{...task,request_id})
+      expect(queued.delivery).toBe('queued')
+      expect((await t.service.create('parent',{...task,request_id,cancel:true})).delivery).toBe('cancelled')
+    }
+    for(let i=0;i<SLOTS-3;i++)expect((await t.service.create('parent',{...task,request_id:`cap-${i}`})).delivery).toBe('started')
+    await over('cap-over')
     t.entries.get(child.conversationId)!.status='idle'
     expect((await t.service.create('parent',{...task,request_id:'cap-after-idle'})).delivery).toBe('started')
     // An idle orchestrator that only keeps a background watch frees its slot; a queued message still holds one.
-    expect(()=>t.service.create('parent',{...task,request_id:'cap-full-again'})).toThrow('16')
+    await over('cap-full-again')
     Object.assign(t.entries.get(grandchild.conversationId)!,{status:'idle',background:{count:2}})
     expect((await t.service.create('parent',{...task,request_id:'cap-after-background'})).delivery).toBe('started')
     Object.assign(t.entries.get(worker.conversationId)!,{status:'idle',pendingMessages:{queued:1}})
-    expect(()=>t.service.create('parent',{...task,request_id:'cap-queued'})).toThrow('16')
-    t.store.flush()
+    await over('cap-queued')
+    t.service.dispose();t.store.flush()
+  })
+})
+
+describe('Launches waiting for a slot',()=>{
+  const full=async(reopen?:string)=>{
+    vi.useFakeTimers()
+    const t=setup(reopen),notices=vi.fn(),service=new Orchestration({...t.deps,queueNotice:notices})
+    const running:string[]=[]
+    for(let n=0;n<SLOTS;n++)running.push((await service.create('parent',{...task,request_id:'busy-'+n,title:'Busy '+n})).conversationId)
+    t.start.mockClear()
+    return {...t,service,notices,finish:(n:number)=>{t.entries.get(running[n])!.status='idle'}}
+  }
+  const tick=()=>vi.advanceTimersByTimeAsync(WORKER_QUEUE_CHECK_MS)
+  const queue=(t:{service:Orchestration},name:string,extra={})=>t.service.create('parent',{...task,request_id:name,title:name,...extra})
+  it('starts them by themselves, oldest first, once each, and only as slots free up',async()=>{
+    const t=await full()
+    const first=await queue(t,'wait-first'),second=await queue(t,'wait-second')
+    expect([first.delivery,second.delivery]).toEqual(['queued','queued'])
+    expect(t.notices).toHaveBeenCalledTimes(2);expect(t.notices.mock.calls[0]).toMatchObject(['parent','info',expect.stringContaining('wait-first')])
+    expect(t.service.busyCount()).toBe(0)
+    await tick();expect(t.start).not.toHaveBeenCalled()
+    // A lost reply returns the same waiting launch instead of adding another one.
+    expect(await queue(t,'wait-first')).toMatchObject({conversationId:first.conversationId,delivery:'queued',duplicate:true})
+    t.finish(0);await tick();await tick()
+    expect(t.start.mock.calls.map(call=>call[0].id)).toEqual([first.conversationId])
+    expect(t.start.mock.calls[0][0]).toMatchObject({coordinatorId:'parent',accountId:'a',model:'claude-opus-5-5',effort:'xhigh',permissionMode:'plan'})
+    expect(await queue(t,'wait-first')).toMatchObject({conversationId:first.conversationId,delivery:'started'})
+    // A slot that frees between two checks goes to the oldest waiting launch, not to a newer request.
+    t.finish(1);expect((await queue(t,'wait-third')).delivery).toBe('queued')
+    await tick();expect(t.start.mock.calls.map(call=>call[0].id)).toEqual([first.conversationId,second.conversationId])
+    t.service.dispose();t.store.flush()
+  })
+  it('keeps them across a restart, starts them from a cold process, and never replays one cut during dispatch',async()=>{
+    const t=await full(),waiting=await queue(t,'wait-restart')
+    t.service.dispose();t.finish(0);await tick();expect(t.start).not.toHaveBeenCalled();t.store.flush()
+    const reopened=setup(t.store.dir)
+    reopened.service.resumeQueue();await tick();await tick()
+    expect(reopened.start).toHaveBeenCalledTimes(1);expect(reopened.start.mock.calls[0][0].id).toBe(waiting.conversationId)
+    const saved=Object.values(new Store(t.store.dir).session('parent').workerStarts!).find(item=>item.childId===waiting.conversationId)!
+    expect(saved).toMatchObject({state:'started'});expect(saved.mission).toBeUndefined()
+    // Nothing waiting: no timer is left running.
+    expect(vi.getTimerCount()).toBe(0)
+    const mission={title:'T',prompt:'P',cwd:'/tmp',accountId:'a',model:'opus',effort:'high' as const}
+    const row={childId:waiting.conversationId,payloadHash:'b'.repeat(64),createdAt:1},read=(patch:object)=>savedWorkerStarts({['a'.repeat(64)]:{...row,...patch}})['a'.repeat(64)]
+    expect(read({state:'starting',mission})).toMatchObject({state:'unconfirmed'})
+    expect(read({state:'queued',mission})).toMatchObject({state:'queued',mission})
+    expect(read({state:'queued',mission:{...mission,prompt:''}}).state).toBe('cancelled');expect(read({state:'queued'}).state).toBe('cancelled')
+    reopened.store.flush()
+  })
+  it('withdraws on request or when the organizer is archived, and waits for a disconnected account',async()=>{
+    const t=await full()
+    await queue(t,'wait-cancel')
+    expect((await queue(t,'wait-cancel',{cancel:true})).delivery).toBe('cancelled')
+    expect((await queue(t,'wait-cancel')).delivery).toBe('cancelled')
+    expect(()=>queue(t,'never-asked',{cancel:true})).toThrow('Aucun lancement');expect(()=>queue(t,'busy-0',{cancel:true})).toThrow()
+    await queue(t,'wait-account');t.finish(0);t.finish(1)
+    t.store.state.accounts[0].loggedIn=false;await tick();expect(t.start).not.toHaveBeenCalled()
+    t.store.state.accounts[0].loggedIn=true;await tick();expect(t.start).toHaveBeenCalledTimes(1)
+    t.add('filler',{status:'running'});await queue(t,'wait-next');await tick();expect(t.start).toHaveBeenCalledTimes(2)
+    await queue(t,'wait-archived');t.entries.get('parent')!.archived=true;t.finish(2);await tick()
+    expect(t.start).toHaveBeenCalledTimes(2)
+    expect(Object.values(t.store.session('parent').workerStarts!).filter(item=>item.state==='cancelled')).toHaveLength(2)
+    t.service.dispose();t.store.flush()
+  })
+  it('reports a start that fails or a folder that vanished, without blocking the next one or replaying it',async()=>{
+    const t=await full(),gone=mkdtempSync(join(t.store.dir,'gone-'))
+    t.entries.get('parent')!.cwd=gone
+    await queue(t,'wait-folder');t.entries.get('parent')!.cwd=t.store.dir;rmdirSync(gone)
+    const lost=await queue(t,'wait-lost');await queue(t,'wait-ok')
+    t.start.mockImplementationOnce(()=>{throw Error('Native reply lost')})
+    t.finish(0);t.finish(1);await tick();await tick()
+    expect(t.start.mock.calls.map(call=>call[0].autoTitle)).toEqual(['wait-lost','wait-ok'])
+    expect(await queue(t,'wait-lost')).toMatchObject({conversationId:lost.conversationId,delivery:'unconfirmed'})
+    expect(t.notices.mock.calls.filter(call=>call[1]==='warn').map(call=>call[2])).toEqual([expect.stringContaining('wait-folder'),expect.stringContaining('wait-lost')])
+    t.service.dispose();t.store.flush()
   })
 })

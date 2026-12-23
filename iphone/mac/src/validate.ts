@@ -172,7 +172,7 @@ export function toWireFolder(home: string, abs: string): string | null {
 
 /** (v3.11/v3.12) The Mac sidebar's organizing gestures, from the phone: no agent prompt, no execution. */
 export type OrganizeChange =
-  | { action: 'read' | 'unread' | 'pin' | 'unpin' | 'archive' | 'unarchive' | 'autoFolder' }
+  | { action: 'read' | 'unread' | 'pin' | 'unpin' | 'pinInFolder' | 'unpinInFolder' | 'archive' | 'unarchive' | 'autoFolder' }
   | { action: 'folder'; folder: ConversationFolderId }
   | { action: 'move'; targetId: string; placement: 'before' | 'after' }
   | { action: 'group'; organizerId: string | null }
@@ -304,7 +304,7 @@ export function parseActive(world: ValidationWorld, b: unknown) {
   return c.ok ? ok(compact({ conversationId: c.value as string | null, foreground: b.foreground, leaseId })) : c
 }
 
-const SIMPLE_ORGANIZE = new Set<string>(['read', 'unread', 'pin', 'unpin', 'archive', 'unarchive', 'autoFolder'])
+const SIMPLE_ORGANIZE = new Set<string>(['read', 'unread', 'pin', 'unpin', 'pinInFolder', 'unpinInFolder', 'archive', 'unarchive', 'autoFolder'])
 const ORGANIZE_EXTRA: Record<string, readonly string[]> = { folder: ['folder'], move: ['targetId', 'placement'], group: ['organizerId'], rename: ['title'] }
 
 function otherConversation(world: ValidationWorld, selfId: string, v: unknown): Checked<string> {

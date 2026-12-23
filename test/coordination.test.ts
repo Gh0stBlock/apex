@@ -48,6 +48,7 @@ describe('Organizer declarations and PR creation evidence',()=>{
     expect(COORDINATION_INSTRUCTIONS).not.toContain('\u2014')
     expect(COORDINATION_INSTRUCTIONS).toContain('relaunch these agents each time I open Apex')
     expect(COORDINATION_INSTRUCTIONS).toContain('list_launch_relaunch_conversations')
+    expect(COORDINATION_INSTRUCTIONS).toContain('manage_routine')
     expect(BROWSER_TOOLS.find(tool=>tool.name==='set_coordinated_pull_requests')?.inputSchema).toMatchObject({required:['conversation_id','pull_requests'],properties:{pull_requests:{maxItems:20}}})
   })
 })

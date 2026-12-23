@@ -303,8 +303,9 @@ export class FakeApex implements ApexPort {
     if (change.action === 'group') c.summary = { ...c.summary, coordinatorId: change.organizerId ?? undefined, ...(change.organizerId ? { pinned: false } : {}) }
     else if (change.action === 'folder') c.summary = { ...c.summary, categoryOverride: change.folder, pinned: false, coordinatorId: undefined }
     else if (change.action === 'autoFolder') { const { categoryOverride: _drop, ...rest } = c.summary; c.summary = rest }
-    else if (change.action === 'pin') c.summary = { ...c.summary, pinned: true, coordinatorId: undefined }
+    else if (change.action === 'pin') c.summary = { ...c.summary, pinned: true, pinnedInFolder: false, coordinatorId: undefined }
     else if (change.action === 'unpin') c.summary = { ...c.summary, pinned: false }
+    else if (change.action === 'pinInFolder' || change.action === 'unpinInFolder') c.summary = { ...c.summary, pinnedInFolder: change.action === 'pinInFolder' }
     else if (change.action === 'archive') c.summary = { ...c.summary, archived: true }
     else if (change.action === 'unarchive') c.summary = { ...c.summary, archived: false }
     else if (change.action === 'rename') c.summary = { ...c.summary, title: change.title }

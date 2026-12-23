@@ -5,10 +5,12 @@ import {conversationTurns} from './process'
 import {pullRequestUrls} from './pullRequests'
 import {isTypedPrompt} from './transcript'
 import {queuedCommandUserEntry} from './pendingMessages'
-import type {ConversationSnapshot,SessionSummary} from './types'
+import type {ConversationSnapshot,Effort,SessionSummary} from './types'
 import {conversationLink} from './conversationLinks'
 
-export interface WorkerStartReceipt {childId:string;payloadHash:string;state:'starting'|'prepared'|'started'|'unconfirmed';createdAt:number;error?:string}
+/** A validated launch waiting for a free worker slot. It leaves the receipt before dispatch, so it can never run twice. */
+export interface WorkerMission {title:string;prompt:string;cwd:string;accountId:string;model:string;effort:Effort}
+export interface WorkerStartReceipt {childId:string;payloadHash:string;state:'queued'|'starting'|'prepared'|'started'|'unconfirmed'|'cancelled';createdAt:number;error?:string;mission?:WorkerMission}
 export const MAX_WORKER_STARTS=64
 export interface ConversationMessageReceipt {targetId:string;payloadHash:string;state:'dispatching'|'delivered'|'submitted'|'unconfirmed';createdAt:number;error?:string}
 export const MAX_CONVERSATION_MESSAGES=1024
@@ -45,9 +47,17 @@ export function savedConversationMessages(value:unknown):Record<string,Conversat
   return savedReceipts(value,MAX_CONVERSATION_MESSAGES,['dispatching','delivered','submitted','unconfirmed'],(item:ConversationMessageReceipt)=>
     validTarget(item.targetId)?{targetId:item.targetId,payloadHash:item.payloadHash,state:item.state==='dispatching'?'unconfirmed' as const:item.state}:undefined)
 }
+function savedMission(value:unknown):WorkerMission|undefined {
+  const item=value as WorkerMission|undefined
+  if(!item || typeof item!=='object' || ![item.title,item.prompt,item.cwd,item.accountId,item.model,item.effort].every(text=>typeof text==='string' && !!text && text.length<=32000))return
+  return {title:item.title,prompt:item.prompt,cwd:item.cwd,accountId:item.accountId,model:item.model,effort:item.effort}
+}
 export function savedWorkerStarts(value:unknown):Record<string,WorkerStartReceipt> {
-  return savedReceipts(value,MAX_WORKER_STARTS,['starting','prepared','started','unconfirmed'],(item:WorkerStartReceipt)=>
-    /^[a-f0-9-]{36}$/i.test(item.childId)?{childId:item.childId,payloadHash:item.payloadHash,state:item.state==='starting'?'unconfirmed' as const:item.state}:undefined)
+  return savedReceipts(value,MAX_WORKER_STARTS,['queued','starting','prepared','started','unconfirmed','cancelled'],(item:WorkerStartReceipt)=>{
+    if(!/^[a-f0-9-]{36}$/i.test(item.childId))return
+    const mission=item.state==='queued'?savedMission(item.mission):undefined
+    return {childId:item.childId,payloadHash:item.payloadHash,...(mission?{mission}:{}),state:item.state==='starting'?'unconfirmed' as const:item.state==='queued' && !mission?'cancelled' as const:item.state}
+  })
 }
 export const orchestrationText=(value:string,max:number)=>value.replace(/\u2014/g,'-').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,' ').slice(0,max)
 const normalize=(text:string)=>text.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase()

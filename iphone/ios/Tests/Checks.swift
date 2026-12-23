@@ -505,6 +505,17 @@ struct Checks {
         check(tree.entries(tree.roots, expanded: [:], defaults: [], selected: grandchild.id, query: "").map(\.id) == [root.id, child.id, grandchild.id, second.id], "opening a nested conversation reveals its ancestors")
         check(tree.entries(tree.roots, expanded: [:], defaults: [], selected: grandchild.id, query: "", closed: [root.id]).count == 1, "manual folding does not immediately reopen the selected group")
         check(tree.entries(tree.roots, expanded: [:], defaults: [root.id], selected: nil, query: "").count == 3, "Mac expansion is the initial state")
+        var pinFirst = tree.roots + [child, second]
+        if let i = pinFirst.firstIndex(where: { $0.id == second.id }) { pinFirst[i].pinnedInFolder = true }
+        check(ConversationGroups(pinFirst).children[root.id]?.map(\.id) == [second.id, child.id], "a conversation pinned in its group comes first")
+        check(Ordering.folderPinnedFirst(pinFirst).first?.id == second.id && Ordering.folderPinnedFirst(tree.roots) == tree.roots, "a conversation pinned in its folder comes first, the rest keeps its order")
+        var pinPrefs: Prefs?
+        Organizing.apply(.unpinInFolder, to: second.id, sessions: &pinFirst, prefs: &pinPrefs)
+        check(pinFirst.allSatisfy { $0.pinnedInFolder != true }, "unpinning from the group shows at once")
+        Organizing.apply(.pinInFolder, to: second.id, sessions: &pinFirst, prefs: &pinPrefs); Organizing.apply(.pin, to: second.id, sessions: &pinFirst, prefs: &pinPrefs)
+        check(pinFirst.contains { $0.id == second.id && $0.pinned && $0.pinnedInFolder != true }, "a global pin replaces the folder pin, as on the Mac")
+        check((OrganizeChange.pinInFolder.wire["action"] as? String) == "pinInFolder", "folder pins use the Mac's action name")
+        check(tree.entries(tree.roots, expanded: [:], defaults: [], selected: nil, query: "DEEP", closedInSearch: [root.id]).map(\.id) == [root.id], "a group folded by hand in search results stays folded")
         check(tree.entries(tree.roots, expanded: [root.id: false], defaults: [root.id], selected: nil, query: "").count == 1, "phone expansion choice overrides the Mac default")
         check(tree.entries(tree.roots, expanded: [root.id: false], defaults: [root.id], selected: grandchild.id, query: "").count == 1, "opening the drawer does not override a saved fold just because its child is selected")
         var pinnedChild = child; pinnedChild.pinned = true
@@ -623,9 +634,15 @@ struct Checks {
         check(!ReadingScroll.shouldRecover(overshoot: 12, idle: true), "a small bounce is left alone")
         let short = ReadingScroll.overshoot(offsetY: -60, contentHeight: 300, containerHeight: 900, insetTop: 60, insetBottom: 90)
         check(short == 0, "a conversation shorter than the screen is not past its end")
-        check(ReadingScroll.shouldStayPinned(wasAtBottom: true, isAtBottom: false, idle: true), "content growing under a pinned reader keeps following")
-        check(!ReadingScroll.shouldStayPinned(wasAtBottom: true, isAtBottom: false, idle: false), "a reader scrolling up is let go")
-        check(!ReadingScroll.shouldStayPinned(wasAtBottom: false, isAtBottom: false, idle: true), "a reader higher up is never pulled down")
+        check(ReadingScroll.shouldStayPinned(wasAtBottom: true, isAtBottom: false, userScrolling: false), "content growing under a pinned reader keeps following")
+        check(!ReadingScroll.shouldStayPinned(wasAtBottom: true, isAtBottom: false, userScrolling: true), "a reader scrolling up is let go")
+        check(!ReadingScroll.shouldStayPinned(wasAtBottom: false, isAtBottom: false, userScrolling: false), "a reader higher up is never pulled down")
+        let turnIds = (1...50).map { "t\($0)" }
+        check(TurnWindow.start(turnIds, anchor: nil) == 38 && TurnWindow.start(["a", "b"], anchor: nil) == 0 && TurnWindow.start([], anchor: "x") == 0, "the newest turns are drawn first")
+        check(TurnWindow.start(["new"] + turnIds, anchor: "t39") == 39, "older turns arriving above do not move the drawn window")
+        check(TurnWindow.revealing(turnIds, anchor: nil) == "t27" && TurnWindow.revealing(turnIds, anchor: "t5") == "t1" && TurnWindow.revealing(turnIds, anchor: "t1") == nil, "earlier turns are drawn a page at a time, down to the first")
+        check(TurnWindow.including("t10", turnIds, anchor: nil) == "t8" && TurnWindow.including("t45", turnIds, anchor: nil) == nil, "a match higher up is drawn before scrolling to it")
+        check(TurnWindow.settled(turnIds, anchor: "t1", following: true) == "t39" && TurnWindow.settled(turnIds, anchor: "t1", following: false) == "t1" && TurnWindow.settled([], anchor: nil, following: true) == nil, "old turns are let go only while following the latest")
 
         let restored = ConversationModel(id: "restored")
         restored.restore(CachedConversation(items: [user("cached", "hello")], status: "idle", outgoing: []))
@@ -792,6 +809,9 @@ struct Checks {
         let folder = [makeSummary("a", last: 1, folder: ""), makeSummary("b", last: 2, folder: ""), makeSummary("c", last: 3, folder: ""), makeSummary("new", last: 9, folder: "")]
         check(Ordering.ordered(folder, ["a", "c", "b"]).map(\.id) == ["new", "a", "c", "b"], "manual order, new conversations first")
         check(Ordering.ordered(folder, nil).map(\.id) == ["new", "c", "b", "a"], "no order: newest first")
+        let held = Dictionary(uniqueKeysWithValues: folder.filter { $0.id != "new" }.map { ($0.id, $0.lastActivityAt) })
+        var busy = folder; for i in busy.indices where busy[i].id == "a" { busy[i].lastActivityAt += 1_000_000 }
+        check(Ordering.ordered(busy, nil).first?.id == "a" && Ordering.ordered(busy, nil, held: held).map(\.id) == ["new", "c", "b", "a"], "an open list keeps its order while a conversation works, new ones first")
         let b2 = decode(Bootstrap.self, #"{"v":1,"epoch":"e","seq":1,"accounts":[],"prefs":{"defaultModel":"m","defaultEffort":"xhigh","defaultMode":"bypassPermissions","recentFolders":[],"conversationOrders":{"active:autre":["a"]}},"sessions":[{"id":"s","provider":"claude","title":"t","folder":"~/x","accountId":null,"pinned":false,"archived":false,"category":"autre","lastActivityAt":1,"status":"idle","heldElsewhere":false,"projectId":"11111111-2222-4333-8444-555555555555","unread":true}],"projects":[{"id":"11111111-2222-4333-8444-555555555555","name":"Garden"}]}"#)
         check(b2?.projects?.first?.name == "Garden" && b2?.sessions?.first?.unread == true && b2?.prefs?.conversationOrders?["active:autre"] == ["a"], "projects, unread and order decode")
 

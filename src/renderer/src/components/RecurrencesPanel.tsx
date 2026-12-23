@@ -4,6 +4,7 @@ import { api, useApp } from '../store'
 import { IconPlus, IconX } from './icons'
 import { useI18n } from '../i18n'
 import type {RoutineCreateResult} from '../../../shared/routines'
+import {RoutinesList} from './RoutinesList'
 const RoutineCreateForm = lazy(async () => ({default: (await import('./RoutineCreateForm')).RoutineCreateForm}))
 
 export function RecurrencesPanel({ close }: { close: () => void }) {
@@ -15,7 +16,7 @@ export function RecurrencesPanel({ close }: { close: () => void }) {
   const [createOpen, setCreateOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<RoutineCreateResult | null>(null)
-  const [tab, setTab] = useState<'cloud' | 'local'>('cloud')
+  const [tab, setTab] = useState<'cloud' | 'local'>(useApp((state) => state.routines.routines.length + state.routines.launch.length > 0) ? 'local' : 'cloud')
   const [local, setLocal] = useState<RecurringTask[]>([])
   const [localError, setLocalError] = useState('')
   const [snapshot, setSnapshot] = useState<RoutineSnapshot | null>(null)
@@ -59,7 +60,6 @@ export function RecurrencesPanel({ close }: { close: () => void }) {
             }} />
         </Suspense>
       </> : <>
-      <p className="muted">{t('Programmations et prochaines exécutions.', 'Schedules and upcoming runs.')}</p>
       <div className="provider-tabs" aria-label={t('Origine des récurrences', 'Routine source')}>
         <button type="button" aria-pressed={tab === 'cloud'} onClick={() => setTab('cloud')}>{t('Cloud', 'Cloud')}</button>
         <button type="button" aria-pressed={tab === 'local'} onClick={() => setTab('local')}>{t('Sur ce Mac', 'On this Mac')}</button>
@@ -74,12 +74,13 @@ export function RecurrencesPanel({ close }: { close: () => void }) {
         </div>
         <p className="small muted">{t('Routines cloud du compte choisi. Les dates affichées utilisent le fuseau de ce Mac.', 'Cloud routines for the selected account. Displayed dates use this Mac’s timezone.')}</p>
         {created && created.routine.accountId === accountId && <div className="notice info routine-created" role="status">{t('Routine créée', 'Routine created')} : {created.routine.name}{created.routine.enabled && created.routine.nextRunAt && <span> · {date(created.routine.nextRunAt, created.timezone)} ({created.timezone})</span>} <button type="button" className="btn small" onClick={() => void api.openExternal(created.url)}>{t('Ouvrir dans Claude ↗', 'Open in Claude ↗')}</button></div>}
-      </> : <p className="small muted">{t('Définitions locales de Claude. Leur présence ne confirme pas qu’une programmation est active ; le planning reste géré dans Claude.', 'Local Claude definitions. Their presence does not confirm an active schedule; scheduling is still managed in Claude.')}</p>}
+      </> : <RoutinesList close={close} />}
+      {tab === 'local' && local.length > 0 && <p className="small muted">{t('Définitions locales de Claude. Leur présence ne confirme pas qu’une programmation est active ; le planning reste géré dans Claude.', 'Local Claude definitions. Their presence does not confirm an active schedule; scheduling is still managed in Claude.')}</p>}
       {tab === 'cloud' && loading ? <div className="routine-loading" role="status" aria-live="polite">
         <p>{t('Lecture des tâches planifiées…', 'Reading scheduled tasks…')}</p>
         <div className="routine-skeleton" /><div className="routine-skeleton" />
       </div> : (tab === 'cloud' ? error : localError) ? <div role="alert" className="recurrences-empty">{tab === 'cloud' ? error : localError}</div>
-        : !tasks.length ? <div className="recurrences-empty">{tab === 'cloud' && !accountId ? t('Choisis un compte Claude connecté', 'Choose a signed-in Claude account') : t('Aucune tâche planifiée trouvée', 'No scheduled tasks found')}</div>
+        : !tasks.length ? tab === 'local' ? null : <div className="recurrences-empty">{!accountId ? t('Choisis un compte Claude connecté', 'Choose a signed-in Claude account') : t('Aucune tâche planifiée trouvée', 'No scheduled tasks found')}</div>
           : <ul className="routine-list">{tasks.map((task) => <li key={task.id} className="routine-card">
             <div className="routine-heading"><h3>{task.name}</h3><span className="pill">{task.enabled === true ? t('Active', 'Enabled') : task.enabled === false ? t('Désactivée', 'Disabled') : t('État non synchronisé', 'Status not synced')}</span></div>
             {task.description && <p className="muted">{task.description}</p>}

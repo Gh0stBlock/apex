@@ -56,6 +56,7 @@ struct RemoteCapabilities: Codable, Sendable {
     var accountRouting: Bool? = nil
     var organize: Bool? = nil
     var conversationManage: Bool? = nil
+    var folderPins: Bool? = nil
     var manageFolders: Bool? = nil
     var deleteConversation: Bool? = nil
     var deltaBootstrap: Bool? = nil

@@ -5,7 +5,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest'
 import {Store} from '../src/main/store'
 import {InterruptedWork} from '../src/main/recovery'
 import {recoveryRecords,RESUME_INTERRUPTED_PROMPT,type RecoveryContext,type RecoveryReasonCode,type RecoveryView} from '../src/shared/recovery'
-import {LaunchRelaunch} from '../src/main/launchRelaunch'
+import {LaunchRelaunch,launchViews} from '../src/main/launchRelaunch'
 import {LAUNCH_RELAUNCH_PROMPT} from '../src/shared/launchRelaunch'
 
 const stores:Store[]=[]
@@ -417,6 +417,18 @@ describe('Relaunch at each Apex launch',()=>{
     expect(launch.unread.mock.calls.map(call=>call[0])).toEqual(['task-1','task-2','task-3'])
   })
 
+  it('tries again once a quota or sign-in problem at launch clears, with a single notice',async()=>{
+    const t=setup();enable(t.store,'task-0','task-1')
+    const blocked=new Map([['task-0','account_limited'],['task-1','archived']]);let checks=0
+    const launch=relauncher(t.store,{blocked:{get:(id:string)=>{if(id==='task-0' && ++checks>3)blocked.delete(id);return blocked.get(id)}} as Map<string,string>})
+    await launch.relaunch.start();expect(launch.send).not.toHaveBeenCalled()
+    await vi.waitFor(()=>expect(launch.send).toHaveBeenCalledTimes(1))
+    expect(launch.send.mock.calls[0][0]).toBe('task-0');expect(launch.notice).toHaveBeenCalledTimes(2)
+    // Resumed by hand meanwhile: nothing left to relaunch hours later.
+    const other=setup();enable(other.store,'task-0');const later=relauncher(other.store,{blocked:new Map([['task-0','account_limited']])})
+    Object.assign((later.relaunch as any).deps,{lastActivity:()=>1_000_000_000+5*60_000});await later.relaunch.start();await new Promise(resolve=>setTimeout(resolve,5));expect(later.send).not.toHaveBeenCalled()
+    expect(launchViews(t.store,id=>id)).toMatchObject([{id:'task-0',health:'ok'},{id:'task-1',health:'bad',note:expect.any(String)}])
+  })
   it('resumes interrupted work through Recovery instead of sending a second prompt',async()=>{
     const t=setup()
     t.setActive(['task-0','task-1']);t.recovery.sync();t.stopAndReopen()

@@ -71,6 +71,8 @@ struct ConversationNavigationRow: View {
                             ProgressView().controlSize(.small).accessibilityLabel(L("Travail en cours", "Work in progress"))
                         } else if unread {
                             Circle().fill(Theme.accent).frame(width: 9, height: 9).accessibilityLabel(L("Non lu", "Unread"))
+                        } else if summary.pinned || summary.pinnedInFolder == true {
+                            Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Theme.sidebarSecondary).accessibilityLabel(L("Épinglée", "Pinned"))
                         }
                     }
                     .frame(width: 20, height: 22)
@@ -139,6 +141,14 @@ struct ConversationNavigationRow: View {
         if store.supportsConversationManage {
             Button { Haptics.selection(); Task { await store.organize(summary.id, [summary.pinned ? .unpin : .pin]) } } label: {
                 Label(summary.pinned ? L("Désépingler", "Unpin") : L("Épingler", "Pin"), systemImage: summary.pinned ? "pin.slash" : "pin")
+            }
+            if store.supportsFolderPins, !summary.pinned {
+                let on = summary.pinnedInFolder == true, grouped = summary.coordinatorId != nil
+                Button { Haptics.selection(); Task { await store.organize(summary.id, [on ? .unpinInFolder : .pinInFolder]) } } label: {
+                    Label(on ? (grouped ? L("Désépingler du groupe", "Unpin from group") : L("Désépingler du dossier", "Unpin from folder"))
+                             : (grouped ? L("Épingler en haut du groupe", "Pin to top of group") : L("Épingler en haut du dossier", "Pin to top of folder")),
+                          systemImage: on ? "pin.slash" : "arrow.up.to.line")
+                }
             }
             if let onRename { Button(action: onRename) { Label(L("Renommer", "Rename"), systemImage: "pencil") } }
         }

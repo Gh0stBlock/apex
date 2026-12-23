@@ -18,6 +18,7 @@ import type {DesignInput, DesignPreset} from '../shared/design'
 import type {RoutineCreateInput, RoutineCreateOptions, RoutineCreateResponse} from '../shared/routines'
 import type {PullRequestSnapshot} from '../shared/pullRequests'
 import type {RecoveryDismissScope,RecoveryResult} from '../shared/recovery'
+import type {ServiceView} from '../shared/localRoutines'
 import type {UpdateView} from '../shared/updates'
 import type {ArtifactNavigation} from '../shared/artifacts'
 import type {DropPlacement} from '../shared/conversationOrder'
@@ -74,6 +75,9 @@ export interface RelaisApi {
   setUnread(id:string,unread:boolean):Promise<void>
   /** Relaunch this conversation every time Apex opens. */
   setLaunchRelaunch(id:string,enabled:boolean):Promise<void>
+  /** The user's switch or Run now, for a routine Apex sends itself. */
+  routineAction(id:string,action:'on'|'off'|'run'):Promise<void>
+  launchdJobs():Promise<ServiceView[]>
   setCoordinator(id:string,organizerId:string|null):Promise<void>
   resolveConversationLink(id:string):Promise<SessionSummary|null>
   copyConversationLink(id:string):Promise<void>

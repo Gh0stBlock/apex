@@ -3,6 +3,7 @@ import type { CollapsedCategories, ConversationFolder,ConversationFolderId } fro
 import type {TokenUsage} from './tokenUsage'
 import type {FastModeAvailability, FastModeStatus} from './fastMode'
 import type {RecoveryView} from './recovery'
+import type {RoutinesView} from './localRoutines'
 import type {UpdateView} from './updates'
 import type {PlanStep} from './progress'
 import type {ConversationOrders} from './conversationOrder'
@@ -365,6 +366,7 @@ export interface BootState {
   eventCursor?:number
   projects?:ApexProject[]
   recovery?:RecoveryView
+  routines?:RoutinesView
   updates?:UpdateView
   githubBridge?:import('./githubBridge').GitHubBridgeSnapshot
   accounts: Account[]
@@ -409,6 +411,7 @@ export type RelaisEvent = (
   | {type:'unread';sessionId:string;unread:boolean}
   | {type:'updates';view:UpdateView}
   | {type:'recovery';view:RecoveryView}
+  | {type:'routines';view:RoutinesView}
   | {type:'cloud-tasks';sessionId:string;snapshot:import('./cloudTasks').CloudTaskSnapshot}
   | {type:'github-bridge';snapshot:import('./githubBridge').GitHubBridgeSnapshot}
   | {type:'test-wallet';wallet?:TestWalletInfo;error?:string}

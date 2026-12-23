@@ -472,7 +472,7 @@ export class RemoteCore {
     const apex = this.o.apex
     return {
       conversationMedia: true, accountRouting: true, deltaBootstrap: true, conditionalConv: true, draftDelta: true, fundingEvents: true,
-      organize: typeof apex.organize === 'function', conversationManage: typeof apex.organize === 'function',
+      organize: typeof apex.organize === 'function', conversationManage: typeof apex.organize === 'function', folderPins: typeof apex.organize === 'function',
       manageFolders: typeof apex.manageFolder === 'function', deleteConversation: typeof apex.remove === 'function',
       fundingApprovals: apex.fundingAvailable?.() === true,
       aiSearch: typeof apex.aiSearch === 'function', textSearch: typeof apex.textSearch === 'function',

@@ -24,6 +24,8 @@ enum OrganizeChange: Equatable, Sendable {
     case autoFolder
     case pin
     case unpin
+    case pinInFolder
+    case unpinInFolder
     case archive
     case unarchive
     case rename(String)
@@ -38,6 +40,8 @@ enum OrganizeChange: Equatable, Sendable {
         case .autoFolder: return ["action": "autoFolder"]
         case .pin: return ["action": "pin"]
         case .unpin: return ["action": "unpin"]
+        case .pinInFolder: return ["action": "pinInFolder"]
+        case .unpinInFolder: return ["action": "unpinInFolder"]
         case .archive: return ["action": "archive"]
         case .unarchive: return ["action": "unarchive"]
         case .rename(let title): return ["action": "rename", "title": title]
@@ -160,9 +164,12 @@ enum Organizing {
             sessions[i].folderId = nil
         case .pin:
             sessions[i].pinned = true
+            sessions[i].pinnedInFolder = nil
             sessions[i].coordinatorId = nil
         case .unpin:
             sessions[i].pinned = false
+        case .pinInFolder, .unpinInFolder:
+            sessions[i].pinnedInFolder = change == .pinInFolder ? true : nil
         case .archive:
             sessions[i].archived = true
         case .unarchive:

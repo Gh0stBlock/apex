@@ -19,6 +19,7 @@ import type { ApexProject } from '../../shared/projects'
 import { routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
 import { RECENT_CONVERSATION_DWELL_MS, recentConversationIds, rememberRecentConversation } from '../../shared/recentConversations'
 import type { RecoveryView } from '../../shared/recovery'
+import { EMPTY_ROUTINES, type RoutinesView } from '../../shared/localRoutines'
 import {
   DEFAULT_EFFORT, DEFAULT_MODE, DEFAULT_MODEL, isApiAccount, providerOf,
   type Account, type AccountRouting, type BackgroundWorkState, type BrowserState, type Effort,
@@ -43,6 +44,7 @@ export interface AppState {
   activityOpen: boolean; setupOpen: boolean
   backgrounds: Record<string, BackgroundWorkState>; stopping: Record<string, InterruptScope>
   projects: ApexProject[]; workspace: 'conversations' | 'projects'; activeProjectId: string | null; projectHome: boolean
+  routines: RoutinesView
   recovery: RecoveryView; updates: UpdateView | null; githubBridge: GitHubBridgeSnapshot
   booted: boolean; bootError: string | null; accounts: Account[]; prefs: Prefs; sessions: SessionSummary[]
   claudeVersion: string | null; dataDir: string; commonRulesPath: string
@@ -83,6 +85,7 @@ const accountById = (accounts: Account[], id: string | null | undefined) => acco
 let state: AppState = {
   activityOpen: false, setupOpen: false, backgrounds: {}, stopping: {},
   projects: [], workspace: 'conversations', activeProjectId: null, projectHome: false,
+  routines: EMPTY_ROUTINES,
   recovery: { conversations: [], resuming: false }, updates: null, githubBridge: EMPTY_GITHUB_BRIDGE_SNAPSHOT,
   booted: false, bootError: null, accounts: [],
   prefs: { defaultModel: DEFAULT_MODEL, defaultEffort: DEFAULT_EFFORT, defaultMode: DEFAULT_MODE, recentCwds: [], autoSwitch: false, guardConnectors: true },
@@ -248,6 +251,7 @@ function onEvent(e: RelaisEvent): void {
     case 'unread': set(s => ({ unread: { ...s.unread, [e.sessionId]: e.unread }, attentionErrors: e.unread ? s.attentionErrors : { ...s.attentionErrors, [e.sessionId]: false } })); break
     case 'updates': set({ updates: e.view }); break
     case 'recovery': set({ recovery: e.view }); break
+    case 'routines': set({ routines: e.view }); break
     case 'github-bridge': set({ githubBridge: e.snapshot }); break
     case 'test-wallet': set({ testWallet: e.wallet, testWalletError: e.error }); break
     case 'vault': set(s => ({ vaultCount: e.count, vaultRevision: s.vaultRevision + 1 })); break
@@ -379,6 +383,7 @@ async function doBoot(): Promise<void> {
     }, b.accounts, b.projects ?? [], b.prefs.customFolders, b.prefs.antigravityDefaultMode ?? b.prefs.defaultMode)
     set({
       booted: true, bootError: null, accountsOpen: false, setupOpen: !b.prefs.setupCompleted,
+      routines: b.routines ?? EMPTY_ROUTINES,
       recovery: b.recovery ?? { conversations: [], resuming: false }, updates: b.updates ?? null,
       githubBridge: b.githubBridge ?? EMPTY_GITHUB_BRIDGE_SNAPSHOT,
       accounts: b.accounts, prefs: b.prefs, sessions: b.sessions, projects: b.projects ?? [], ...sessionMaps(b.sessions),

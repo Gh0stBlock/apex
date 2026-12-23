@@ -1,3 +1,4 @@
+import { Engines } from '../src/main/engines'
 import { EventEmitter } from 'node:events'
 import { appendFileSync,mkdtempSync,renameSync,statSync,writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -1062,9 +1063,14 @@ describe('SessionManager', () => {
     await t.sm.send('s1', 'Do not burn reserve')
     expect(t.procs).toHaveLength(0)
     expect(pauses).toHaveLength(1)
+    // Routines ask the same question before sending, so their prompt is never parked.
+    const reserved = () => Engines.prototype.reserved.call({ summary: () => ({ accountId: t.store.session('s1').accountId ?? 'a', model: 'opus' }), deps: { store: t.store, accounts: { get: (id: string) => t.store.account(id), list: () => t.store.state.accounts } } } as any, 's1')
+    expect(reserved()).toBe(true)
+    t.store.state.prefs.autoSwitch = false; expect(reserved()).toBe(false); t.store.state.prefs.autoSwitch = true
     expect(pauses[0]).toMatchObject({ id: 's1', provider: 'claude', accountId: 'a', reason: 'reserve', pendingPrompt: 'Do not burn reserve', dueAt: future * 1000 })
     // If B drops under reserve, pre-send automatically rotates to B and sends.
     t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.4, resetsAt: future + 600 }, sevenDay: { utilization: 0.4, resetsAt: future + 86400 } } })
+    expect(reserved()).toBe(false)
     await t.sm.send('s1', 'Now run on B')
     expect(t.store.session('s1').accountId).toBe('b')
     expect(t.procs).toHaveLength(1)

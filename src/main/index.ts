@@ -41,7 +41,7 @@ import { ImageStore, validateImages } from './images'
 import type { WalletFunding, FundingRequest } from './walletFunding'
 import { fundingNetworks } from './walletNetworks'
 import {FundingApprovals} from './fundingApprovals'
-import {fundingDetail,fundingText,type ConversationNotificationKind} from './notificationText'
+import {doneText,fundingDetail,fundingText,type ConversationNotificationKind} from './notificationText'
 import { RemoteController, type RemoteView } from './remote'
 import { newConversationCwd } from './conversationCwd'
 import {designBrief, isDesignPreset, type DesignInput, type DesignPreset} from '../shared/design'
@@ -53,9 +53,11 @@ import {GitHubBridge,attachmentOpenMode} from './githubBridge'
 import {extractAssistantReplyText, type GitHubBridgeAcceptInput, type GitHubBridgeAttachment, type GitHubBridgeAttachmentInput, type GitHubBridgeAttachRoomInput, type GitHubBridgeConfigInput, type GitHubBridgeCreateInput, type GitHubBridgeOpenThreadInput, type GitHubBridgeQuickCreateInput, type GitHubBridgeUpdateInput} from '../shared/githubBridge'
 import {itemReferenceTexts} from '../shared/pullRequests'
 import {QuotaResumes} from './quotaResumes'
-import {LimitManager} from './limitManager'
+import {LimitManager,type ReservePauseInput} from './limitManager'
 import {InterruptedWork} from './recovery'
-import {LaunchRelaunch,setLaunchRelaunch} from './launchRelaunch'
+import {LaunchRelaunch,launchViews,setLaunchRelaunch} from './launchRelaunch'
+import {LocalRoutines} from './localRoutines'
+import {launchdJobs} from './launchdJobs'
 import type {RecoveryReasonCode} from '../shared/recovery'
 import {isApiAccount,isAppearance,usageLimited,type Appearance} from '../shared/types'
 import {LocalUpdates} from './updates'
@@ -72,7 +74,7 @@ import {FileAttachments} from './fileAttachments'
 import type {MessageFile} from '../shared/fileAttachments'
 import {execFile,spawn} from 'node:child_process'
 import { ensureWatchdog, HEARTBEAT_FILE, MainHeartbeat, takeWatchdogRestart, WATCHDOG_LABEL, WATCHDOG_TICK } from './watchdog'
-import type {ConversationOpenOptions} from '../shared/history'
+import {MAX_HISTORY_ITEMS,type ConversationOpenOptions} from '../shared/history'
 import type {ProjectInput} from '../shared/projects'
 import {PullRequestOrigins} from './pullRequestOrigins'
 import {Coordination} from './coordination'
@@ -304,7 +306,7 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
     const {result,received}=antigravity.inbox(args.conversation_id,args.offset)
     return {...toolJson(result),[onToolResultSent]:received}
   }
-  if(['list_conversations','list_conversation_folders','create_conversation_folder','search_conversations','group_conversations','ungroup_conversations','move_conversations','list_grouped_conversations','read_grouped_conversation','read_conversation','send_conversation_message','manage_conversation','set_conversation_launch_relaunch','list_launch_relaunch_conversations','delete_conversation','get_conversation_options','schedule_conversation_resume','configure_conversation','create_grouped_conversation'].includes(name)) {
+  if(['list_conversations','list_conversation_folders','create_conversation_folder','search_conversations','group_conversations','ungroup_conversations','move_conversations','list_grouped_conversations','read_grouped_conversation','read_conversation','send_conversation_message','manage_conversation','set_conversation_launch_relaunch','list_launch_relaunch_conversations','manage_routine','delete_conversation','get_conversation_options','schedule_conversation_resume','configure_conversation','create_grouped_conversation'].includes(name)) {
     if(!orchestration)throw new Error('Orchestration indisponible.')
     const valid=()=>!quitting && !signal.aborted && (!scope.accountId || engines.summary(args.conversation_id)?.accountId===scope.accountId)
     let result:unknown
@@ -323,6 +325,7 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
       case 'manage_conversation':result=orchestration.manage(args.conversation_id,args.target_id,args.action,args.relative_id,valid);break
       case 'set_conversation_launch_relaunch':result=orchestration.setLaunchRelaunch(args.conversation_id,args,valid);break
       case 'list_launch_relaunch_conversations':result=orchestration.launchRelaunchList(args.conversation_id,valid);break
+      case 'manage_routine':result=orchestration.manageRoutine(args.conversation_id,args,valid);break
       case 'delete_conversation':result=await orchestration.deleteConversation(args.conversation_id,args.target_id,args.request_id,valid);break
       case 'get_conversation_options':{
         let refreshError=false
@@ -414,7 +417,7 @@ function emit(e: RelaisEvent): void {
     recovery?.completed(id)
     if(!quitting)void (orchestration?.settleSelfRoute(id) ?? Promise.resolve()).then(()=>flushHeldMail(id)).catch(error=>emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'error',text:String(error)}]}}))
   }
-  if(e.type==='session-removed') { recovery?.forget(e.sessionId); limitManager?.cancel(e.sessionId, false); pendingHeldMail.delete(e.sessionId) }
+  if(e.type==='session-removed') { recovery?.forget(e.sessionId); limitManager?.cancel(e.sessionId, false); pendingHeldMail.delete(e.sessionId); routines.forget(e.sessionId) }
   // Extracted once per items event, only if an observer needs it; no observer modifies it.
   let referenceTexts:string[]|undefined
   if (e.type==='session' && e.event.type==='items') pullRequests?.observe(e.sessionId,referenceTexts ??= itemReferenceTexts(e.event.patches))
@@ -523,7 +526,7 @@ const sessions: SessionManager = new SessionManager({
   resolveBin: preparedClaudeBin,
   browserMcp: (id, accountId) => browserMcp.claudeConfig(id, accountId),
   onPoolExhausted:failure=>engines.afterClaudeExhaustion(failure),
-  onReservePause:input=>{ limitManager?.pause(input) },
+  onReservePause:pauseForQuota,
   onCancelLimitPause:id=>{ limitManager?.cancel(id) },
   projectContext:workspaceContext,
   fileContext:files=>attachments.context(files),
@@ -540,8 +543,16 @@ function showConversation(id:string):void {
   emit({type:'open-session',sessionId:id})
 }
 
+function pauseForQuota(input: ReservePauseInput): void {
+  // Parked, a routine prompt would leave hours later without any of its checks. It stays due instead.
+  if (input.reason === 'reserve' && input.pendingPrompt && routines.sending(input.id)) throw new Error('Quota en réserve.')
+  limitManager?.pause(input)
+}
+
 function notifyConversation(sessionId: string, title: string, body: string, kind: ConversationNotificationKind): void {
-  if (focusedOn(sessionId)) return
+  // Dozens of normal routine results a day would bury the rest. Errors, daily routines and later replies still notify.
+  const quiet = kind === 'result' && body.startsWith(doneText()) && routines.quiet(sessionId)
+  if (quiet || focusedOn(sessionId)) return
   remote?.pushNotify(sessionId, title, body, kind)
   if (!Notification.isSupported()) return
   const n = new Notification({ title, body })
@@ -624,7 +635,7 @@ const antigravity = new Antigravity({
   guardConnectors:()=>store.state.prefs.guardConnectors!==false
 })
 accounts.antigravity = antigravity
-const engines: Engines = new Engines({ mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:input=>{limitManager?.pause(input)},onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true })
+const engines: Engines = new Engines({ mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true })
 summariesSource=engines
 const quotaResumes=new QuotaResumes({store,summary:id=>engines.summary(id),pending:id=>engines.hasPendingRequests(id),
   lastUser:async id=>(await engines.snapshot(id,{limit:128})).items.findLast(item=>item.kind==='user')?.id ?? null,
@@ -691,17 +702,26 @@ async function sendOrganizedMessage(id: string, text: string, valid: () => boole
       buttons:english?['Cancel','Send using API credits']:['Annuler','Envoyer sur ce compte API']})
     if (result.response!==1) throw new Error('Envoi API annulé.')
   }
+  // Decided now: the switch this send may trigger itself writes `manual` routing.
+  const mayRotate = store.session(id).accountRouting === 'auto' || (store.session(id).accountRouting !== 'manual' && store.state.prefs.autoSwitch)
   const sameRoute = () => {
     const current = engines.summary(id)
     const curAcc = accounts.get(current?.accountId)
     const canAutoRotate = !isApiAccount(account) && !isApiAccount(curAcc) && !!curAcc?.loggedIn
-      && (current?.provider ?? 'claude') === (initial?.provider ?? 'claude')
-      && (store.session(id).accountRouting === 'auto' || (store.session(id).accountRouting !== 'manual' && store.state.prefs.autoSwitch))
+      && (current?.provider ?? 'claude') === (initial?.provider ?? 'claude') && mayRotate
     return valid() && !!current && !!initial && (current.accountId === initial.accountId || canAutoRotate) && current.model === initial.model
   }
   await engines.send(id,text,[],[],sameRoute,true)
 }
-orchestration=new Orchestration({store,show:showConversation,unread:setConversationUnread,
+const routines=new LocalRoutines({path:join(store.dir,'routines.json'),english:()=>store.state.prefs.language==='en',summary:id=>engines.summary(id),deleted:id=>!!store.session(id).deleted,
+  locked:id=>{const record=store.session(id);return !!record.apexChat || record.locked===true},apiBilled:id=>isApiAccount(accounts.get(engines.summary(id)?.accountId)),
+  rank:summary=>permissionRank(summary.permissionMode ?? defaultAccountMode(accounts.get(summary.accountId),store.state.prefs)),
+  held:id=>engines.hasPendingRequests(id) || !!store.session(id).preparedMission,unavailable:id=>conversationUnavailable(id,true),reserved:id=>engines.reserved(id),online:()=>net.isOnline(),
+  items:async id=>(await engines.snapshot(id,{limit:MAX_HISTORY_ITEMS})).items,send:sendOrganizedMessage,
+  recoveryPhase:id=>recovery?.phase(id),recoveryBusy:()=>!!recovery?.busy,resumeRecovery:async id=>recovery?.resume([id]),
+  launch:()=>launchViews(store,id=>engines.summary(id)?.title),notify:(id,title,body)=>notifyConversation(id,title,body,'attention'),
+  changed:view=>emit({type:'routines',view}),alive:()=>!quitting})
+orchestration=new Orchestration({store,routines,routineNotice:(id,text)=>savedNotice(id,'info',text),show:showConversation,unread:setConversationUnread,
   confirmDelete:(target,source,valid)=>confirmConversationRemoval(target.id,win,source.title,valid),
   remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>journal.readAsync(id),searchText:id=>[...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n'),snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:(input,prompt,valid,organizerAccountId)=>engines.start(input,prompt,[],[],valid,organizerAccountId),send:sendOrganizedMessage,deliverHeld:(id,key,source,text)=>{
   const note=mailbox.deliver(id,key,source,text)
@@ -711,7 +731,7 @@ orchestration=new Orchestration({store,show:showConversation,unread:setConversat
   const title=clean(source.title)
   const labels=[patch.accountId?`compte ${clean(accounts.get(patch.accountId)?.label ?? patch.accountId)}`:'',patch.model?`modèle ${patch.model}`:'',patch.effort?`effort ${patch.effort}`:'',patch.fastMode===undefined?'':patch.fastMode?'mode rapide activé':'mode rapide désactivé'].filter(Boolean)
   emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'info',text:`Réglages modifiés par « ${title} » : ${labels.join(', ')}.`}]}})
-},prefsChanged:()=>emitPrefs(),changed:catalogChanged,
+},queueNotice:(id,tone,text)=>emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone,text}]}}),prefsChanged:()=>emitPrefs(),changed:catalogChanged,
   unattended:id=>!!githubBridge?.isUnattendedTurn(id),protectedDirs:()=>[...appSecretDirs(),join(app.getPath('userData'),'remote')],
   confirmMetered:async(target,source,change,valid)=>{
     // Same native consent as an API-billed send (sendOrganizedMessage): paid usage is never enabled silently.
@@ -735,14 +755,18 @@ const updates=new LocalUpdates({dir:join(store.dir,'updates'),currentVersion:app
   return (await messageBox(win,options)).response===1
 },quit:()=>app.quit(),changed:view=>emit({type:'updates',view})})
 recovery=new InterruptedWork({store,active:()=>engines.workingConversations(),context:id=>engines.recoveryContext(id),isArchived:id=>engines.summary(id)?.archived===true,send:(id,prompt,valid,interactive,messageId)=>engines.send(id,prompt,[],[],valid,false,interactive,messageId),changed:view=>emit({type:'recovery',view}),unavailable:conversationUnavailable})
-/** Why a conversation cannot be resumed or relaunched automatically right now (Recovery and launch relaunch). */
-function conversationUnavailable(id:string):{code:RecoveryReasonCode}|undefined {
+/**
+ * Why a conversation cannot be resumed or relaunched automatically right now (Recovery and launch relaunch).
+ * `sending`: a new prompt may move a Google conversation to a free account, which a Recovery resume cannot.
+ */
+function conversationUnavailable(id:string,sending=false):{code:RecoveryReasonCode}|undefined {
   const summary=engines.summary(id),account=accounts.get(summary?.accountId)
   if(!summary) return {code:'missing_session'}
   if(!account?.loggedIn) return {code:'account_signed_out'}
   if(usageLimited(account.usage)) {
     const canSwitch=summary.accountRouting==='auto' || (summary.accountRouting!=='manual' && store.state.prefs.autoSwitch)
-    const alternative=providerOf(account)==='claude' && canSwitch && (accounts.alternative(account.id,undefined,summary.model ?? '') || (store.state.prefs.autoSwitch && store.state.prefs.fallbackToChatGPT===true && accounts.list().some(candidate=>providerOf(candidate)==='codex' && candidate.loggedIn && !usageLimited(candidate.usage))))
+    // With background work running, the engine keeps its account: the prompt would go to the exhausted one.
+    const alternative=sending && providerOf(account)==='antigravity' && canSwitch && !antigravity.busyIds().includes(id) ? accounts.alternative(account.id,undefined,summary.model ?? '') : providerOf(account)==='claude' && canSwitch && (accounts.alternative(account.id,undefined,summary.model ?? '') || (store.state.prefs.autoSwitch && store.state.prefs.fallbackToChatGPT===true && accounts.list().some(candidate=>providerOf(candidate)==='codex' && candidate.loggedIn && !usageLimited(candidate.usage))))
     if(!alternative) return {code:'account_limited'}
   }
   if(summary.heldElsewhere) return {code:'held_elsewhere'}
@@ -755,27 +779,28 @@ function conversationUnavailable(id:string):{code:RecoveryReasonCode}|undefined 
  * launch relaunches (which wait for this batch). API-billed accounts stay in Interrupted for a person.
  */
 const AFTER_UPDATE_RESUME_DELAY_MS=1500
-let afterUpdateChecked=false
-function resumeAfterUpdate():void {
-  if(afterUpdateChecked)return
-  afterUpdateChecked=true
-  setTimeout(()=>{
+let afterUpdate:Promise<unknown>|undefined
+/** Settles once the interrupted conversations were sent their resume, or when there is none. */
+function resumeAfterUpdate():Promise<unknown> {
+  return afterUpdate ??= new Promise(resolve=>setTimeout(resolve,AFTER_UPDATE_RESUME_DELAY_MS)).then(()=>{
     if(quitting)return
     const beat=previousHeartbeat()
-    void recovery?.resumeAfterUpdate(id=>!isApiAccount(accounts.get(engines.summary(id)?.accountId)),beat?.state==='updating'?beat.at:undefined)?.catch(()=>undefined)
-  },AFTER_UPDATE_RESUME_DELAY_MS)
+    return recovery?.resumeAfterUpdate(id=>!isApiAccount(accounts.get(engines.summary(id)?.accountId)),beat?.state==='updating'?beat.at:undefined)
+  }).catch(()=>undefined)
+}
+/** Google conversations keep it across reopening; the other engines own their history, so it shows in the open thread only. */
+function savedNotice(id:string,tone:'info'|'warn',text:string):void {
+  const notice:ItemPatch={id:`n-${randomUUID()}`,kind:'notice',tone,text}
+  if(store.session(id).provider==='antigravity')journal.append(id,[notice])
+  emit({type:'session',sessionId:id,event:{type:'items',patches:[notice]}})
 }
 const launchRelaunch=new LaunchRelaunch({store,unavailable:conversationUnavailable,
   apiBilled:id=>isApiAccount(accounts.get(engines.summary(id)?.accountId)),
   recoveryPhase:id=>recovery?.phase(id),recoveryBusy:()=>!!recovery?.busy,
   resumeRecovery:ids=>recovery?recovery.resume(ids):Promise.reject(Error('Recovery unavailable.')),
   send:sendOrganizedMessage,
-  notice:(id,text)=>{
-    const notice:ItemPatch={id:`n-${randomUUID()}`,kind:'notice',tone:'warn',text}
-    if(store.session(id).provider==='antigravity')journal.append(id,[notice])
-    emit({type:'session',sessionId:id,event:{type:'items',patches:[notice]}})
-  },
-  unread:id=>setConversationUnread(id,true),changed:catalogChanged,alive:()=>!quitting})
+  notice:(id,text)=>savedNotice(id,'warn',text),lastActivity:id=>engines.summary(id)?.lastActivityAt,
+  unread:id=>setConversationUnread(id,true),changed:()=>{catalogChanged();routines.publish()},alive:()=>!quitting})
 function conversationReferenceSource(id:string) {
   const summary=engines.summary(id)
   if (!summary) return undefined
@@ -1038,7 +1063,10 @@ remote = new RemoteController({
       case 'group': return coordination!.place(id, change.organizerId)
       case 'pin': case 'unpin':
         if (change.action === 'pin' && target.coordinatorId) coordination!.place(id, null)
-        store.patchSession(id, { pinned: change.action === 'pin' }); catalogChanged(); return
+        store.patchSession(id, change.action === 'pin' ? { pinned: true, pinnedInFolder: false } : { pinned: false }); catalogChanged(); return
+      // Pinned at the top of its folder or group: it stays where it is.
+      case 'pinInFolder': case 'unpinInFolder':
+        store.patchSession(id, { pinnedInFolder: change.action === 'pinInFolder' }); catalogChanged(); return
       case 'archive': case 'unarchive':
         store.patchSession(id, { archived: change.action === 'archive' }); catalogChanged(); return
       case 'rename':
@@ -1198,7 +1226,7 @@ handle('boot', async (): Promise<BootState> => {
   await accounts.bootstrap()
   await codexAccounts.bootstrap()
   await rescan(true)
-  if(!quitting){quotaResumes.start();void launchRelaunch.start();resumeAfterUpdate()}
+  if(!quitting){quotaResumes.start();orchestration?.resumeQueue();void Promise.race([Promise.all([launchRelaunch.start(),resumeAfterUpdate()]),new Promise(resolve=>setTimeout(resolve,5*60_000))]).then(()=>routines.start())}
   try { writeFileSync(join(store.dir, 'runtime', 'health.json'), JSON.stringify({pid: process.pid, version: app.getVersion(), uiBootAt: new Date().toISOString()}), {mode: 0o600}) }
   catch { /* Optional local diagnostics must not prevent the UI from opening. */ }
   void accounts.refreshAllUsage()
@@ -1213,6 +1241,7 @@ handle('boot', async (): Promise<BootState> => {
     eventCursor,
     projects:projects!.list(),
     recovery:recovery!.view(),
+    routines:routines.view(),
     updates:updateView,
     githubBridge:githubBridge!.snapshot(),
     accounts: accounts.views(),
@@ -1272,6 +1301,13 @@ handle('sessions:launchRelaunch',(id:string,enabled:boolean)=>{
   setLaunchRelaunch(store,[id],enabled===true)
   catalogChanged()
 })
+handle('routines:action',(id:unknown,action:unknown)=>{
+  const checked=idArg(id,'Routine invalide.')
+  if(action==='run')routines.runNow(checked)
+  else if(action==='on' || action==='off')routines.toggle(checked,action==='on')
+  else throw Error('Action de routine invalide.')
+})
+handle('routines:services',()=>launchdJobs(store.state.prefs.language==='en'))
 handle('projects:create',(input:ProjectInput)=>projects!.create(input))
 handle('projects:update',(id:string,input:ProjectInput,revision:number)=>projects!.update(id,input,revision))
 handle('projects:remove',(id:string)=>projects!.remove(id))
@@ -2155,6 +2191,7 @@ app.on('before-quit', (e) => {
 function shutDown(): void {
   if (quitting) return
   quitting = true
+  routines.dispose()
   if (watchdogTimer) { clearInterval(watchdogTimer); watchdogTimer = null }
   heartbeat?.stop(updates.hasPendingInstall() ? 'updating' : 'stopped')
   heartbeat = null
@@ -2162,6 +2199,7 @@ function shutDown(): void {
   runtimes.dispose()
   updateRuntimes.dispose()
   quotaResumes.dispose()
+  orchestration?.dispose()
   limitManager?.dispose()
   githubBridge?.dispose()
   recovery?.prepareQuit(updates.pendingInstallVersion())

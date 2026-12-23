@@ -209,9 +209,16 @@ struct CustomFolder: Codable, Hashable, Identifiable, Sendable {
 struct Project: Codable, Hashable, Identifiable, Sendable { var id, name: String; var folder: String? }
 
 enum Ordering {
+    /// The Mac's `folderPinnedFirst`: pinned in their folder or group first, each part keeping its order.
+    static func folderPinnedFirst(_ list: [Summary]) -> [Summary] {
+        list.contains { $0.pinnedInFolder == true } ? list.filter { $0.pinnedInFolder == true } + list.filter { $0.pinnedInFolder != true } : list
+    }
+
     /// The Mac's `orderedConversations`: unplaced conversations first (newest first), then manual order.
-    static func ordered(_ list: [Summary], _ order: [String]?) -> [Summary] {
-        let recent = list.sorted { $0.lastActivityAt > $1.lastActivityAt }
+    /// `held`: activity times when the list opened. Rows keep their places while it is open, so a busy
+    /// group never slides under the finger; conversations it does not know use their own time.
+    static func ordered(_ list: [Summary], _ order: [String]?, held: [String: Double] = [:]) -> [Summary] {
+        let recent = list.sorted { (held[$0.id] ?? $0.lastActivityAt) > (held[$1.id] ?? $1.lastActivityAt) }
         guard let order, !order.isEmpty else { return recent }
         var rank: [String: Int] = [:]
         for (i, id) in order.enumerated() where rank[id] == nil { rank[id] = i }
@@ -340,6 +347,8 @@ struct Summary: Codable, Hashable, Identifiable, Sendable {
     var coordinatorId: String?
     var createdAt: Double?
     var activity: NavigationActivity?
+    /// Pinned at the top of its folder or group (`pinned` is the global Pinned section).
+    var pinnedInFolder: Bool? = nil
 
     var isActive: Bool { status == "running" || status == "waiting" || status == "starting" }
 }

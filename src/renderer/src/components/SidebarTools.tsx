@@ -1,6 +1,7 @@
 import {useId, useRef, type ReactNode} from 'react'
 import {SIDEBAR_SHORTCUTS, type SidebarShortcut} from '../../../shared/sidebarShortcuts'
 import {isModuleEnabled} from '../../../shared/modules'
+import {routinesNeedingUser} from '../../../shared/localRoutines'
 import {api, toast, useApp} from '../store'
 import {useI18n} from '../i18n'
 import {IconClock, IconDocument, IconDots, IconPin, IconWallet} from './icons'
@@ -12,6 +13,8 @@ export function SidebarTools({onSchedule, children}:{onSchedule:()=>void; childr
   const walletEnabled=useApp(state=>isModuleEnabled(state.prefs,'testWallet'))
   const wallet=useApp(state=>state.testWallet)
   const walletError=useApp(state=>state.testWalletError)
+  const needed=useApp(state=>routinesNeedingUser(state.routines))
+  const badge=needed>0 && <span className="routines-badge" aria-label={t(`${needed} routine(s) à vérifier`,`${needed} routine(s) to check`)}>{needed}</span>
   const panel=useRef<HTMLDivElement>(null), trigger=useRef<HTMLButtonElement>(null)
   const drag=useRef<SidebarShortcut|null>(null)
   const id=useId()
@@ -31,7 +34,7 @@ export function SidebarTools({onSchedule, children}:{onSchedule:()=>void; childr
   }
   return <>
     <button type="button" ref={trigger} className="sidebar-tools-toggle" popoverTarget={id} aria-haspopup="dialog" aria-label={t('Outils','Tools')} title={t('Outils','Tools')}>
-      <IconDots aria-hidden="true"/><span>{t('Outils','Tools')}</span>
+      <IconDots aria-hidden="true"/><span>{t('Outils','Tools')}</span>{badge}
     </button>
     <div id={id} ref={panel} popover="auto" className="sidebar-tools-popover" role="dialog" aria-label={t('Outils','Tools')}
       onToggle={event=>{if(event.newState==='open')panel.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({preventScroll:true})}}
@@ -44,7 +47,7 @@ export function SidebarTools({onSchedule, children}:{onSchedule:()=>void; childr
         return <div key={key} className="sidebar-tool-row">
           {key==='wallet'?<TestWallet/>:
             <button type="button" className={`sidebar-tool ${key==='scheduled'?'scheduled-navigation':'artifacts-navigation'}`} onClick={()=>{close();open()}}>
-              <Icon aria-hidden="true"/><span>{label}</span>
+              <Icon aria-hidden="true"/><span>{label}</span>{key==='scheduled' && badge}
             </button>}
           {(key!=='wallet' || wallet) && <button type="button" className="sidebar-tool-pin" aria-label={pinLabel} aria-pressed={selected} title={pinLabel}
             onClick={()=>save(selected?pinned.filter(item=>item!==key):[...pinned,key])}><IconPin width={13} height={13} aria-hidden="true"/></button>}
@@ -66,7 +69,7 @@ export function SidebarTools({onSchedule, children}:{onSchedule:()=>void; childr
           const target=visible[index+(event.key==='ArrowLeft'?-1:1)]
           if(target)move(key,target)
         }}>
-        <Icon width={14} height={14} aria-hidden="true"/><span>{label}</span>
+        <Icon width={14} height={14} aria-hidden="true"/><span>{label}</span>{key==='scheduled' && badge}
       </button>
     })}</div>}
   </>

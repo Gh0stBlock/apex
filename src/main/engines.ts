@@ -313,6 +313,18 @@ export class Engines {
     return {state,pool:providerReserveStatus(this.deps.accounts.list(),'antigravity',model,{preferredId:account.id})}
   }
 
+  /** A send now would only be parked until the quota reserve reopens. Same rule as the two sends that park (here and in sessions.ts). */
+  reserved(id:string):boolean {
+    const summary=this.summary(id),account=this.deps.accounts.get(summary?.accountId ?? undefined),provider=providerOf(account)
+    if(!summary || !account || !supportsAutoRouting(provider))return false
+    const routing=this.deps.store.session(id).accountRouting,model=summary.model ?? ''
+    if(routing==='manual' || (routing!=='auto' && !this.deps.store.state.prefs.autoSwitch))return false
+    const {tier}=accountReserveState(account,model)
+    if(tier==='overage' || (routing!=='auto' && tier!=='reserve' && tier!=='blocked'))return false
+    const pool=providerReserveStatus(this.deps.accounts.list(),provider,model,{preferredId:account.id})
+    return !pool.available && pool.allConstrained
+  }
+
   /** Every Google account is in its reserve: the send waits, and resumes by itself once credits reopen. */
   private pauseGoogleSend(id:string,accountId:string,model:string,text:string,{state,pool}:{state:AccountRouteCandidate;pool:ProviderReserveStatus}):void {
     const window=pool.reserveWindow ?? state.reserveWindow

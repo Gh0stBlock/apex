@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// Memoizes the O(N) grouped sidebar snapshot outside SwiftUI state so toggling folders, expanding
 /// groups, paging "Show more", or reopening an unchanged drawer never rebuilds the 1,000+ node tree.
 private final class DrawerGroupCache {
-    struct Key: Equatable { var sessionsVersion: UInt64; var prefs: Prefs?; var archived: Bool; var query: String }
+    struct Key: Equatable { var sessionsVersion: UInt64; var prefs: Prefs?; var archived: Bool; var query: String; var heldRevision: Int }
     typealias Value = (pinned: [Summary], categories: [(id: String, label: String, items: [Summary])], tree: ConversationGroups)
     var key: Key?
     var value: Value?
@@ -31,6 +31,11 @@ struct DrawerView: View {
     @State private var shownByCategory: [String: Int] = [:]
     @State private var expandedGroups: [String: Bool] = (UserDefaults.standard.dictionary(forKey: "apex.organizerExpansion") as? [String: Bool]) ?? [:]
     @State private var openProjects: Set<String> = []
+    /// Groups, folders ("folder:" ids) and projects folded by hand in the current search results.
+    @State private var closedInSearch: Set<String> = []
+    /// Activity times when the list opened: working conversations do not swap places while it is open.
+    @State private var heldTimes: [String: Double] = [:]
+    @State private var heldRevision = 0
     @State private var showActivity = false
     @State private var showAgentChat = false
     @State private var showRecents = false
@@ -58,10 +63,16 @@ struct DrawerView: View {
 
     var body: some View {
         Group {
-            if isVisible { drawerContent } else { Theme.sidebar.ignoresSafeArea() }
+            if isVisible {
+                drawerContent
+                    .onAppear { holdOrder() }
+                    // Back online, the Mac's catalog has just replaced the cached one.
+                    .onChange(of: store.online) { _, online in if online { holdOrder() } }
+            } else { Theme.sidebar.ignoresSafeArea() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.sidebar.ignoresSafeArea())
+        .onChange(of: search) { _, _ in closedInSearch = [] }
         .task(id: search) {
             let trimmed = search.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty { debouncedSearch = ""; clearRemoteSearch(); return }
@@ -341,10 +352,17 @@ struct DrawerView: View {
                         if expanded.wrappedValue {
                             let limit = shownByCategory[key] ?? Self.categoryPage
                             let shown = searching ? cat.items : Array(cat.items.prefix(limit))
+                            let pinnedHere = shown.filter { $0.pinnedInFolder == true }, others = shown.filter { $0.pinnedInFolder != true }
+                            if !pinnedHere.isEmpty {
+                                Label(L("Épinglées", "Pinned"), systemImage: "pin.fill").font(.footnote.weight(.semibold)).foregroundStyle(Theme.sidebarSecondary)
+                                    .plainListRow(insets: EdgeInsets(top: 10, leading: 20, bottom: 2, trailing: 12))
+                                    .accessibilityAddTraits(.isHeader)
+                                rows(pinnedHere, tree: groups.tree, organizable: true, catalog: catalog, selectedSummary: selectedSummary, selectedAncestors: selectedAncestors, now: now)
+                            }
                             if manual {
-                                rows(shown, tree: groups.tree, organizable: true, catalog: catalog, selectedSummary: selectedSummary, selectedAncestors: selectedAncestors, now: now)
+                                rows(others, tree: groups.tree, organizable: true, catalog: catalog, selectedSummary: selectedSummary, selectedAncestors: selectedAncestors, now: now)
                             } else {
-                                ForEach(DateGroup.split(shown), id: \.key) { g in
+                                ForEach(DateGroup.split(others), id: \.key) { g in
                                     Text(g.label).font(.footnote.weight(.semibold)).foregroundStyle(Theme.sidebarSecondary)
                                         .plainListRow(insets: EdgeInsets(top: 10, leading: 20, bottom: 2, trailing: 12))
                                         .accessibilityAddTraits(.isHeader)
@@ -371,7 +389,7 @@ struct DrawerView: View {
                             .font(.subheadline).foregroundStyle(Theme.sidebarSecondary).listRowBackground(Color.clear)
                     }
                 }
-                .drawerListStyle { await store.refresh() }
+                .drawerListStyle { await store.refresh(); holdOrder() }
             }
         }
     }
@@ -477,10 +495,17 @@ struct DrawerView: View {
         .plainListRow(insets: EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
     }
 
-    /// Folding is saved on this iPhone; search opens every category without changing that choice.
+    private func foldInSearch(_ id: String, _ open: Bool) {
+        Haptics.selection()
+        if open { closedInSearch.remove(id) } else { closedInSearch.insert(id) }
+    }
+
+    /// Folding is saved on this iPhone; search opens every category without changing that choice, and a
+    /// fold made in the results lasts for that search only.
     private func expandedBinding(_ id: String, searching: Bool) -> Binding<Bool> {
-        Binding(get: { searching || !store.isCollapsed(id) }, set: { open in
-            guard !searching, open == store.isCollapsed(id) else { return }
+        Binding(get: { searching ? !closedInSearch.contains("folder:" + id) : !store.isCollapsed(id) }, set: { open in
+            if searching { foldInSearch("folder:" + id, open); return }
+            guard open == store.isCollapsed(id) else { return }
             Haptics.selection(); store.toggleCategory(id)
         })
     }
@@ -565,7 +590,7 @@ struct DrawerView: View {
     }
 
     private var grouped: DrawerGroupCache.Value {
-        let key = DrawerGroupCache.Key(sessionsVersion: store.sessionsVersion, prefs: store.prefs, archived: store.showArchived, query: debouncedSearch)
+        let key = DrawerGroupCache.Key(sessionsVersion: store.sessionsVersion, prefs: store.prefs, archived: store.showArchived, query: debouncedSearch, heldRevision: heldRevision)
         if groupCache.key == key, let cached = groupCache.value { return cached }
         let parsedQuery = ConversationGroups.SearchQuery(debouncedSearch), prefs = store.prefs, catalog = store.folderCatalog
         let orders = prefs?.conversationOrders ?? [:], view = store.showArchived ? "archived" : "active"
@@ -574,16 +599,18 @@ struct DrawerView: View {
         for root in tree.roots where parsedQuery.isEmpty || tree.matches(root, parsed: parsedQuery) {
             if root.pinned { pinnedRaw.append(root) } else { byFolder[catalog.folder(of: root), default: []].append(root) }
         }
-        let pinned = Ordering.ordered(pinnedRaw, orders["\(view):pinned"])
+        let pinned = Ordering.ordered(pinnedRaw, orders["\(view):pinned"], held: heldTimes)
         let hideEmpty = prefs?.hideEmptySystemFolders == true
         let categories = catalog.all.compactMap { c -> (id: String, label: String, items: [Summary])? in
-            let items = Ordering.ordered(byFolder[c.id] ?? [], orders["\(view):\(c.id)"])
+            let items = Ordering.folderPinnedFirst(Ordering.ordered(byFolder[c.id] ?? [], orders["\(view):\(c.id)"], held: heldTimes))
             return (hideEmpty && catalog.builtInIds.contains(c.id) && items.isEmpty) ? nil : (id: c.id, label: c.label, items: items)
         }
         let result = (pinned, categories, tree)
         groupCache.key = key; groupCache.value = result
         return result
     }
+
+    private func holdOrder() { heldTimes = ConversationGroups.activityTimes(store.sessions); heldRevision += 1 }
 
     private func hasManualOrder(_ key: String) -> Bool { !(store.prefs?.conversationOrders?[key]?.isEmpty ?? true) }
 
@@ -601,9 +628,9 @@ struct DrawerView: View {
                 let tree = ConversationGroups(byProject[p.id] ?? [])
                 let projectQuery = parsedQuery.matches(p.name) ? "" : debouncedSearch
                 let projectParsed = ConversationGroups.SearchQuery(projectQuery)
-                let items = tree.roots.filter { tree.matches($0, parsed: projectParsed) }.sorted { $0.lastActivityAt > $1.lastActivityAt }
-                let expanded = Binding(get: { !parsedQuery.isEmpty || openProjects.contains(p.id) }, set: { open in
-                    guard parsedQuery.isEmpty else { return }; Haptics.selection()
+                let items = Ordering.ordered(tree.roots.filter { tree.matches($0, parsed: projectParsed) }, nil, held: heldTimes)
+                let expanded = Binding(get: { parsedQuery.isEmpty ? openProjects.contains(p.id) : !closedInSearch.contains(p.id) }, set: { open in
+                    guard parsedQuery.isEmpty else { foldInSearch(p.id, open); return }; Haptics.selection()
                     if open { openProjects.insert(p.id) } else { openProjects.remove(p.id) }
                 })
                 let act = groupActivity(items, tree: tree)
@@ -622,18 +649,20 @@ struct DrawerView: View {
                     .font(.subheadline).foregroundStyle(Theme.sidebarSecondary).listRowBackground(Color.clear)
             }
         }
-        .drawerListStyle { await store.refresh() }
+        .drawerListStyle { await store.refresh(); holdOrder() }
     }
 
     @ViewBuilder private func rows(_ items: [Summary], tree: ConversationGroups, query: String? = nil, organizable: Bool = false, catalog: FolderCatalog, selectedSummary: Summary?, selectedAncestors: Set<String>, now: Date) -> some View {
         let q = query ?? debouncedSearch.trimmingCharacters(in: .whitespaces)
-        let entries = tree.entries(items, expanded: expandedGroups, defaults: Set(store.prefs?.expandedOrganizers ?? []), selected: store.selected, query: q, closed: Set(store.prefs?.collapsedOrganizers ?? []))
+        let entries = tree.entries(items, expanded: expandedGroups, defaults: Set(store.prefs?.expandedOrganizers ?? []), selected: store.selected, query: q, closed: Set(store.prefs?.collapsedOrganizers ?? []), closedInSearch: closedInSearch)
         let organizing = organizable && store.supportsOrganize ? rowOrganizing(tree) : nil
         ForEach(entries) { entry in
             let canGroup = selectedSummary.map { open in
                 organizable && open.id != entry.summary.id && open.id != entry.summary.coordinatorId && open.archived == entry.summary.archived && !selectedAncestors.contains(entry.summary.id)
             } ?? false
-            ConversationNavigationRow(entry: entry, onToggle: { Haptics.selection(); setGroupExpanded(entry.id, !entry.expanded) },
+            ConversationNavigationRow(entry: entry, onToggle: {
+                    if !q.isEmpty { foldInSearch(entry.id, !entry.expanded) } else { Haptics.selection(); setGroupExpanded(entry.id, !entry.expanded) }
+                },
                 organizing: organizing, folderCatalog: catalog, selectedSummary: selectedSummary, canGroupUnderSelected: canGroup, now: now,
                 onRename: store.supportsConversationManage ? { conversationTitleDraft = entry.summary.title; renamingConversation = entry.summary } : nil,
                 onDelete: store.supportsDeleteConversation ? { deletingConversation = entry.summary } : nil,

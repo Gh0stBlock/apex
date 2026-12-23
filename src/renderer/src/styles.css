@@ -613,6 +613,11 @@ input, textarea { font: inherit; color: inherit; }
 .row-relaunch { color: var(--muted); font-size: 11px; line-height: 1; }
 .dot { width: 7px; height: 7px; border-radius: 50%; }
 .dot.unread { background: var(--accent); }
+.dot.ok { background: var(--ok); }
+.dot.bad { background: var(--danger); }
+.dot.unsure { background: var(--warn); }
+.dot.running { box-shadow: inset 0 0 0 2px var(--muted); }
+.dot.new, .dot.off { background: var(--border-strong); }
 .dot.waiting { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 25%, transparent); }
 
 .conv-context { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
@@ -719,6 +724,25 @@ input, textarea { font: inherit; color: inherit; }
   max-width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--border);
   border-radius: 6px; padding: 8px;
 }
+.routines { display: grid; gap: 16px; }
+.routines h3, .routines summary { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.routines summary { cursor: pointer; }
+.routines .dot { flex-shrink: 0; }
+.routines-summary { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
+.routines-rows { list-style: none; margin: 0; padding: 0; }
+.routines-rows > li { display: flex; align-items: center; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--border); }
+.routines-rows > li:last-child { border-bottom: 0; }
+.routines-rows > li.off .routines-text { opacity: 0.55; }
+.routines-text { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+/* Lines up with the text under it. */
+.routines-text .activity-conversation { padding: 0; }
+.routines-bad { color: var(--danger); }
+.routines-history { display: flex; gap: 4px; }
+.routines-badge, .sidebar-tools-toggle .routines-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 999px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 600; line-height: 1;
+}
+@media (max-width: 640px) { .routines-history { display: none; } }
 .routine-list, .routine-loading { display: grid; gap: 12px; }
 .routine-list { list-style: none; padding: 0; margin: 0; }
 .routine-card { padding: 16px; border: 1px solid var(--border); border-radius: 10px; min-width: 0; }

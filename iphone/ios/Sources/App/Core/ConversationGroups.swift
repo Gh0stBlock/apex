@@ -105,13 +105,14 @@ struct ConversationGroups {
         for id in Array(children.keys) {
             if let order = groupOrders[id], !order.isEmpty, let list = children[id] {
                 // Arranged by hand on the Mac or the phone: the same order (the Mac's orderedConversations).
-                children[id] = Ordering.ordered(list, order)
+                children[id] = Ordering.folderPinnedFirst(Ordering.ordered(list, order))
                 continue
             }
             children[id]?.sort {
                 let a = $0.createdAt ?? $0.lastActivityAt, b = $1.createdAt ?? $1.lastActivityAt
                 return a == b ? $0.id < $1.id : a < b
             }
+            children[id] = children[id].map(Ordering.folderPinnedFirst)
         }
         nested = Set(parents.keys)
         // Every node has at most sixteen ancestors; build all descendant lists in one bounded pass.
@@ -130,6 +131,13 @@ struct ConversationGroups {
     }
 
     func members(of id: String) -> [Summary] { descendantsById[id] ?? [] }
+
+    /// Activity times to keep the current order (see Ordering.ordered): a group counts its latest member.
+    static func activityTimes(_ sessions: [Summary]) -> [String: Double] {
+        var times = Dictionary(sessions.map { ($0.id, $0.lastActivityAt) }, uniquingKeysWith: { first, _ in first })
+        for root in ConversationGroups(sessions).roots { times[root.id] = root.lastActivityAt }
+        return times
+    }
 
     /// Ancestor chain of `id` (including `id`), used in O(1) per row to check grouping validity.
     func ancestors(of id: String) -> Set<String> {
@@ -161,7 +169,7 @@ struct ConversationGroups {
 
     /// Flatten visible rows so SwiftUI renders a lazy List, not recursive nested stacks. Selecting a
     /// child opens its ancestors by default; an explicit saved fold wins over that default.
-    func entries(_ roots: [Summary], expanded: [String: Bool], defaults: Set<String>, selected: String?, query: String, closed: Set<String> = []) -> [Entry] {
+    func entries(_ roots: [Summary], expanded: [String: Bool], defaults: Set<String>, selected: String?, query: String, closed: Set<String> = [], closedInSearch: Set<String> = []) -> [Entry] {
         let parsed = SearchQuery(query)
         var out: [Entry] = []
         out.reserveCapacity(roots.count)
@@ -169,7 +177,8 @@ struct ConversationGroups {
             let members = members(of: s.id)
             let ownMatch = matchingAncestor || (!parsed.isEmpty && Self.matchesSelf(s, parsed: parsed))
             let activeInside = members.contains { $0.id == selected } && !closed.contains(s.id)
-            let open = !members.isEmpty && (!parsed.isEmpty || (expanded[s.id] ?? (defaults.contains(s.id) || activeInside)))
+            // A search opens every matching group; one folded by hand during that search stays folded.
+            let open = !members.isEmpty && (parsed.isEmpty ? (expanded[s.id] ?? (defaults.contains(s.id) || activeInside)) : !closedInSearch.contains(s.id))
             out.append(Entry(summary: s, depth: depth, members: members, expanded: open))
             if open {
                 for child in children[s.id] ?? [] where ownMatch || matches(child, parsed: parsed) {

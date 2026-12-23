@@ -353,10 +353,20 @@ import XCTest
         tapButton("group.toggle.org-a")
         XCTAssertTrue(app.buttons["conversation.a-sub"].waitForNonExistence(timeout: 2), "outer group stays open while a nested one is open")
         tapButton("group.toggle.org-b"); waitFor(app.buttons["conversation.b-2"])
-        tapButton("group.toggle.org-a"); waitFor(app.buttons["conversation.a-sub-2"])
         tapButton("group.toggle.org-b")
         XCTAssertTrue(app.buttons["conversation.b-2"].waitForNonExistence(timeout: 2), "a second open group stays open")
+        tapButton("group.toggle.org-a"); waitFor(app.buttons["conversation.a-sub-2"])
         screenshot("nested-groups")
+    }
+
+    func testFolderPinsComeFirst() {
+        launch("groups", extraEnv: ["APEX_PROBE_OPEN": "solo-1"])
+        open()
+        waitFor(app.buttons["conversation.solo-4"])
+        XCTAssertLessThan(app.buttons["conversation.solo-4"].frame.minY, app.buttons["conversation.org-a"].frame.minY, "pinned in its folder, listed first")
+        tapButton("group.toggle.org-b"); waitFor(app.buttons["conversation.b-3"])
+        XCTAssertLessThan(app.buttons["conversation.b-3"].frame.minY, app.buttons["conversation.b-1"].frame.minY, "pinned in its group, listed first")
+        screenshot("folder-pins")
     }
 
     func testGroupsFoldWhileTheirConversationsWork() {
@@ -376,16 +386,16 @@ import XCTest
         open()
         let field = app.textFields["drawer.search"]
         tap(field); field.typeText("tâche")
-        waitFor(app.buttons["conversation.b-2"])
-        tapButton("group.toggle.org-b")
-        XCTAssertTrue(app.buttons["conversation.b-2"].waitForNonExistence(timeout: 2), "a group cannot be folded in search results")
-        tapButton("group.toggle.org-b"); waitFor(app.buttons["conversation.b-2"])
+        waitFor(app.buttons["conversation.a-1"])
+        tapButton("group.toggle.org-a")
+        XCTAssertTrue(app.buttons["conversation.a-1"].waitForNonExistence(timeout: 2), "a group cannot be folded in search results")
+        tapButton("group.toggle.org-a"); waitFor(app.buttons["conversation.a-1"])
     }
 
     /// Sends from the real composer with the keyboard up, then checks the recorded frames: the end of the
     /// conversation never leaves an empty screen behind (see ScrollRecorder).
-    private func sendAndSettle(scrollUpFirst: Bool, dismissKeyboard: Bool, env: [String: String] = [:]) {
-        launch("send", extraEnv: ["APEX_PROBE_RECORD": "1"].merging(env) { _, new in new })
+    private func sendAndSettle(_ name: String = #function, scrollUpFirst: Bool, dismissKeyboard: Bool, env: [String: String] = [:]) {
+        launch("send", extraEnv: ["APEX_PROBE_RECORD": String(name.prefix { $0 != "(" })].merging(env) { _, new in new })
         let input = app.textFields["composer.input"]
         waitFor(input)
         sleep(1)

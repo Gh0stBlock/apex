@@ -4,12 +4,19 @@ import {
   LAUNCH_RELAUNCH_COOLDOWN_MS,LAUNCH_RELAUNCH_DELAY_MS,LAUNCH_RELAUNCH_PROMPT,LAUNCH_RELAUNCH_STAGGER_MS,MAX_LAUNCH_RELAUNCH,MAX_LAUNCH_RELAUNCH_PROMPT,
   launchRelaunchLabel,type LaunchRelaunchCode,type LaunchRelaunchConfig,type LaunchRelaunchOutcome
 } from '../shared/launchRelaunch'
+import type {LaunchView} from '../shared/localRoutines'
 import type {RecoveryReasonCode,RecoveryRecord,RecoveryResult} from '../shared/recovery'
 import type {Store} from './store'
 
 /** Recovery batch started by the user or Agent Chat at launch: wait this long for it before giving up. */
 const RECOVERY_WAIT_MS=60_000
 const RECOVERY_POLL_MS=1000
+/** Reasons that clear by themselves or once the user signs in: tried again every 5 minutes, for a day at most. */
+const RETRY_CODES=new Set<LaunchRelaunchCode>(['account_limited','account_signed_out','held_elsewhere','missing_session'])
+const RETRY_MS=5*60_000
+const MAX_RETRIES=288
+/** Skipped because the conversation was already at work: nothing for the user to do. */
+const HARMLESS_CODES=new Set<LaunchRelaunchCode>(['already_active','recovery_active','sent_recently'])
 
 interface Deps {
   store:Store
@@ -23,6 +30,8 @@ interface Deps {
   send:(id:string,prompt:string,valid:()=>boolean)=>Promise<void>
   notice:(id:string,text:string)=>void
   unread:(id:string)=>void
+  /** Last turn in the conversation: a relaunch the user already replaced by hand is not sent hours later. */
+  lastActivity?:(id:string)=>number|undefined
   changed:()=>void
   /** False once Apex is quitting. */
   alive:()=>boolean
@@ -36,6 +45,16 @@ export function launchRelaunchTargets(store:Store):{id:string;config:LaunchRelau
     .flatMap(([id,rec])=>rec && !rec.deleted && rec.launchRelaunch?[{id,config:rec.launchRelaunch}]:[])
     .sort((a,b)=>a.config.addedAt-b.config.addedAt)
     .slice(0,MAX_LAUNCH_RELAUNCH)
+}
+
+/** How the last opening went for each of them, for the routines panel. */
+export function launchViews(store:Store,title:(id:string)=>string|undefined):LaunchView[] {
+  const english=store.state.prefs.language==='en'
+  return launchRelaunchTargets(store).map(({id})=>{
+    const last=store.state.launchRelaunch?.[id],reason=last && (last.phase==='skipped' || last.phase==='uncertain')?last.reason ?? 'send_unconfirmed':undefined
+    const bad=!!reason && !HARMLESS_CODES.has(reason)
+    return {id,title:title(id) ?? id,...(last?{at:last.at}:{}),health:!last?'new':bad?'bad':'ok',...(bad?{note:launchRelaunchLabel(reason,english)}:{})}
+  })
 }
 
 /**
@@ -78,7 +97,26 @@ export class LaunchRelaunch {
 
   /** Idempotent: one dispatch per process start, whatever the number of boots, windows or reloads. */
   start():Promise<void> {
-    return this.run ??= this.dispatch().catch(()=>undefined)
+    return this.run ??= this.dispatch().catch(()=>undefined).then(()=>{void this.retry().catch(()=>undefined)})
+  }
+
+  /** A quota or sign-in problem at launch must not cost the whole session: still once per launch, only later. */
+  private async retry():Promise<void> {
+    for(let left=MAX_RETRIES;left>0 && this.deps.alive();left--) {
+      await this.sleep(RETRY_MS)
+      const waiting=launchRelaunchTargets(this.deps.store).filter(({id})=>{
+        const last=this.outcomes[id]
+        return last?.launchId===this.launchId && last.phase==='skipped' && !!last.reason && RETRY_CODES.has(last.reason)
+          // The minute covers the skip notice itself.
+          && (this.deps.lastActivity?.(id) ?? 0)<=last.at+60_000
+      })
+      if(!waiting.length)return
+      for(const {id} of waiting) {
+        const config=this.deps.store.session(id).launchRelaunch
+        // Checked first: a conversation still blocked keeps its single notice.
+        if(this.deps.alive() && config && !this.deps.unavailable(id))await this.relaunch(id,config)
+      }
+    }
   }
 
   private async dispatch():Promise<void> {

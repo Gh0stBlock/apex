@@ -113,9 +113,45 @@ enum ReadingScroll {
     /// Show the end again, unless the finger or a fling is still moving (rubber-banding is normal).
     static func shouldRecover(overshoot: CGFloat, idle: Bool) -> Bool { idle && overshoot > 24 }
 
-    /// Content grew or the viewport shrank (keyboard) under a reader pinned to the bottom who did
-    /// not scroll: keep following the latest message instead of silently letting go.
-    static func shouldStayPinned(wasAtBottom: Bool, isAtBottom: Bool, idle: Bool) -> Bool {
-        wasAtBottom && !isAtBottom && idle
+    /// Content grew or the viewport shrank (keyboard) under a reader pinned to the bottom who is not
+    /// scrolling: keep following the latest message. An animated scroll of the app's own is not the reader
+    /// leaving: letting go there left the screen above or past the end after sending a message.
+    static func shouldStayPinned(wasAtBottom: Bool, isAtBottom: Bool, userScrolling: Bool) -> Bool {
+        wasAtBottom && !isAtBottom && !userScrolling
+    }
+}
+
+/// The turns drawn on screen: the newest ones, then a page more at a time. They are laid out for real
+/// (no lazy stack): estimated row heights left blank space at the end of a conversation, and could loop
+/// forever when the keyboard went away during a running turn.
+enum TurnWindow {
+    static let page = 12
+    /// Following the latest messages, older drawn turns are let go beyond this many.
+    static let most = 36
+
+    /// Index of the first drawn turn. `anchor` is the turn the window starts at; when it is gone (a page
+    /// completed the turn it named), the newest `page` turns are drawn.
+    static func start(_ ids: [String], anchor: String?) -> Int {
+        if let anchor, let i = ids.firstIndex(of: anchor) { return i }
+        return max(0, ids.count - page)
+    }
+
+    /// The anchor that draws one more page of already loaded turns, or nil when all are drawn.
+    static func revealing(_ ids: [String], anchor: String?) -> String? {
+        let from = start(ids, anchor: anchor)
+        return from > 0 ? ids[max(0, from - page)] : nil
+    }
+
+    /// The anchor that also draws turn `id` (a search match higher up); nil when it is already drawn.
+    static func including(_ id: String, _ ids: [String], anchor: String?) -> String? {
+        guard let i = ids.firstIndex(of: id), i < start(ids, anchor: anchor) else { return nil }
+        return ids[max(0, i - 2)]
+    }
+
+    /// Pins the window once turns exist, and trims it while the reader follows the latest messages.
+    static func settled(_ ids: [String], anchor: String?, following: Bool) -> String? {
+        guard !ids.isEmpty else { return nil }
+        let from = start(ids, anchor: anchor)
+        return ids[following && ids.count - from > most ? ids.count - page : from]
     }
 }

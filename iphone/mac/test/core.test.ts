@@ -292,7 +292,11 @@ describe('commands', () => {
     expect((await org({ action: 'group', organizerId: null }, third)).status).toBe(200); expect(summary(third)?.coordinatorId).toBeUndefined()
     expect((await org({ action: 'fork' })).status).toBe(400)
     expect((await org({ action: 'read', leaseId: t.op() })).status).toBe(400)
-    expect((await org({ action: 'pin' }, third)).status).toBe(200); expect(summary(third)?.pinned).toBe(true)
+    const wirePin = async () => (await t.call('GET', '/v1/bootstrap')).body.sessions.find((s: { id: string }) => s.id === third)?.pinnedInFolder
+    expect((await org({ action: 'pinInFolder' }, third)).status).toBe(200); expect(summary(third)).toMatchObject({ pinned: false, pinnedInFolder: true }); expect(await wirePin()).toBe(true)
+    expect((await org({ action: 'unpinInFolder' }, third)).status).toBe(200); expect(summary(third)?.pinnedInFolder).toBe(false); expect(await wirePin()).toBeUndefined()
+    expect((await org({ action: 'pinInFolder' }, third)).status).toBe(200)
+    expect((await org({ action: 'pin' }, third)).status).toBe(200); expect(summary(third)).toMatchObject({ pinned: true, pinnedInFolder: false })
     expect((await org({ action: 'unpin' }, third)).status).toBe(200); expect(summary(third)?.pinned).toBe(false)
     expect((await org({ action: 'archive' }, third)).status).toBe(200); expect(summary(third)?.archived).toBe(true)
     expect((await org({ action: 'unarchive' }, third)).status).toBe(200); expect(summary(third)?.archived).toBe(false)
@@ -615,7 +619,7 @@ describe('conversation media reads', () => {
     const old = t.apex.snapshot.bind(t.apex)
     t.apex.snapshot = async (id) => ({ ...(await old(id)), items: [{ id: 'answer-media', kind: 'text', text: '[Clip](clip.mp4)' }] })
     expect((await t.call('GET', '/v1/bootstrap')).body.capabilities).toEqual({
-      conversationMedia: true, accountRouting: true, organize: true, conversationManage: true,
+      conversationMedia: true, accountRouting: true, organize: true, conversationManage: true, folderPins: true,
       manageFolders: true, deleteConversation: true, fundingApprovals: false,
       deltaBootstrap: true, conditionalConv: true, draftDelta: true, fundingEvents: true,
       aiSearch: false, textSearch: false, agentChat: false

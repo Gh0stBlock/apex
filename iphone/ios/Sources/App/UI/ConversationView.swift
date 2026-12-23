@@ -13,6 +13,17 @@ private final class ScrollTracker {
     /// Programmatic scrolls from geometry callbacks are spaced out so a settling layout cannot loop.
     func mayAutoScroll() -> Bool { spaced(&lastAutoScroll, 0.1) }
     func mayNote() -> Bool { spaced(&lastNote, 5) }
+    /// The finger or its fling moves the page; the app's own animated scrolls do not count.
+    var userScrolling: Bool { phase == .tracking || phase == .interacting || phase == .decelerating }
+    /// A correction asked too soon after the last one runs a moment later instead of being dropped.
+    private var later: Task<Void, Never>?
+    func soon(_ work: @escaping @MainActor () -> Void) {
+        later?.cancel()
+        later = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(120))
+            if !Task.isCancelled { work() }
+        }
+    }
     private func spaced(_ last: inout TimeInterval, _ gap: TimeInterval) -> Bool {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - last >= gap else { return false }
@@ -64,6 +75,8 @@ struct ConversationView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var tracker = ScrollTracker()
     @State private var olderAnchor: ReadingAnchor?
+    /// First drawn turn (see TurnWindow).
+    @State private var windowAnchor: String?
     @State private var funding: [FundingApproval] = []
     @State private var decidingFunding: Set<String> = []
     @State private var fundingMessage: String?
@@ -101,27 +114,30 @@ struct ConversationView: View {
     var body: some View {
         let labels = modelLabelsByEngine
         let matches = showFind ? findMatches : []
+        let turns = model.turns, first = TurnWindow.start(turns.map(\.id), anchor: windowAnchor)
         let activeMatchId = (!matches.isEmpty && findIndex < matches.count) ? matches[findIndex] : matches.first
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if showFind { findBar(matches: matches, proxy: proxy) }
                 ZStack(alignment: .bottomTrailing) {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            if model.cursor != nil {
+                        VStack(alignment: .leading, spacing: 14) {
+                            if first > 0 || model.cursor != nil {
                                 Button {
+                                    if revealLoaded() { return }
                                     guard !model.loadingOlder else { return }
                                     let rev = model.historyRevision + 1
                                     olderAnchor = ReadingAnchor(geometry: tracker.geometry, revision: rev)
                                     Task {
                                         await store.loadOlder(model.id)
                                         if model.historyRevision < rev { olderAnchor = nil }
+                                        else { _ = revealLoaded(keeping: false) }
                                     }
                                 } label: {
                                     Label(model.loadingOlder ? L("Chargement…", "Loading…") : L("Messages précédents", "Earlier messages"), systemImage: "arrow.up")
                                         .font(.footnote).foregroundStyle(Theme.muted)
                                 }
-                                .frame(maxWidth: .infinity).disabled(model.loadingOlder)
+                                .frame(maxWidth: .infinity).disabled(first == 0 && model.loadingOlder)
                             } else if model.hiddenBefore > 0 {
                                 Text(L("\(model.hiddenBefore) éléments plus anciens sont sur le Mac", "\(model.hiddenBefore) older items are on the Mac"))
                                     .font(.footnote).foregroundStyle(Theme.faint).frame(maxWidth: .infinity)
@@ -137,7 +153,7 @@ struct ConversationView: View {
                                     ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                                 }
                             }
-                            ForEach(model.turns) { turn in
+                            ForEach(turns[first...]) { turn in
                                 TurnRow(turn: turn, model: model, provider: provider, summaryStatus: summaryStatus,
                                         modelLabel: label(for: turn.engineModel, in: labels), conversationId: model.id,
                                         highlighted: activeMatchId == turn.id).id(turn.id)
@@ -167,7 +183,7 @@ struct ConversationView: View {
                         tracker.geometry = next
                         let prepended = tracker.historyRevision.map { $0 != model.historyRevision } ?? false
                         tracker.historyRevision = model.historyRevision
-                        if let anchor = olderAnchor, model.historyRevision >= anchor.revision {
+                        if let anchor = olderAnchor, model.historyRevision >= anchor.revision, next.height > anchor.geometry.height {
                             olderAnchor = nil
                             position.scrollTo(y: max(0, anchor.geometry.y + next.height - anchor.geometry.height))
                             return
@@ -178,14 +194,13 @@ struct ConversationView: View {
                             position.scrollTo(y: max(0, previous.y + next.height - previous.height))
                             return
                         }
-                        let idle = tracker.phase == .idle
-                        if ReadingScroll.shouldRecover(overshoot: next.overshoot, idle: idle) {
-                            showLatest(proxy, afterOvershoot: next.overshoot)
+                        if ReadingScroll.shouldRecover(overshoot: next.overshoot, idle: tracker.phase == .idle) {
+                            showLatest(afterOvershoot: next.overshoot)
                             return
                         }
                         let nextAtBottom = next.y + next.viewport >= next.height - 80
-                        if olderAnchor == nil, ReadingScroll.shouldStayPinned(wasAtBottom: atBottom, isAtBottom: nextAtBottom, idle: idle) {
-                            if tracker.mayAutoScroll() { proxy.scrollTo("bottom", anchor: .bottom) }
+                        if olderAnchor == nil, ReadingScroll.shouldStayPinned(wasAtBottom: atBottom, isAtBottom: nextAtBottom, userScrolling: tracker.userScrolling) {
+                            follow()
                             return
                         }
                         if nextAtBottom != atBottom { atBottom = nextAtBottom }
@@ -193,30 +208,35 @@ struct ConversationView: View {
                     }
                     .onScrollPhaseChange { _, phase in
                         tracker.phase = phase
-                        if ReadingScroll.shouldRecover(overshoot: tracker.geometry.overshoot, idle: phase == .idle) {
-                            showLatest(proxy, afterOvershoot: tracker.geometry.overshoot)
+                        guard phase == .idle else { return }
+                        if ReadingScroll.shouldRecover(overshoot: tracker.geometry.overshoot, idle: true) {
+                            showLatest(afterOvershoot: tracker.geometry.overshoot)
+                        } else if !atBottom, tracker.geometry.y < tracker.geometry.viewport * 0.8 {
+                            _ = revealLoaded()
                         }
                     }
                     // Opening a conversation always shows its latest messages (a new view per conversation
-                    // starts pinned). A lazy stack's bottom offset comes from estimated row heights: on a
-                    // long conversation it landed on blank space below the real end. Scrolling to the end
-                    // marker lays the last rows out for real; repeated while the estimate settles, and
-                    // again whenever the content changes under a reader who follows the latest.
-                    .task(id: "\(model.id)|\(model.revision)|\(model.isWorking)") {
+                    // starts pinned), and so does any change under a reader who follows them: repeated while
+                    // images, rich views and the keyboard settle.
+                    .task(id: "\(model.id)|\(model.revision)|\(model.isWorking)|\(model.outgoing.count)") {
+                        let anchor = TurnWindow.settled(model.turns.map(\.id), anchor: windowAnchor, following: atBottom)
+                        if anchor != windowAnchor { windowAnchor = anchor }
                         for delay in [0, 120, 350, 800] {
                             try? await Task.sleep(for: .milliseconds(delay))
-                            guard !Task.isCancelled, atBottom, olderAnchor == nil, tracker.phase == .idle else { return }
-                            proxy.scrollTo("bottom", anchor: .bottom)
+                            guard !Task.isCancelled else { return }
+                            if atBottom, olderAnchor == nil, tracker.phase == .idle { position.scrollTo(edge: .bottom) }
                         }
                     }
                     .environment(\.holdReadingPosition, { atBottom = false; model.followsLatest = false })
                     .onChange(of: model.approvals.count) { old, new in
                         guard new > old, atBottom else { return }
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                        withAnimation(.easeOut(duration: 0.2)) { position.scrollTo(edge: .bottom) }
                     }
                     .onChange(of: model.outgoing.count) { old, new in
+                        // Sending always goes back to the latest messages and follows the answer.
                         guard new > old else { return }
-                        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                        olderAnchor = nil; atBottom = true; model.followsLatest = true
+                        withAnimation(.easeOut(duration: 0.2)) { position.scrollTo(edge: .bottom) }
                     }
                     // Diagnostics: where the reader stands once a finished turn has folded its process
                     // into the final answer, the moment the screen used to go blank.
@@ -236,7 +256,7 @@ struct ConversationView: View {
                     if !atBottom && !model.turns.isEmpty {
                         Button {
                             Haptics.selection(); atBottom = true; model.followsLatest = true
-                            withAnimation(.snappy(duration: 0.24)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                            withAnimation(.snappy(duration: 0.24)) { position.scrollTo(edge: .bottom) }
                         } label: {
                             HStack(spacing: 5) {
                                 if model.isWorking { Circle().fill(Theme.accent).frame(width: 7, height: 7) }
@@ -261,7 +281,7 @@ struct ConversationView: View {
             .onChange(of: findQuery) { _, _ in
                 let next = findMatches
                 findIndex = max(0, next.count - 1)
-                if let target = next.last { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .center) } }
+                if let target = next.last { reveal(match: target, proxy: proxy) }
             }
         }
         // Event-driven funding refresh (v3.13): wakes immediately on `funding` SSE events. Never clears pending cards on transient errors.
@@ -281,11 +301,19 @@ struct ConversationView: View {
         }
     }
 
+    /// Back to the end for a reader who follows the latest messages; never dropped, at most ten times a second.
+    private func follow() {
+        guard tracker.mayAutoScroll() else {
+            tracker.soon { if atBottom, olderAnchor == nil, !tracker.userScrolling { position.scrollTo(edge: .bottom) } }
+            return
+        }
+        position.scrollTo(edge: .bottom)
+    }
+
     /// The screen sat past the conversation's end (blank until scrolled back up): show the latest again.
-    private func showLatest(_ proxy: ScrollViewProxy, afterOvershoot overshoot: CGFloat) {
+    private func showLatest(afterOvershoot overshoot: CGFloat) {
         olderAnchor = nil; atBottom = true; model.followsLatest = true
-        guard tracker.mayAutoScroll() else { return }
-        proxy.scrollTo("bottom", anchor: .bottom)
+        follow()
         if tracker.mayNote() { store.note("scroll: \(Int(overshoot)) pt past the end, back to latest") }
     }
 
@@ -321,7 +349,26 @@ struct ConversationView: View {
         guard !matches.isEmpty else { return }
         findIndex = (findIndex + delta + matches.count) % matches.count
         Haptics.selection()
-        withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(matches[findIndex], anchor: .center) }
+        reveal(match: matches[findIndex], proxy: proxy)
+    }
+
+    /// Draws the turn first when it is higher than the drawn ones, then scrolls to it.
+    private func reveal(match id: String, proxy: ScrollViewProxy) {
+        atBottom = false; model.followsLatest = false
+        let anchor = TurnWindow.including(id, model.turns.map(\.id), anchor: windowAnchor)
+        if let anchor { windowAnchor = anchor }
+        Task { @MainActor in
+            if anchor != nil { try? await Task.sleep(for: .milliseconds(60)) }
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+        }
+    }
+
+    /// Draws one more page of turns already on the iPhone, keeping the reader's place. False when all are drawn.
+    private func revealLoaded(keeping: Bool = true) -> Bool {
+        guard let anchor = TurnWindow.revealing(model.turns.map(\.id), anchor: windowAnchor) else { return false }
+        if keeping { olderAnchor = ReadingAnchor(geometry: tracker.geometry, revision: model.historyRevision) }
+        windowAnchor = anchor
+        return true
     }
 
     @ViewBuilder private func monoField(_ label: String, _ value: String) -> some View {
