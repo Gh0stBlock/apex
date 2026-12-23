@@ -1192,6 +1192,7 @@ describe('Google Antigravity ACP', () => {
       options: [{ optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' }]
     })
     await vi.waitFor(() => expect(f.provider.hasPendingRequests(id)).toBe(true))
+    expect(f.provider.pendingRequests(id)).toMatchObject([{ provider: 'antigravity', options: [{ id: 'allow-once' }] }])
     expect(f.provider.summary(id)?.status).toBe('waiting')
     // Must never send a second silent reattach for the same step while awaiting user approval.
     await new Promise(r => setTimeout(r, 120))

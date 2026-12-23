@@ -812,7 +812,7 @@ export class Orchestration {
     const candidateMode=(inherit?parent.permissionMode:undefined) ?? defaultAccountMode(account,prefs)
     const cappedMode=accountMode(account,capPermissionMode(parentMode,candidateMode))
     const input:NewSessionInput={id:receipt.childId,coordinatorId:id,autoTitle:title,cwd,accountId:account.id,model,effort,permissionMode:cappedMode,projectId:parent.projectId,categoryOverride:conversationFolder(parent,this.deps.store.state.prefs.customFolders),fastMode:false}
-    const prompt=mission.prompt+'\n\nApex delegated work: focus on this assigned task. Use an isolated worktree for parallel code changes. Report the branch/worktree, any PR URL, exact checks and results, unresolved conflicts and remaining work. Do not commit, push or merge unless the user has explicitly requested it. Do not spawn additional conversations without an explicit delegation request.'
+    const prompt=mission.prompt+'\n\nApex delegated work: focus on this assigned task. Use an isolated worktree for parallel code changes. Report the branch/worktree, any PR URL, exact checks and results, unresolved conflicts and remaining work. If something only the user can decide blocks you, end your reply with one line: [ATTENTION] followed by that decision. Do not commit, push or merge unless the user has explicitly requested it. Do not spawn additional conversations without an explicit delegation request.'
     if (isApiAccount(account)) {
       if (!guard()) throw Error('Préparation de mission annulée.')
       const now = Date.now()

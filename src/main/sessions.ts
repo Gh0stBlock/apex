@@ -978,6 +978,9 @@ export class SessionManager {
       if (isSignInError(m.result) && r.procAccountId) {
         void this.deps.accounts.check(r.procAccountId).catch(() => undefined)
       }
+    } else if (!r.reservePausing && m.is_error && m.terminal_reason === 'api_error') {
+      // The conversation already shows the API's own message: only the notification needs the reason.
+      failure = typeof m.result === 'string' && m.result ? m.result : 'l’API a refusé la demande'
     }
     if (!r.pending.size && !r.outstanding.length) this.setStatus(r, 'idle')
     this.deps.store.patchSession(r.id, { lastActivityAt: Date.now() })
@@ -1067,7 +1070,7 @@ export class SessionManager {
           this.notice(r.id,'info',`Marge préservée sur ${latestAccount.label}${detail}. Pause en attente de crédits : reprise automatique dès qu’un compte se libère.`)
           r.limit=null
           this.deps.onReservePause({id:r.id,provider:'claude',accountId:latestAccount.id,model,reason:'reserve',...pauseWindow(rw),dueAt:pool.nextResetAtMs})
-          this.notify(r.id,`Pause réserve${detail} : reprise automatique prévue`,'result')
+          this.notify(r.id,`Pause réserve${detail} : reprise automatique prévue`,'progress')
         }
       } finally {
         r.reservePausing=false
@@ -1304,6 +1307,10 @@ export class SessionManager {
     return r?.proc?.usable ? r.pending.get(requestId) : undefined
   }
   hasPendingRequests(id:string):boolean {return (this.runtimes.get(id)?.pending.size ?? 0)>0}
+  pendingRequests(id: string): PermissionRequest[] {
+    const r = this.runtimes.get(id)
+    return r?.proc?.usable ? [...r.pending.values()] : []
+  }
 
   /** A live process of this conversation was started without the connector guard rules. */
   unguarded(id: string): boolean {

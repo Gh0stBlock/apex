@@ -17,7 +17,8 @@ export function awayFromMac(idleState: (thresholdSeconds: number) => string): bo
   }
 }
 
-/** A grouped conversation can ask for help, but its result is for the organizer to report. */
-export function shouldPushToPhone(kind: ConversationNotificationKind, summary: Pick<SessionSummary, 'coordinatorId' | 'status'> | undefined): boolean {
-  return kind === 'attention' || (!!summary && !summary.coordinatorId && (summary.status === 'idle' || summary.status === 'error'))
+/** A grouped conversation can ask for help, but its result is for the organizer to report. `chosen`: the filter of
+ *  conversationAlerts.ts already picked this one for the user, wherever it comes from. */
+export function shouldPushToPhone(kind: ConversationNotificationKind, summary: Pick<SessionSummary, 'coordinatorId' | 'status'> | undefined, chosen = false): boolean {
+  return chosen || kind === 'attention' || (!!summary && !summary.coordinatorId && (summary.status === 'idle' || summary.status === 'error'))
 }

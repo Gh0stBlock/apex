@@ -1,7 +1,7 @@
 [
+  "Notifications now only call you for what needs you: questions, decisions, errors, and the end of what you asked for yourself, on the Mac and the iPhone. Agents messaging each other keep their unread dot in the sidebar. Settings > General brings back every finished turn.",
+  "The Activity panel shows the actual question or approval a conversation is waiting for, and lets you answer it there.",
+  "An agent can end a reply with [ATTENTION] and what to decide: it notifies you as a decision, even from a grouped conversation. A Claude turn that fails on an API error now notifies too.",
   "Conversations no longer open at the top: they show their latest message at once, even while their history is still loading on a busy Mac, and keep your place if you switch away before it finishes.",
-  "Scheduled tasks now run from Apex itself: ask any agent for \"every day at 4:30 pm, check…\" and Apex sends it, even after an update, a restart or a sleep. The Scheduled tasks panel lists them all with their last results, and a red badge appears when one needs you.",
-  "A conversation relaunched at each opening is now tried again if its account was out of quota or signed out.",
-  "Messages sent between conversations no longer fail when Apex moves the receiving one to another account.",
-  "Agents can run 24 delegated conversations at once instead of 16. Beyond that, a new launch waits, shows a note in the conversation that asked for it, and starts by itself as soon as a slot frees up."
+  "Scheduled tasks now run from Apex itself: ask any agent for \"every day at 4:30 pm, check…\" and Apex sends it, even after an update, a restart or a sleep. The Scheduled tasks panel lists them all with their last results, and a red badge appears when one needs you."
 ]

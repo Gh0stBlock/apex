@@ -1477,6 +1477,7 @@ export class Antigravity {
 
   pendingRequest(id: string, requestId: string): PermissionRequest | undefined { return this.sessions.get(id)?.pending.get(requestId)?.card }
   hasPendingRequests(id: string): boolean { return !!this.sessions.get(id)?.pending.size }
+  pendingRequests(id: string): PermissionRequest[] { return [...this.sessions.get(id)?.pending.values() ?? []].map(entry => entry.card) }
 
   respond(id: string, requestId: string, decision: PermissionDecision): void {
     const session = this.sessions.get(id), entry = session?.pending.get(requestId)

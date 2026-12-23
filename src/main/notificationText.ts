@@ -1,9 +1,12 @@
 // The text of a notification (Mac and iPhone): what the conversation needs, in a few words. The
 // conversation's title is the notification's title; this is its body, never a whole reply.
 
+import { bridgeControlDirective } from '../shared/githubBridge'
+
 const LIMIT = 100
 
-export type ConversationNotificationKind = 'attention' | 'result'
+/** `progress`: Apex moves on by itself (quota pause, automatic resume); nothing ended and nothing is asked. */
+export type ConversationNotificationKind = 'attention' | 'result' | 'progress'
 
 /** Control and bidirectional characters out, spaces folded. */
 function clean(text: string): string {
@@ -62,15 +65,25 @@ export function attentionText(toolName: string, input?: Record<string, unknown>)
   return body('Accord demandé', toolLabel(toolName, input))
 }
 
-/** A turn ended: "Terminé", then the reply's first sentence when there is one. */
+const DONE = 'Terminé', FAILED = 'Erreur', DECISION = 'Décision attendue'
+
+/** A turn ended: "Terminé", then the reply's first sentence when there is one. A reply that opens or ends with
+ *  `[ATTENTION] <what to decide>` asks the user something: it says so instead. */
 export function doneText(reply?: string): string {
-  return body('Terminé', reply ? firstSentence(reply) : undefined)
+  const directive = reply ? bridgeControlDirective(reply) : null
+  if (directive?.kind === 'attention') return body(DECISION, firstSentence(directive.note ?? directive.body ?? ''))
+  return body(DONE, reply ? firstSentence(reply) : undefined)
 }
 
 /** A turn failed. */
 export function errorText(reason?: string): string {
-  return body('Erreur', reason)
+  return body(FAILED, reason)
 }
+
+const says = (prefix: string) => (text: string): boolean => text === prefix || text.startsWith(`${prefix} : `)
+export const isDone = says(DONE)
+export const isError = says(FAILED)
+export const isDecision = says(DECISION)
 
 /** A test-wallet funding transfer waits for approval. */
 export function fundingText(p: { amount: string; asset: string; network: string }): string {

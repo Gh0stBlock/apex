@@ -401,6 +401,13 @@ export function AccountsPanel() {
                   </select>
                 </div>
                 <AppearanceSettings />
+                <section className="security">
+                  <h3>{t('Notifications', 'Notifications')}</h3>
+                  <ToggleRow small checked={prefs.notifications !== 'all'} onChange={on => void run(api.setPrefs({ notifications: on ? 'important' : 'all' }))}>
+                    {t('Seulement l’important : questions, décisions, erreurs et fin de ce que tu as demandé toi-même', 'Only what matters: questions, decisions, errors and the end of what you asked for yourself')}
+                  </ToggleRow>
+                  <div className="muted small">{t('Les échanges entre agents et les réveils en arrière-plan gardent leur point non lu dans la barre latérale.', 'Agents messaging each other and background wake-ups keep their unread dot in the sidebar.')}</div>
+                </section>
                 <section className="security settings-permissions-grid">
                   <h3>{t('Permissions par défaut', 'Default permissions')}</h3>
                   <p className="muted small">{t('Mode appliqué par défaut à chaque nouvelle conversation (modifiable à tout moment dans le composeur).', 'Mode applied by default to new conversations (adjustable anytime in the composer).')}</p>

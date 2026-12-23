@@ -716,6 +716,7 @@ export class CodexSessions {
     return this.runtimes.get(id)?.pending.get(requestId)?.card
   }
   hasPendingRequests(id:string):boolean {return (this.runtimes.get(id)?.pending.size ?? 0)>0}
+  pendingRequests(id: string): PermissionRequest[] { return [...this.runtimes.get(id)?.pending.values() ?? []].map(entry => entry.card) }
 
   respond(id: string, requestId: string, decision: PermissionDecision): void {
     const r = this.rt(id)

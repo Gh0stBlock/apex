@@ -117,12 +117,12 @@ export class RemoteController {
   }
 
   /** Notification hook, called after the Mac's own focus check. */
-  pushNotify(conversationId: string, title: string, body: string, kind: ConversationNotificationKind): void {
+  pushNotify(conversationId: string, title: string, body: string, kind: ConversationNotificationKind, chosen = false): void {
     // the user at the Mac (unlocked, used in the last five minutes): the Mac's notification is enough.
     if (!this.core || !awayFromMac((threshold) => powerMonitor.getSystemIdleState(threshold))) return
     // The catalog includes both explicit and automatically resolved organizer links.
-    const summary = kind !== 'result' ? undefined : this.apex.listed ? this.apex.listed(conversationId) : this.apex.summaries().find(item => item.id === conversationId)
-    if (shouldPushToPhone(kind, summary)) this.core.push(conversationId, title, body)
+    const summary = chosen || kind === 'attention' ? undefined : this.apex.listed ? this.apex.listed(conversationId) : this.apex.summaries().find(item => item.id === conversationId)
+    if (shouldPushToPhone(kind, summary, chosen)) this.core.push(conversationId, title, body)
   }
 
   /** Pushes a funding-approval change event over active phone streams so phones stop polling while idle. */

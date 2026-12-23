@@ -41,7 +41,8 @@ import { ImageStore, validateImages } from './images'
 import type { WalletFunding, FundingRequest } from './walletFunding'
 import { fundingNetworks } from './walletNetworks'
 import {FundingApprovals} from './fundingApprovals'
-import {doneText,fundingDetail,fundingText,type ConversationNotificationKind} from './notificationText'
+import {doneText,fundingDetail,fundingText,isDecision,isDone,type ConversationNotificationKind} from './notificationText'
+import {ConversationAlerts} from './conversationAlerts'
 import { RemoteController, type RemoteView } from './remote'
 import { newConversationCwd } from './conversationCwd'
 import {designBrief, isDesignPreset, type DesignInput, type DesignPreset} from '../shared/design'
@@ -417,6 +418,7 @@ function emit(e: RelaisEvent): void {
     recovery?.completed(id)
     if(!quitting)void (orchestration?.settleSelfRoute(id) ?? Promise.resolve()).then(()=>flushHeldMail(id)).catch(error=>emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'error',text:String(error)}]}}))
   }
+  if(e.type==='session' && e.event.type==='turn-done')setImmediate(()=>announceReleased(e.sessionId))
   if(e.type==='session-removed') { recovery?.forget(e.sessionId); limitManager?.cancel(e.sessionId, false); pendingHeldMail.delete(e.sessionId); routines.forget(e.sessionId) }
   // Extracted once per items event, only if an observer needs it; no observer modifies it.
   let referenceTexts:string[]|undefined
@@ -532,7 +534,8 @@ const sessions: SessionManager = new SessionManager({
   fileContext:files=>attachments.context(files),
   eventSequence:id=>eventSequences.get(id) ?? 0,
   notify: (title, body, sessionId, kind) => notifyConversation(sessionId, title, body, kind),
-  shouldNotify: (sessionId) => !focusedOn(sessionId)
+  // notifyConversation checks the focus itself, once the user's request is marked as answered.
+  shouldNotify: () => true
 })
 
 function showConversation(id:string):void {
@@ -551,15 +554,31 @@ function pauseForQuota(input: ReservePauseInput): void {
 
 function notifyConversation(sessionId: string, title: string, body: string, kind: ConversationNotificationKind): void {
   // Dozens of normal routine results a day would bury the rest. Errors, daily routines and later replies still notify.
-  const quiet = kind === 'result' && body.startsWith(doneText()) && routines.quiet(sessionId)
-  if (quiet || focusedOn(sessionId)) return
-  remote?.pushNotify(sessionId, title, body, kind)
+  const quiet = kind === 'result' && isDone(body) && routines.quiet(sessionId)
+  // Read even when the user is looking at the conversation: they see the answer, so it is no longer awaited.
+  const chosen = alerts.shows(sessionId, body, kind), important = store.state.prefs.notifications !== 'all'
+  if (quiet || focusedOn(sessionId) || (important && !chosen && (kind === 'progress' || !routines.running(sessionId)))) return
+  showNotification(sessionId, title, body, isDecision(body) ? 'attention' : kind, important || chosen)
+}
+
+function showNotification(sessionId: string, title: string, body: string, kind: ConversationNotificationKind, chosen: boolean): void {
+  remote?.pushNotify(sessionId, title, body, kind, chosen)
   if (!Notification.isSupported()) return
   const n = new Notification({ title, body })
   n.on('click', () => {
     showConversation(sessionId)
   })
   n.show()
+}
+
+/** The last grouped conversation of an organizer the user was waiting for has finished. */
+function announceReleased(id: string): void {
+  if (quitting) return
+  for (const organizer of alerts.released(id)) {
+    const title = engines.summary(organizer)?.title
+    if (!title || focusedOn(organizer) || store.state.prefs.notifications === 'all') continue
+    showNotification(organizer, title, doneText('Les conversations du groupe ont toutes fini.'), 'result', true)
+  }
 }
 
 const codex: CodexSessions = new CodexSessions({
@@ -636,6 +655,13 @@ const antigravity = new Antigravity({
 })
 accounts.antigravity = antigravity
 const engines: Engines = new Engines({ mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true })
+const alerts = new ConversationAlerts({
+  summary: id => engines.listed(id),
+  members: id => engines.summaries().filter(item => item.coordinatorId === id),
+  expects: id => pendingHeldMail.has(id) || Object.values(store.session(id).workerStarts ?? {}).some(start => start.state === 'queued' || start.state === 'starting'),
+  read: id => store.session(id).asked,
+  write: (id, asked) => { store.patchSession(id, { asked }) }
+})
 summariesSource=engines
 const quotaResumes=new QuotaResumes({store,summary:id=>engines.summary(id),pending:id=>engines.hasPendingRequests(id),
   lastUser:async id=>(await engines.snapshot(id,{limit:128})).items.findLast(item=>item.kind==='user')?.id ?? null,
@@ -754,7 +780,11 @@ const updates=new LocalUpdates({dir:join(store.dir,'updates'),currentVersion:app
       `${busy?`${busy} conversation(s) ou lancement(s) locaux en cours. `:''}Toutes les réponses et tous les processus moteurs locaux seront arrêtés pour la mise à jour. L’historique et les brouillons texte enregistrés sont conservés. Après redémarrage, les conversations interrompues reprennent toutes seules (les comptes API facturés attendent dans Interrompues). Les pièces jointes non envoyées devront être ajoutées à nouveau. Les tâches cloud déjà lancées restent indépendantes.`}
   return (await messageBox(win,options)).response===1
 },quit:()=>app.quit(),changed:view=>emit({type:'updates',view})})
-recovery=new InterruptedWork({store,active:()=>engines.workingConversations(),context:id=>engines.recoveryContext(id),isArchived:id=>engines.summary(id)?.archived===true,send:(id,prompt,valid,interactive,messageId)=>engines.send(id,prompt,[],[],valid,false,interactive,messageId),changed:view=>emit({type:'recovery',view}),unavailable:conversationUnavailable})
+recovery=new InterruptedWork({store,active:()=>engines.workingConversations(),context:id=>engines.recoveryContext(id),isArchived:id=>engines.summary(id)?.archived===true,send:(id,prompt,valid,interactive,messageId,byUser)=>{
+  const send=()=>engines.send(id,prompt,[],[],valid,false,interactive,messageId)
+  // A whole batch resumed by the user: workers still report to their organizer.
+  return byUser && !engines.listed(id)?.coordinatorId?alerts.during(id,send):send()
+},changed:view=>emit({type:'recovery',view}),unavailable:conversationUnavailable})
 /**
  * Why a conversation cannot be resumed or relaunched automatically right now (Recovery and launch relaunch).
  * `sending`: a new prompt may move a Google conversation to a free account, which a Recovery resume cannot.
@@ -1000,15 +1030,18 @@ remote = new RemoteController({
   defaultFolder: () => newConversationCwd(HOME, existsSync, store.state.prefs.lastCwd),
   snapshot: (id) => engines.snapshot(id),
   // These calls are made by the paired iPhone composer through signed, leased remote operations.
-  start: (input, text, images) => engines.start(input, text, validateImages(images)),
+  start: async (input, text, images) => {
+    const id = input.id ?? randomUUID()
+    return alerts.opened(id, () => engines.start({ ...input, id }, text, validateImages(images)))
+  },
   send: async (id, text, images) => {
-    await engines.send(id, text, validateImages(images), [], undefined, false, 'phone')
+    await alerts.during(id, () => engines.send(id, text, validateImages(images), [], undefined, false, 'phone'))
     recovery?.markManualContinuation(id)
   },
-  interrupt: (id) => engines.interrupt(id),
-  respond: (id, requestId, decision) => engines.respond(id, requestId, decision),
+  interrupt: (id) => { alerts.cancel(id); return engines.interrupt(id) },
+  respond: (id, requestId, decision) => { engines.respond(id, requestId, decision); alerts.asked(id) },
   update: (id, patch) => engines.update(id, patch, false, undefined, 'phone'),
-  continueOn: (id, accountId) => engines.continueOn(id, accountId),
+  continueOn: (id, accountId) => alerts.during(id, () => engines.continueOn(id, accountId)),
   pendingRequest: (id, requestId) => engines.pendingRequest(id, requestId),
   isSwitching: (id) => engines.isSwitching(id),
   unguarded: (id) => sessions.unguarded(id),
@@ -1285,10 +1318,11 @@ ipcMain.handle('recovery:resume',(event,target?:string | string[],interactive=fa
   if(Array.isArray(target)) {
     if(target.length>256 || target.some(id=>typeof id!=='string' || !id || id.length>256))
       throw new Error('Invalid conversations to resume.')
-    return recovery!.resume(target)
+    return recovery!.resume(target,{byUser:true})
   }
   optIdArg(target,'Invalid conversation to resume.')
-  return recovery!.resume(target,interactive===true && allowMissing===true && !!target && !!engines.summary(target)?.googleResume)
+  const resume=()=>recovery!.resume(target,{byUser:!target,allowMissing:interactive===true && allowMissing===true && !!target && !!engines.summary(target)?.googleResume})
+  return target?alerts.during(target,resume):resume()
 })
 handle('recovery:forget',(id:unknown)=>{recovery!.forget(idArg(id,'Invalid conversation.'))})
 handle('recovery:dismiss',(scope?:string)=>recovery!.dismiss(scope==='stale' || scope==='blocked'?scope:'all'))
@@ -1564,12 +1598,13 @@ function composerMessageId(id: unknown): string | undefined {
   if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) throw Error('Identifiant de message invalide.')
   return id
 }
-handle('start', (input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],messageId?:string) => {
+handle('start', async (input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],messageId?:string) => {
   if (!input || typeof input.cwd !== 'string' || typeof input.accountId !== 'string') throw new Error('Paramètres invalides')
     const clean = sanitizePatch({ categoryOverride: input.categoryOverride, accountRouting: input.accountRouting, model: input.model, effort: input.effort, permissionMode: input.permissionMode, fastMode:input.fastMode })
-  return engines.start(
+  const id = typeof input.id === 'string' ? input.id : randomUUID()
+  return alerts.opened(id, () => engines.start(
     {
-      id: typeof input.id === 'string' ? input.id : undefined,
+      id,
       projectId:input.projectId,
       categoryOverride: clean.categoryOverride ?? undefined,
       cwd: input.cwd,
@@ -1582,7 +1617,7 @@ handle('start', (input: NewSessionInput, text: string, images: ImageAttachment[]
     },
     String(text ?? ''),
     validateImages(images),files,undefined,undefined,composerMessageId(messageId)
-  )
+  ))
 })
 const apexRepoRoot = process.env.APEX_REPO_ROOT
   || [process.cwd(), resolve(__dirname, '../..')].find(dir => existsSync(join(dir, 'src/main/apexChats.ts')))
@@ -1593,7 +1628,7 @@ handle('apexChat', (target: unknown, preferredAccountId?: string) => {
   return apexChats.ensure(target, preferredAccountId)
 })
 handle('send', async (id: string, text: string, images: ImageAttachment[],files:MessageFile[]=[],interactive=false,messageId?:string) => {
-  await engines.send(id, text, validateImages(images),files,undefined,false,interactive===true,composerMessageId(messageId))
+  await alerts.during(id, () => engines.send(id, text, validateImages(images),files,undefined,false,interactive===true,composerMessageId(messageId)))
   recovery?.markManualContinuation(id)
 })
 handle('attachments:import',(paths:string[])=>attachments.import(paths))
@@ -1604,13 +1639,14 @@ handle('attachments:preview',async(id:string)=>{
   await new Promise<void>((resolve,reject)=>{child.once('spawn',resolve);child.once('error',()=>reject(new Error('Aperçu indisponible. Utilise Afficher dans le Finder.')))})
   child.unref()
 })
-handle('interrupt', (id: string, scope?: InterruptScope) => engines.interrupt(id, scope === 'local' ? 'local' : 'foreground'))
-handle('respond', (id: string, requestId: string, decision: PermissionDecision) => engines.respond(id, requestId, decision))
+handle('interrupt', (id: string, scope?: InterruptScope) => { alerts.cancel(id); return engines.interrupt(id, scope === 'local' ? 'local' : 'foreground') })
+handle('pendingRequests', (id: unknown) => engines.pendingRequests(idArg(id, 'Conversation invalide.')))
+handle('respond', (id: string, requestId: string, decision: PermissionDecision) => { engines.respond(id, requestId, decision); alerts.asked(id) })
 handle('update', async (id: string, patch: SessionPatch) => { await engines.update(id, sanitizePatch(patch), false, undefined, true); void flushHeldMail(id).catch(() => undefined) })
-handle('continueOn', (id: string, accountId: string) => engines.continueOn(id, accountId))
+handle('continueOn', (id: string, accountId: string) => alerts.during(id, () => engines.continueOn(id, accountId)))
 // Validated before the optional chain, which would otherwise skip evaluating the argument.
 handle('limit:cancel', (id: unknown) => { const checked = idArg(id, 'Conversation invalide.'); limitManager?.cancel(checked) })
-handle('limit:override', async (id: unknown) => { const checked = idArg(id, 'Conversation invalide.'); await limitManager?.override(checked) })
+handle('limit:override', async (id: unknown) => { const checked = idArg(id, 'Conversation invalide.'); await alerts.during(checked, async () => limitManager?.override(checked)) })
 handle('fork', (id: string) => engines.fork(id))
 
 handle('accounts:add', async (input: { label: string; letter: string; color: string; provider?: Provider;expectedEmail?:string;apiKey?:string }) => {
@@ -1805,6 +1841,7 @@ handle('prefs', (patch: Partial<Prefs>) => {
   if (typeof patch.defaultAccountId === 'string') allowed.defaultAccountId = patch.defaultAccountId
   if (typeof patch.guardConnectors === 'boolean') allowed.guardConnectors = patch.guardConnectors
   if (patch.language === 'en' || patch.language === 'fr') allowed.language = patch.language
+  if (patch.notifications === 'important' || patch.notifications === 'all') allowed.notifications = patch.notifications
   if (patch.collapsedCategories !== undefined) allowed.collapsedCategories = sanitizeCollapsedCategories(patch.collapsedCategories,store.state.prefs.customFolders)
   if (patch.expandedOrganizers !== undefined) {
     if (!Array.isArray(patch.expandedOrganizers)) throw new Error('Groupes de conversations invalides.')

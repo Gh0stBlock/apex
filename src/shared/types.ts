@@ -243,6 +243,8 @@ export interface Prefs {
   autoSwitch: boolean
   /** Ask before connector actions that send, share or delete (see shared/guard.ts). */
   guardConnectors: boolean
+  /** Missing or `important`: questions, errors, decisions and what the user asked for. `all`: every finished turn. */
+  notifications?: 'important' | 'all'
   /** Voice control (spec 2026-11-12-jarvis). Absent in old profiles: off with defaults. */
   jarvis?: import('./jarvis/types').JarvisPrefs
 }

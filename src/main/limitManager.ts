@@ -410,7 +410,7 @@ export class LimitManager {
         delete this.records[id]
         this.deps.store.flush()
         this.deps.changed()
-        this.deps.notify?.(id, live.title, `Reprise automatique sur ${targetAccount.label}`, 'result')
+        this.deps.notify?.(id, live.title, `Reprise automatique sur ${targetAccount.label}`, 'progress')
       }
     } catch {
       // Never blindly retry an ambiguous dispatch after crossing the engine boundary.

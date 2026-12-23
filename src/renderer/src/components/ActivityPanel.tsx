@@ -1,18 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ACTIVITY_LABELS, activityCounts, conversationActivity, recentlyFinished } from '../../../shared/activity'
 import type { CloudConversationOverview } from '../../../shared/cloudTasks'
+import type { PermissionRequest } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { api, interrupt, openActivity, select, useApp } from '../store'
 import { AgentActivity } from './AgentActivity'
 import { Badge } from './Badge'
 import { IconX } from './icons'
 import { LocalStopButton } from './LocalStopButton'
+import { PermissionCard } from './PermissionCard'
 import { normalizeInterruptedStatus, RecoveryList } from './RecoveryPopover'
 import { errorText } from './ui'
 import './recovery.css'
 
 type ActivityFilter = 'all' | 'active' | 'attention' | 'interrupted' | 'cloud'
 const FINISHED_CAP = 5
+
+/** The question, plan or approval a conversation waits for, answered in place. The store only keeps the requests of
+ *  opened conversations, so this reads them from the engine whenever one arrives or is settled. */
+function WaitingRequests({ id }: { id: string }) {
+  const [requests, setRequests] = useState<PermissionRequest[]>([])
+  useEffect(() => {
+    let live = true
+    const read = () => void api.pendingRequests(id).then(next => { if (live) setRequests(next) }).catch(() => undefined)
+    const unsubscribe = api.onEvent(e => { if (e.type === 'session' && e.sessionId === id && (e.event.type === 'permission' || e.event.type === 'permission-cleared')) read() })
+    read()
+    return () => { live = false; unsubscribe() }
+  }, [id])
+  return requests.length ? <div className="activity-requests">{requests.map(req => <PermissionCard key={req.requestId} sessionId={id} req={req} />)}</div> : null
+}
 
 export function ActivityPanel() {
   const { t, language } = useI18n()
@@ -92,6 +108,7 @@ export function ActivityPanel() {
                 <li key={summary.id}>
                   <div className="activity-row-main"><Badge account={accounts.find(a => a.id === summary.accountId)} size={18} /><button type="button" className="activity-conversation" onClick={() => open(summary.id)}>{summary.title}</button><span className={`activity-state ${activity.running ? 'working' : ''}`}>{activity.running && <AgentActivity small />}{t(...ACTIVITY_LABELS[activity.kind])}</span></div>
                   <div className="small muted">{[activity.background > 0 && `${activity.background} ${t('tâche(s) en arrière-plan', 'background task(s)')}`, activity.queued > 0 && `${activity.queued} ${t('message(s) en attente', 'queued message(s)')}`, activity.unconfirmed > 0 && `${activity.unconfirmed} ${t('état(s) non confirmé(s)', 'unconfirmed state(s)')}`, `${t('Dernier signal', 'Last signal')} : ${date(activity.lastSignalAt)}`].filter(Boolean).join(' · ')}</div>
+                  {activity.kind === 'waiting' && <WaitingRequests id={summary.id} />}
                   <div className="activity-row-actions">
                     <button type="button" className="btn small" onClick={() => open(summary.id)}>{t('Ouvrir le fil', 'Open thread')}</button>
                     {activity.canStopForeground && <button type="button" className="btn small" title={t('Interrompt la réponse au premier plan. Les tâches en arrière-plan gardent leur propre suivi.', 'Interrupts the foreground response. Background tasks retain separate tracking.')} onClick={() => void interrupt(summary.id)}>{t('Arrêter la réponse', 'Stop response')}</button>}

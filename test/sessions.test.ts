@@ -180,6 +180,24 @@ describe('SessionManager', () => {
     expect(new Set(t.notes.map(n=>n.id))).toEqual(new Set([id]))
     await t.sm.shutdown();t.store.flush()
   })
+  it('notifies an API failure without repeating its message in the conversation, and never a limit it handles itself',async()=>{
+    t.setNotify(true);await t.sm.send('s1','Work')
+    t.procs[0].say({...ok,is_error:true,api_error_status:503,terminal_reason:'api_error',result:'Service overloaded'})
+    expect(t.notes.map(n=>n.body)).toEqual(['Erreur : Service overloaded'])
+    expect(JSON.stringify(t.events)).not.toContain('Service overloaded')
+    await t.sm.send('s1','Again');t.procs[0].say(limitMsg);t.procs[0].say(limitResult)
+    expect(t.notes).toHaveLength(1)
+    await t.sm.shutdown();t.store.flush()
+  })
+  it('lists everything a conversation waits for, oldest first, and nothing for another one',async()=>{
+    t.store.patchSession('s1',{permissionMode:'default'});await t.sm.send('s1','Work')
+    for(const id of ['one','two'])t.procs[0].say({type:'control_request',request_id:id,request:{subtype:'can_use_tool',tool_name:'Bash',input:{command:id}}})
+    expect(t.sm.pendingRequests('s1').map(req=>req.requestId)).toEqual(['one','two'])
+    t.sm.respond('s1','one',{behavior:'deny'})
+    expect(t.sm.pendingRequests('s1').map(req=>req.requestId)).toEqual(['two'])
+    expect(t.sm.pendingRequests('unknown')).toEqual([])
+    await t.sm.shutdown();expect(t.sm.pendingRequests('s1')).toEqual([]);t.store.flush()
+  })
   it('honors No approvals when the native engine still asks to run Bash or write a file',async()=>{
     try{
       await t.sm.send('s1','Synthetic task')

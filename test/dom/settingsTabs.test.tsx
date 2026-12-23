@@ -147,6 +147,20 @@ describe('Tabbed 6-tab Settings dialog', () => {
     expect(accountSelect.value).toBe('auto:claude')
   })
 
+  it('notifies only what matters by default and can go back to every finished turn', async () => {
+    mocks.state.settingsTab = 'general'
+    await dom.render(<AccountsPanel />)
+    const toggle = () => [...dom.host.querySelectorAll('label')].find((el) => el.textContent?.startsWith('Only what matters'))!.querySelector('input')!
+    expect(toggle().checked).toBe(true)
+    await act(async () => toggle().click())
+    expect(mocks.prefs).toHaveBeenLastCalledWith({ notifications: 'all' })
+    mocks.state.prefs.notifications = 'all'
+    await dom.render(<AccountsPanel key="again" />)
+    expect(toggle().checked).toBe(false)
+    await act(async () => toggle().click())
+    expect(mocks.prefs).toHaveBeenLastCalledWith({ notifications: 'important' })
+  })
+
   it('renders connected tools as quiet chips without decorative status dots', async () => {
     await act(async () =>
       dom.root.render(

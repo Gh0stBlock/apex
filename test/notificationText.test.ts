@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest'
-import {attentionText,clip,doneText,errorText,firstSentence,fundingDetail,fundingText} from '../src/main/notificationText'
+import {attentionText,clip,doneText,errorText,firstSentence,fundingDetail,fundingText,isDecision,isDone,isError} from '../src/main/notificationText'
 
 describe('Notification text',()=>{
   it('says a turn ended with the first sentence of its reply, without Markdown',()=>{
@@ -8,6 +8,17 @@ describe('Notification text',()=>{
     expect(doneText('```ts\nconst a = 1\n```')).toBe('Terminé')
     expect(doneText(undefined)).toBe('Terminé')
     expect(firstSentence('Version 0.5.66 prête. Ensuite')).toBe('Version 0.5.66 prête.')
+  })
+  it('says a decision is awaited when the reply asks for one, first or last',()=>{
+    expect(doneText('[ATTENTION] Merge **now** or on Monday? Both work.')).toBe('Décision attendue : Merge now or on Monday?')
+    expect(doneText('The PR is ready.\n\n[ATTENTION] Merge it?')).toBe('Décision attendue : Merge it?')
+    expect(doneText('The PR is ready.\n\n[ATTENTION]')).toBe('Décision attendue : The PR is ready.')
+    expect(doneText('[ATTENTION]')).toBe('Décision attendue')
+    expect(doneText('Added the [ATTENTION] tag to the prompt.')).toBe('Terminé : Added the [ATTENTION] tag to the prompt.')
+  })
+  it('recognizes its own texts, and nothing that only looks like them',()=>{
+    for(const [is,text] of [[isDone,doneText('ok')],[isDone,doneText()],[isError,errorText('x')],[isError,errorText()],[isDecision,doneText('[ATTENTION] x')]] as const)expect(is(text)).toBe(true)
+    expect([isDone('Terminée'),isError('Erreurs : 3'),isDone(errorText('Terminé : x')),isDecision('Décision')]).toEqual([false,false,false,false])
   })
   it('never exceeds 100 characters and cuts at a word',()=>{
     const long=doneText('Le correctif touche '+'plusieurs fichiers '.repeat(20)+'du module.')

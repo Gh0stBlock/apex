@@ -142,6 +142,8 @@ export interface RelaisApi {
   previewFile(id:string):Promise<void>
   revealFile(id:string):Promise<void>
   interrupt(id: string, scope?: InterruptScope): Promise<void>
+  /** What a conversation is waiting for, open in a window or not. */
+  pendingRequests(id: string): Promise<import('../shared/types').PermissionRequest[]>
   respond(id: string, requestId: string, decision: PermissionDecision): Promise<void>
   update(id: string, patch: SessionPatch): Promise<void>
   continueOn(id: string, accountId: string): Promise<void>

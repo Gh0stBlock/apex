@@ -25,7 +25,8 @@ interface Deps {
   active:()=>RecoveryContext[]
   context:(id:string)=>RecoveryContext | undefined
   unavailable:(id:string)=>RecoveryUnavailable
-  send:(id:string,prompt:string,valid:()=>boolean,interactive:boolean,messageId?:string)=>Promise<void>
+  /** `byUser`: the user asked to resume this batch, as opposed to Apex after an update. */
+  send:(id:string,prompt:string,valid:()=>boolean,interactive:boolean,messageId?:string,byUser?:boolean)=>Promise<void>
   changed:(view:RecoveryView)=>void
   isArchived?:(id:string)=>boolean
   now?:()=>number
@@ -71,6 +72,7 @@ export class InterruptedWork {
   private closing=false
   private batch:Promise<RecoveryResult> | null=null
   private batchTarget?:string
+  private batchByUser=false
   private batchCancelled=false
   private batchProgress?:RecoveryBatchProgress
   private dispatching=new Set<string>()
@@ -336,12 +338,13 @@ export class InterruptedWork {
     this.emitView()
   }
 
-  resume(target?:string | string[],options:boolean | {allowMissing?:boolean}=false):Promise<RecoveryResult> {
+  resume(target?:string | string[],options:boolean | {allowMissing?:boolean;byUser?:boolean}=false):Promise<RecoveryResult> {
     const allowMissing=typeof options==='boolean'?options:options.allowMissing===true
     const normalizedIds=Array.isArray(target)?[...new Set(target.filter(id=>typeof id==='string' && id.length>0))]:undefined
     const targetKey=target===undefined?'*':Array.isArray(target)?normalizedIds!.slice().sort().join(','):target
     if(this.batch) return this.batchTarget===targetKey ? this.batch : Promise.reject(new Error('Another resume batch is already running.'))
     this.batchTarget=targetKey
+    this.batchByUser=typeof options!=='boolean' && options.byUser===true
     this.batchCancelled=false
     const batch=this.run(typeof target==='string'?target:undefined,normalizedIds,allowMissing).finally(()=>{
       this.batch=null
@@ -408,7 +411,7 @@ export class InterruptedWork {
             return !this.closing && !!live && live.provider===entry.provider && live.accountId===entry.accountId && (!entry.nativeId || live.nativeId===entry.nativeId)
           }
           if(receiptId) {
-            await this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,true,receiptId)
+            await this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,true,receiptId,...(this.batchByUser?[true]:[]))
             const phase=this.records[entry.id]?.phase
             if(phase==='uncertain') result.uncertain++
             else if(phase==='submitted') result.awaiting=(result.awaiting ?? 0)+1
@@ -416,7 +419,7 @@ export class InterruptedWork {
             else result.started++
             continue
           }
-          await this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,false)
+          await (this.batchByUser?this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,false,undefined,true):this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,false))
           result.started++
           if(!this.closing) this.markWorking(entry.id)
         } catch(error) {

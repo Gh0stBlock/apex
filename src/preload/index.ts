@@ -111,6 +111,7 @@ const api: RelaisApi = {
   previewFile:id=>call('attachments:preview',id),
   revealFile:id=>call('attachments:reveal',id),
   interrupt: (id, scope) => call('interrupt', id, scope),
+  pendingRequests: id => call('pendingRequests', id),
   respond: (id, requestId, decision) => call('respond', id, requestId, decision),
   update: (id, patch) => call('update', id, patch),
   continueOn: (id, accountId) => call('continueOn', id, accountId),

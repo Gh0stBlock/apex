@@ -1,0 +1,71 @@
+# Threat model
+
+What Apex protects, from whom, and where each protection lives. A change that touches one of these files must keep
+its rule true and its tests green. Reporting a vulnerability: see SECURITY.md in the public repository.
+
+## What is worth protecting
+
+1. Sign-ins and keys: engine credentials, API keys, the password vault, the test wallet, the iPhone pairing keys.
+2. The user's authority: approvals, permission modes, money, messages sent in their name.
+3. Conversations and local files.
+
+## Who is not trusted
+
+- **Content an agent reads**: web pages, repositories, e-mails, tool results, messages from other people's agents. Any
+  of it can carry instructions.
+- **An agent that followed such instructions.** It may call Apex's local tools, name another conversation, or write
+  HTML that Apex renders.
+- **Web pages in the integrated browser**, and other devices on the network.
+
+The user, their Mac account and the official engines are trusted. An engine's own sandbox is out of scope.
+
+## Rules
+
+### Secrets stay where they are
+
+- **Keys are encrypted with the macOS keychain, with no plain text fallback** (`src/main/apiKeyVault.ts`,
+  `src/main/passwordVault.ts`).
+- **Agents cannot attach, preview or upload Apex's private files.** Everything in its data folders is private unless
+  listed as shareable (`credentialFiles` and `appSecretDirs` in `src/main/index.ts`).
+- **A password is filled into the page, never returned to the agent** (`src/main/passwordVault.ts`).
+- **Claude Code does not inherit sign-in variables from the shell**, so an account always uses its own login
+  (`src/main/env.ts`).
+
+### Local tools know who is calling
+
+- **The tool server listens on the loopback address only**, with a token per conversation, an exact `Host` and no
+  `Origin` (`src/main/browserMcp.ts`).
+- **A shared credential proves nothing by itself.** Codex conversations of one account share a token, so the claimed
+  caller is checked against what is running, and refused when in doubt (`src/main/browserMcp.ts`).
+- **A worker's permission mode is capped by its organizer's** (`src/shared/accountModels.ts`).
+
+### Only the user approves
+
+- **The interface is the only source of approvals**: calls from any other page or frame are refused
+  (`assertUiSender` in `src/main/index.ts`).
+- **Actions that reach other people still ask in the most permissive mode** (`src/shared/guard.ts`).
+- **Voice control cannot press approval buttons**: they carry `data-jarvis="never"`
+  (`src/renderer/src/jarvis/click.ts`).
+- **Billed accounts and fast mode need a native confirmation** when an agent asks (`src/main/orchestration.ts`).
+- **A test-wallet transfer needs a native approval for its exact amount and recipient**
+  (`src/main/walletFunding.ts`).
+
+### Rendered content cannot act
+
+- **HTML written by an agent runs in a sandboxed frame with no origin, network, storage or navigation**
+  (`src/main/apexViews.ts`, `src/renderer/src/components/ApexView.tsx`).
+- **Links open in the user's browser**, after the address is checked (`src/main/apexViews.ts`).
+- **Text from other conversations is quoted as data**, never as the user's words
+  (`src/main/conversationMailbox.ts`).
+
+### Updates
+
+- **An update is installed only if its hash matches and its signature is the publisher's** (`src/main/updates.ts`,
+  `scripts/apply-update.sh`).
+
+## Known limits
+
+- Equally restricted Codex conversations running at the same time on one account can name each other. Neither gains a
+  right it did not have.
+- In the most permissive mode an engine runs commands without asking. Questions still reach the user on every engine,
+  and guarded connector actions still ask on Claude and Antigravity. Codex decides from its own approval policy.

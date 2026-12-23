@@ -60,6 +60,8 @@ export interface SessionRecord {
   projectId?:string
   projectMemory?:ProjectMemory
   unread?:boolean
+  /** The user's own request still being worked on (see conversationAlerts.ts). */
+  asked?:import('./conversationAlerts').AskedMark
   plansByPrompt?:Record<string,PlanStep[]>
   fastMode?: boolean
   tokenUsageByPrompt?: Record<string, TokenUsage>
@@ -332,6 +334,7 @@ export class Store {
     prefs.collapsedOrganizers=sanitizeExpandedOrganizers(prefs.collapsedOrganizers)
     prefs.expandedOrganizers=prefs.expandedOrganizers.filter(id=>!prefs.collapsedOrganizers!.includes(id))
     if(typeof prefs.fallbackToChatGPT!=='boolean') prefs.fallbackToChatGPT=false
+    if(prefs.notifications!=='all')delete prefs.notifications
     if(prefs.jarvis!==undefined) prefs.jarvis=sanitizeJarvisPrefs(prefs.jarvis)
     if ((raw.prefsVersion ?? 1) < 2) {
       prefs.defaultModel = DEFAULT_MODEL

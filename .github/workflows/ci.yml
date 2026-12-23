@@ -1,0 +1,45 @@
+name: CI
+# Types, tests, build, then the real app driven by scripts/smoke.cjs. No secret is used and nothing is published.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      APEX_TELEMETRY: '0'
+    steps:
+      # Pinned to a commit: a moved tag cannot change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test
+      - name: iPhone bridge
+        run: npm run typecheck:iphone && npm run test:iphone
+      # The voice helper needs the Swift toolchain and is not part of this run.
+      - run: npx electron-vite build
+      - name: Drive the real app
+        run: npx electron scripts/smoke.cjs
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke
+          path: test/screenshots/smoke
+          if-no-files-found: ignore
+          retention-days: 14

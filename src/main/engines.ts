@@ -337,6 +337,8 @@ export class Engines {
   /** The engine's own pending request object (read only; the iPhone checks it has not been replaced). */
   pendingRequest(id: string, requestId: string): PermissionRequest | undefined { return this.engine(id).pendingRequest(id, requestId) }
   hasPendingRequests(id:string):boolean {return this.engine(id).hasPendingRequests(id)}
+  /** Everything a conversation is waiting for, whether or not a window has it open (read only). */
+  pendingRequests(id: string): PermissionRequest[] { return this.engine(id).pendingRequests(id) }
   isSwitching(id: string): boolean { return this.switches.has(id) }
 
   async update(id: string, patch: SessionPatch,automatic=false,valid?:()=>boolean,localAccountChange: boolean | 'organizer' | 'phone' = false): Promise<void> {

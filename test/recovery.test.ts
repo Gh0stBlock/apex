@@ -42,6 +42,15 @@ describe('Interrupted conversations',()=>{
     expect(restored.state.recovery?.['task-1'].phase).toBe('pending')
     restored.flush()
   })
+  it('says which resumes the user asked for, so their end is announced, and never the ones after an update',async()=>{
+    const t=setup(),byUser=()=>t.send.mock.calls.map(call=>[call[0],(call as unknown[])[5]===true])
+    t.setActive(['task-0','task-1']);t.recovery.sync();t.stopAndReopen()
+    expect(await t.recovery.resume(['task-0','task-1'],{byUser:true})).toMatchObject({started:2})
+    expect(byUser()).toEqual([['task-0',true],['task-1',true]])
+    t.send.mockClear();t.stopAndReopen()
+    await t.recovery.resume(['task-0'])
+    expect(byUser()).toEqual([['task-0',false]])
+  })
   it('resumes once after an update restart, only the conversations that update interrupted',async()=>{
     const t=setup()
     t.setActive(['task-3']);t.recovery.sync();t.stopAndReopen() // older interruption, left for a person

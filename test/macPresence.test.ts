@@ -31,4 +31,10 @@ describe('iPhone notification routing', () => {
     expect(shouldPushToPhone('attention', { status: 'waiting', coordinatorId: 'organizer' })).toBe(true)
     expect(shouldPushToPhone('attention', undefined)).toBe(true)
   })
+
+  it('follows the filter when it already chose, even for a grouped, running or unlisted conversation', () => {
+    expect(shouldPushToPhone('result', undefined, true)).toBe(true)
+    expect(shouldPushToPhone('result', { status: 'error', coordinatorId: 'organizer' }, true)).toBe(true)
+    expect(shouldPushToPhone('result', { status: 'running' }, true)).toBe(true)
+  })
 })

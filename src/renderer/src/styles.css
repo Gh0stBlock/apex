@@ -426,6 +426,7 @@ input, textarea { font: inherit; color: inherit; }
 .activity-row-main, .activity-row-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .activity-row-main { margin-bottom: 4px; }
 .activity-row-actions { margin-top: 8px; }
+.activity-requests { margin-top: 8px; max-height: 50vh; overflow-y: auto; }
 .activity-conversation { flex: 1; min-width: 0; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
 .activity-state { display: inline-flex; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); }
 .activity-empty { padding: 16px 0; font-size: 12px; }
