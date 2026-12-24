@@ -129,6 +129,11 @@ export class CodexSessions {
   }
 
   owns(id: string): boolean { return this.deps.store.session(id).provider === 'codex' || this.threads.has(id) }
+  /** The conversation shown for a thread, whatever its account. */
+  conversationOf(threadId: string): string | undefined {
+    for (const [id, rec] of Object.entries(this.deps.store.state.sessions)) if (rec.provider === 'codex' && rec.threadId === threadId) return id
+    return undefined
+  }
   nativeThreadId(id: string): string | undefined { return this.metadata(id).threadId }
 
   private metadata(id: string): { accountId: string; threadId?: string } {

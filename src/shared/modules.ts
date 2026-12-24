@@ -7,6 +7,7 @@ export const PREF_MODULE_IDS = [
   'testWallet',
   'jarvis',
   'design',
+  'loadManager',
   'apexChats'
 ] as const
 
@@ -109,6 +110,16 @@ export const APEX_MODULES: readonly ModuleDefinition[] = [
     showInSetup: false
   },
   {
+    id: 'loadManager',
+    name: { fr: 'Load Manager', en: 'Load Manager' },
+    tagline: {
+      fr: 'Met les commandes lourdes en file, garde de la marge sur ce Mac et envoie ce qui peut partir vers tes machines.',
+      en: 'Queues heavy commands, keeps cores free on this Mac and sends eligible work to your remote machines first.'
+    },
+    where: { fr: 'Activité > Load Manager', en: 'Activity > Load Manager' },
+    showInSetup: false
+  },
+  {
     id: 'apexChats',
     name: { fr: 'Chats dev Apex', en: 'Apex Dev Chats' },
     tagline: {
@@ -126,9 +137,9 @@ export function isPrefModuleId(value: unknown): value is PrefModuleId {
   return typeof value === 'string' && (PREF_MODULE_IDS as readonly string[]).includes(value)
 }
 
-export function sanitizeModules(value: unknown, fallback: ModulePrefs = DEFAULT_MODULES): ModulePrefs {
+export function sanitizeModules(value: unknown, fallback: Partial<ModulePrefs> = DEFAULT_MODULES): ModulePrefs {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
-  return modulePrefs(id => (typeof raw[id] === 'boolean' ? (raw[id] as boolean) : fallback[id]))
+  return modulePrefs(id => (typeof raw[id] === 'boolean' ? (raw[id] as boolean) : (fallback[id] ?? DEFAULT_MODULES[id])))
 }
 
 interface ModulePrefSource {

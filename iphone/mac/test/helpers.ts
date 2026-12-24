@@ -41,7 +41,17 @@ export function privateTempDir(prefix = 'apex-remote-test-'): { base: string; di
   const base = mkdtempSync(join(tmpdir(), prefix))
   const dir = join(base, 'remote')
   ensurePrivateDir(dir)
-  return { base, dir, cleanup: () => rmSync(base, { recursive: true, force: true }) }
+  return { base, dir, cleanup: () => removeDir(base) }
+}
+
+// The access log is written in the background and may create its file while the folder is being removed.
+// rmSync's own maxRetries does not cover that case.
+function removeDir(dir: string): void {
+  for (let left = 3; ; left--) {
+    try { return rmSync(dir, { recursive: true, force: true }) } catch (e) {
+      if (!left || (e as NodeJS.ErrnoException).code !== 'ENOTEMPTY') throw e
+    }
+  }
 }
 
 export function p256(): { privateKey: KeyObject; spki: string } {

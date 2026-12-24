@@ -19,6 +19,8 @@ import {launchRelaunchTargets,setLaunchRelaunch} from './launchRelaunch'
 import {MAX_LAUNCH_RELAUNCH,MAX_LAUNCH_RELAUNCH_PROMPT} from '../shared/launchRelaunch'
 import type {LocalRoutines} from './localRoutines'
 import {MAX_ROUTINES,scheduleText,type LocalRoutine} from '../shared/localRoutines'
+import {CONVERSATION_RECENT_MS,conversationRoom,conversationWaitText,type ConversationRoomDecision,type WorkerRoom} from '../shared/conversationRoom'
+import type {LoadConversations} from '../shared/loadManager'
 
 interface WorkerInput {request_id?:unknown;title?:unknown;prompt?:unknown;cwd?:unknown;account_id?:unknown;model?:unknown;effort?:unknown;cancel?:unknown}
 interface MessageInput {request_id?:unknown;target_id?:unknown;message?:unknown}
@@ -59,6 +61,8 @@ interface Deps {
   unattended?:(id:string)=>boolean
   /** Apex private folders a delegated worker may never use as its working folder. */
   protectedDirs?:()=>string[]
+  /** Live Mac load and ceiling from Load Manager. Absent or undefined: fixed MAX_ACTIVE_SPAWNED_WORKERS. */
+  workerRoom?:()=>WorkerRoom|undefined
   home?:string
 }
 /**
@@ -108,6 +112,7 @@ export class Orchestration {
   private configurations=new Map<string,Promise<ReturnType<Orchestration['configReceiptView']>>>()
   private removals=new Map<string,Promise<DeleteReceipt>>()
   private settling=new Map<string,Promise<void>>()
+  private recentStarts:number[]=[]
   private queueTimer?:NodeJS.Timeout
   private disposed=false
   constructor(private deps:Deps) {}
@@ -655,8 +660,36 @@ export class Orchestration {
     this.deps.store.setOrganizerExpanded(id,true,false)
     this.deps.changed()
   }
-  private receiptView(receipt:WorkerStartReceipt,duplicate:boolean) {
-    return {conversationId:receipt.childId,url:conversationLink(receipt.childId),delivery:receipt.state,duplicate,...(receipt.error?{error:receipt.error}:{}),note:receipt.state==='prepared'?'Created as a draft on the requested account. Open the conversation in Apex on the Mac, review its mission and send it from the composer.':receipt.state==='unconfirmed'?'Creation/send is unconfirmed. Inspect this same conversation; do not create a replacement automatically.':receipt.state==='queued'?`All ${MAX_ACTIVE_SPAWNED_WORKERS} worker slots are busy. Apex starts this mission by itself when one frees up: do not retry or replace it. Call again with the same arguments and cancel:true to withdraw it.`:receipt.state==='cancelled'?'This launch was withdrawn before it started: nothing was sent.':undefined}
+  /** Delegated conversation counts and current ceiling for Load Manager. */
+  conversations():LoadConversations {
+    const {active,waiting,limit,max,reason}=this.roomDecision()
+    return {active,waiting,limit,max,reason}
+  }
+  private roomDecision(spawner=this.spawners(),waiting=this.queue().length,now=Date.now(),active=this.activeWorkers(spawner)):ConversationRoomDecision {
+    this.pruneRecentStarts(now)
+    return conversationRoom({
+      active,
+      waiting,
+      recentStarts:this.recentStarts,
+      now,
+      room:this.deps.workerRoom?.(),
+      defaultMax:MAX_ACTIVE_SPAWNED_WORKERS
+    })
+  }
+  private pruneRecentStarts(now:number):void {
+    if(this.recentStarts.length)this.recentStarts=this.recentStarts.filter(at=>at<=now && now-at<CONVERSATION_RECENT_MS)
+  }
+  private recordLaunch(now=Date.now()):void {
+    this.pruneRecentStarts(now)
+    this.recentStarts.push(now)
+  }
+  private receiptView(receipt:WorkerStartReceipt,duplicate:boolean,decision?:ConversationRoomDecision) {
+    const queuedNote=()=>{
+      const room=this.deps.workerRoom?.()
+      if(!room)return `All ${MAX_ACTIVE_SPAWNED_WORKERS} worker slots are busy. Apex starts this mission by itself when one frees up: do not retry or replace it. Call again with the same arguments and cancel:true to withdraw it.`
+      return conversationWaitText(decision ?? this.roomDecision(),this.deps.store.state.prefs.language==='en').note
+    }
+    return {conversationId:receipt.childId,url:conversationLink(receipt.childId),delivery:receipt.state,duplicate,...(receipt.error?{error:receipt.error}:{}),note:receipt.state==='prepared'?'Created as a draft on the requested account. Open the conversation in Apex on the Mac, review its mission and send it from the composer.':receipt.state==='unconfirmed'?'Creation/send is unconfirmed. Inspect this same conversation; do not create a replacement automatically.':receipt.state==='queued'?queuedNote():receipt.state==='cancelled'?'This launch was withdrawn before it started: nothing was sent.':undefined}
   }
   /** Child conversation id -> the conversation whose create_grouped_conversation started it. */
   private spawners():Map<string,string> {
@@ -729,12 +762,21 @@ export class Orchestration {
     const receipt:WorkerStartReceipt={childId:randomUUID(),payloadHash,state:'starting',createdAt:Date.now()}
     const mission:WorkerMission={title,prompt:value.prompt.trim(),cwd,accountId:account.id,model,effort}
     // A metered mission only becomes a draft: it holds no slot. Others line up behind the launches already waiting.
-    if(!isApiAccount(account) && (this.queue().length || this.activeWorkers(spawner)>=MAX_ACTIVE_SPAWNED_WORKERS)) {
+    const waiting=this.queue().length
+    const room=this.deps.workerRoom?.()
+    const decision=this.roomDecision(spawner,waiting)
+    if(!isApiAccount(account) && (waiting || !decision.allowLaunch)) {
       const queued={...receipt,state:'queued' as const,mission}
       this.saveStart(id,key,queued)
-      this.notice(id,'info',title,`en attente d’une place (${MAX_ACTIVE_SPAWNED_WORKERS} conversations déléguées actives). Elle démarrera toute seule.`,`waiting for a slot (${MAX_ACTIVE_SPAWNED_WORKERS} delegated conversations active). It will start by itself.`)
+      if(room) {
+        const fr=conversationWaitText(decision,false).notice
+        const en=conversationWaitText(decision,true).notice
+        this.notice(id,'info',title,fr,en)
+      } else {
+        this.notice(id,'info',title,`en attente d’une place (${MAX_ACTIVE_SPAWNED_WORKERS} conversations déléguées actives). Elle démarrera toute seule.`,`waiting for a slot (${MAX_ACTIVE_SPAWNED_WORKERS} delegated conversations active). It will start by itself.`)
+      }
       this.armQueue()
-      return Promise.resolve(this.receiptView(queued,false))
+      return Promise.resolve(this.receiptView(queued,false,decision))
     }
     return this.launch(id,key,parent,account,receipt,mission,valid)
   }
@@ -778,11 +820,13 @@ export class Orchestration {
   }
   private drainQueue():void {
     const waiting=this.queue(),store=this.deps.store
-    let free=waiting.length?MAX_ACTIVE_SPAWNED_WORKERS-this.activeWorkers():0
+    if(!waiting.length)return
+    const spawner=this.spawners()
+    let active=this.activeWorkers(spawner),remaining=waiting.length
     for(const {id,key,receipt,mission} of waiting) {
-      if(free<=0)return
+      if(!this.roomDecision(spawner,remaining,Date.now(),active).allowLaunch)return
       const parent=this.find(id),account=store.account(mission.accountId)
-      if(store.session(id).deleted || parent?.archived){this.withdraw(id,key,receipt);continue}
+      if(store.session(id).deleted || parent?.archived){this.withdraw(id,key,receipt);remaining--;continue}
       // A disconnected account or a catalog still loading is temporary: keep waiting, never use another account.
       if(!parent || !account?.loggedIn || !store.account(parent.accountId)?.loggedIn)continue
       let cwd:string
@@ -793,9 +837,11 @@ export class Orchestration {
       } catch(error) {
         this.withdraw(id,key,receipt,failure(error))
         this.notice(id,'warn',mission.title,`non lancée. ${failure(error)}`,`not started. ${failure(error)}`)
+        remaining--
         continue
       }
-      free--
+      active++
+      remaining--
       const {mission:_mission,...rest}=receipt
       void this.launch(id,key,parent,account,{...rest,state:'starting'},{...mission,cwd},()=>!this.disposed).then(view=>{
         if(view.delivery==='unconfirmed')this.notice(id,'warn',mission.title,'lancement non confirmé. Vérifie avant de relancer.','launch unconfirmed. Check before starting it again.')
@@ -825,6 +871,7 @@ export class Orchestration {
       return Promise.resolve(this.receiptView(prepared,false))
     }
     this.launching.add(receipt.childId)
+    this.recordLaunch()
     const task=(async()=>{
       try {
         const childId=await Promise.resolve().then(()=>{if(!guard())throw new Error('Création de conversation annulée.');return this.deps.start(input,prompt,guard,parent.accountId!)})

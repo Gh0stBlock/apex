@@ -1,0 +1,131 @@
+/* Load Manager view & settings: calm, aligned numbers, tokens only (light and dark). */
+
+.lm-root { display: flex; flex-direction: column; gap: 12px; }
+
+.lm-summary {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 12px;
+  padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.lm-summary-main { font-weight: 500; color: var(--text); }
+.lm-summary-sub { font-size: 11.5px; color: var(--muted); }
+
+.lm-notice {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel);
+  font-size: 12px; line-height: 1.45; color: var(--text);
+}
+.lm-notice.warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: color-mix(in srgb, var(--warn) 8%, var(--panel));
+}
+.lm-notice.danger {
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, var(--panel));
+}
+.lm-notice-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+
+.lm-section {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--panel);
+}
+.lm-section.warn { border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.lm-section-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0;
+}
+.lm-section-title {
+  margin: 0; font-size: 12.5px; font-weight: 600; color: var(--text);
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lm-section-meta {
+  flex-shrink: 0; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.lm-section-meta.warn { color: var(--warn); }
+.lm-section-meta.danger { color: var(--danger); }
+
+.lm-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.lm-list-scroll { max-height: 280px; overflow-y: auto; }
+.lm-row {
+  display: flex; flex-direction: column; gap: 3px; padding: 7px 0;
+  border-top: 1px solid var(--border); min-width: 0;
+}
+.lm-row:first-child { border-top: 0; padding-top: 2px; }
+.lm-row:last-child { padding-bottom: 2px; }
+
+.lm-row-main {
+  display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px;
+}
+.lm-kind { flex-shrink: 0; font-weight: 500; color: var(--text); white-space: nowrap; }
+.lm-project {
+  flex: 1 1 80px; min-width: 0; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lm-conv-link {
+  flex: 0 1 200px; min-width: 0; padding: 1px 4px; border-radius: 4px;
+  color: var(--accent); font-size: 12px; text-align: left;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.lm-conv-link:hover { background: var(--hover); text-decoration: underline; }
+.lm-conv-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lm-time {
+  flex-shrink: 0; margin-left: auto; font-size: 11.5px; color: var(--muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right;
+}
+
+.lm-row-sub {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px;
+  font-size: 11.5px; color: var(--muted); line-height: 1.4; min-width: 0;
+}
+.lm-row-sub-text { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.lm-row-sub.warn .lm-row-sub-text { color: var(--warn); }
+.lm-row-sub.danger .lm-row-sub-text { color: var(--danger); }
+
+.lm-outcome {
+  flex-shrink: 0; font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.lm-outcome.ok { color: var(--ok); }
+.lm-outcome.warn { color: var(--warn); }
+.lm-outcome.danger { color: var(--danger); }
+
+.lm-empty { margin: 2px 0; font-size: 12px; color: var(--muted); }
+.lm-conversations {
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: 9px; background: var(--panel);
+  font-size: 12.5px; color: var(--text); font-variant-numeric: tabular-nums;
+}
+
+/* Embedded Settings inside ModulesPanel */
+.lm-settings { display: flex; flex-direction: column; gap: 10px; }
+.lm-setting-row {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+}
+.lm-setting-copy { display: flex; flex-direction: column; gap: 2px; flex: 1 1 220px; min-width: 0; }
+/* In the column of the settings, that basis would be a height. */
+.lm-settings > .lm-setting-copy { flex: none; }
+.lm-setting-label { font-size: 12.5px; font-weight: 500; color: var(--text); }
+.lm-setting-hint { font-size: 11.5px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.lm-setting-control { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.lm-number {
+  width: 72px; padding: 4px 8px; border: 1px solid var(--border-strong); border-radius: 6px;
+  background: var(--bg); color: var(--text); font-size: 12.5px; font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.lm-number:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent); }
+.lm-connector-name {
+  max-width: 220px; font-size: 12px; color: var(--text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lm-projects {
+  list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px;
+}
+.lm-project-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg);
+  min-width: 0;
+}
+.lm-project-name {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--text);
+}
+.lm-project-origin {
+  font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

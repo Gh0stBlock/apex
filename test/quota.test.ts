@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest'
-import {sharedQuota,modelQuota,conversationQuota,routeProviderAccount,accountReserveState,accountUnblockAtMs,providerReserveStatus} from '../src/shared/quota'
+import {activeAccountCounts,sharedQuota,modelQuota,conversationQuota,routeProviderAccount,accountReserveState,accountUnblockAtMs,providerReserveStatus} from '../src/shared/quota'
 import {codexUsage} from '../src/main/codexAccounts'
 import type {Account} from '../src/shared/types'
 
@@ -109,5 +109,100 @@ describe('shared account and model quotas',()=>{
     expect(status.reserveWindow?.label).toBe('5h')
     // Soft reserve pauses never make conversationQuota claim a hard provider block.
     expect(conversationQuota(onlyFiveHour,'claude-opus-5-5',{accountId:'b',resetsAt:sec('2026-11-20T18:30:00Z'),reserve:true},t0).status).toBe('available')
+  })
+  it('orders under_reserve and reserve accounts by headroom per day and active load when active is provided, while keeping legacy order without it',()=>{
+    const t0=Date.parse('2026-12-24T04:00:00.000Z')
+    const atDays=(d:number)=>Math.round((t0+d*86_400_000)/1000)
+    const mk=(id:string,usage:Account['usage']):Account=>({
+      ...a,id,label:id,models:[{value:'opus',label:'Opus',resolvedModel:'claude-opus-5-6'}],usage
+    })
+    // A resets sooner (1d) with only 5% left before 95% cap -> score 5/1 = 5.
+    // B resets later (2d) with 40% left before 95% cap -> score 40/2 = 20.
+    const lowSoon=mk('a',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.90,resetsAt:atDays(1)}})
+    const roomyLater=mk('b',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.55,resetsAt:atDays(2)}})
+    const unobserved=mk('cold',undefined)
+    const stale=mk('stale',{status:'allowed',updatedAt:t0-1e8,sevenDay:{utilization:.10,resetsAt:atDays(-1)}})
+
+    // Without active: legacy order picks soonest reset (a), unchanged.
+    expect(routeProviderAccount([lowSoon,roomyLater,unobserved,stale],'claude','opus',{now:t0})?.account.id).toBe('a')
+
+    // With active: roomyLater (20) beats lowSoon (5), and cold/stale stay in tier 'unknown' (never treated as empty).
+    const empty=new Map<string,number>()
+    const picked=routeProviderAccount([lowSoon,roomyLater,unobserved,stale],'claude','opus',{now:t0,active:empty})
+    expect(picked?.account.id).toBe('b')
+    expect(picked?.candidates.map(c=>[c.account.id,c.tier])).toEqual([['b','under_reserve'],['a','under_reserve'],['stale','unknown'],['cold','unknown']])
+
+    // Active conversations divide score by (1 + active): b with 4 active (20/5=4) loses to a with 0 active (5/1=5).
+    expect(routeProviderAccount([lowSoon,roomyLater],'claude','opus',{now:t0,active:new Map([['b',4]])})?.account.id).toBe('a')
+
+    // Bottleneck window ("window that leaves the least"): c has huge 7d headroom (40/2=20) but 5h at 88% -> (90-88)/0.5 = 4 < 5.
+    const tight5h=mk('c',{status:'allowed',updatedAt:t0,fiveHour:{utilization:.88,resetsAt:atDays(0.1)},sevenDay:{utilization:.55,resetsAt:atDays(2)}})
+    expect(routeProviderAccount([lowSoon,tight5h],'claude','opus',{now:t0,active:empty})?.account.id).toBe('a')
+
+    // Equality falls back to current order (soonest reset wins): both have score 10 (10/1 vs 20/2).
+    const tieSoon=mk('t1',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.85,resetsAt:atDays(1)}})
+    const tieLater=mk('t2',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.75,resetsAt:atDays(2)}})
+    expect(routeProviderAccount([tieLater,tieSoon],'claude','opus',{now:t0,active:empty})?.account.id).toBe('t1')
+
+    // preferredId wins when within 20% of best (>= 0.8 * best, exact boundary inclusive), loses below 80%.
+    const best10=mk('best',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.85,resetsAt:atDays(1)}}) // score 10
+    const pref8=mk('pref8',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.87,resetsAt:atDays(1)}}) // score 8 = 0.8 * 10
+    const pref79=mk('pref79',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.871,resetsAt:atDays(1)}}) // score 7.9 < 8
+    expect(routeProviderAccount([best10,pref8],'claude','opus',{now:t0,preferredId:'pref8',active:empty})?.account.id).toBe('pref8')
+    expect(routeProviderAccount([best10,pref79],'claude','opus',{now:t0,preferredId:'pref79',active:empty})?.account.id).toBe('best')
+    // preferredId never beats a higher tier.
+    const inReserve=mk('res',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.96,resetsAt:atDays(1)}})
+    expect(routeProviderAccount([best10,inReserve],'claude','opus',{now:t0,preferredId:'res',active:empty})?.account.id).toBe('best')
+
+    // Inside reserve tier: uses remaining headroom to 100% so less-used / quieter accounts still score higher (never inverted).
+    const resRoomy=mk('r1',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.96,resetsAt:atDays(1)}}) // (100-96)/1 = 4
+    const resTight=mk('r2',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.99,resetsAt:atDays(2)}}) // (100-99)/2 = 0.5
+    expect(routeProviderAccount([resTight,resRoomy],'claude','opus',{now:t0,active:empty})?.account.id).toBe('r1')
+    expect(routeProviderAccount([resTight,resRoomy],'claude','opus',{now:t0,active:new Map([['r1',9]])})?.account.id).toBe('r2')
+
+    // providerReserveStatus forwards active.
+    expect(providerReserveStatus([lowSoon,roomyLater],'claude','opus',{now:t0,active:empty}).available?.account.id).toBe('b')
+  })
+  it('keeps an open conversation on its under_reserve account across shifting neighbour loads, switching once it reaches reserve or loses model support',()=>{
+    const t0=Date.parse('2026-12-24T04:20:00.000Z')
+    const atDays=(d:number)=>Math.round((t0+d*86_400_000)/1000)
+    const mk=(id:string,usage:Account['usage'],models=a.models):Account=>({...a,id,label:id,models,usage})
+    const current=mk('cur',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.88,resetsAt:atDays(3)}}) // score ~2.33
+    const roomy=mk('roomy',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.20,resetsAt:atDays(1)}}) // score 75
+    const mid=mk('mid',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.55,resetsAt:atDays(2)}}) // score 20
+
+    // Ten messages while neighbours start and finish: open conversation stays on cur with zero hops.
+    const neighbourLoads=[0,1,4,2,8,0,3,10,5,1]
+    for(const load of neighbourLoads){
+      const active=new Map([['cur',load],['roomy',load%2],['mid',0]])
+      const routed=routeProviderAccount([current,roomy,mid],'claude','sonnet',{now:t0,preferredId:'cur',active,stayOnPreferred:true})
+      expect(routed?.account.id).toBe('cur')
+    }
+
+    // A new conversation (without stayOnPreferred) still follows the highest score.
+    expect(routeProviderAccount([current,roomy,mid],'claude','sonnet',{now:t0,preferredId:'cur',active:new Map([['cur',2]]),stayOnPreferred:false})?.account.id).toBe('roomy')
+
+    // Once current reaches reserve (95% on 7d), one switch occurs to the highest-scoring available account (mid beats roomy when roomy has 4 active: 20/1 > 75/5).
+    current.usage!.sevenDay!.utilization=.95
+    const afterReserve=providerReserveStatus([current,roomy,mid],'claude','sonnet',{now:t0,preferredId:'cur',active:new Map([['roomy',4]]),stayOnPreferred:true})
+    expect(afterReserve.available?.account.id).toBe('mid')
+
+    // If current stays under reserve for Sonnet but does not support the requested model, it switches to a compatible account.
+    current.usage!.sevenDay!.utilization=.50
+    const sonnetOnly=mk('cur',{status:'allowed',updatedAt:t0,sevenDay:{utilization:.50,resetsAt:atDays(3)}},[{value:'sonnet',label:'Sonnet'}])
+    expect(routeProviderAccount([sonnetOnly,roomy],'claude','fable',{now:t0,preferredId:'cur',active:new Map(),stayOnPreferred:true})?.account.id).toBe('roomy')
+
+    // activeAccountCounts mirrors live answering counts (starting/running only, respects statuses override and excludeId).
+    const counts=activeAccountCounts(
+      [
+        {id:'s1',accountId:'cur',status:'running'},
+        {id:'s2',accountId:'cur',status:'idle'},
+        {id:'s3',accountId:'roomy',status:'starting'},
+        {id:'s4',accountId:'roomy',status:'waiting'}
+      ],
+      {s2:'running',s3:'idle'},
+      's1'
+    )
+    expect([...counts.entries()]).toEqual([['cur',1]])
   })
 })

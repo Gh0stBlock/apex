@@ -46,6 +46,8 @@ interface Deps {
   onCancelLimitPause?:(id:string)=>void
   fileContext?:(files:MessageFile[])=>Promise<LocalMessageFile[]>
   coordination?:(summaries:readonly SessionSummary[])=>ReadonlyMap<string,string>
+  /** Live active-conversation counts by account for load-aware routing. Absent or undefined: legacy routing. */
+  activeAccounts?:(excludeId?:string)=>ReadonlyMap<string,number>|undefined
   /**
    * Reuse one computed list until anything changes: a store write, an engine-level transition, an explicit
    * invalidateSummaries() (every event and catalog change in the app) or the end of the current synchronous run.
@@ -151,6 +153,16 @@ export class Engines {
     const automatic=[...this.automaticFallbacks].filter(([,state])=>!state.cancelled).map(([id])=>id)
     return [...new Set([...this.deps.claude.workingIds(),...this.deps.codex.workingIds(),...(this.deps.antigravity?.workingIds() ?? []),...automatic])].flatMap(id=>{const context=this.recoveryContext(id);return context?[context]:[]})
   }
+  /** Conversations currently answering, counted by account id. */
+  activeByAccount(excludeId?:string):Map<string,number> {
+    const counts=new Map<string,number>()
+    for(const item of this.workingConversations()) {
+      if(item.id===excludeId || !item.accountId)continue
+      if(this.summary(item.id)?.status==='waiting')continue
+      counts.set(item.accountId,(counts.get(item.accountId) ?? 0)+1)
+    }
+    return counts
+  }
   busyCount():number {return new Set([...this.deps.claude.busyIds(),...this.deps.codex.busyIds(),...(this.deps.antigravity?.busyIds() ?? []),...this.switches.keys(),...[...this.automaticFallbacks].filter(([,state])=>!state.cancelled).map(([id])=>id)]).size}
 
   async snapshot(id: string,options:ConversationOpenOptions={},internal=false,attempt=0): Promise<ConversationSnapshot> {
@@ -198,8 +210,9 @@ export class Engines {
     if (input.accountRouting === 'auto') {
       const p = providerOf(a)
       if (supportsAutoRouting(p)) {
-        const pool = providerReserveStatus(this.deps.accounts.list(), p, input.model, { preferredId: a.id })
-        const routed = pool.available ?? routeProviderAccount(this.deps.accounts.list(), p, input.model, { preferredId: a.id, includeBlocked: true })
+        const active = this.deps.activeAccounts?.()
+        const pool = providerReserveStatus(this.deps.accounts.list(), p, input.model, { preferredId: a.id, active })
+        const routed = pool.available ?? routeProviderAccount(this.deps.accounts.list(), p, input.model, { preferredId: a.id, includeBlocked: true, active })
         if (routed) {
           a = routed.account
           input = { ...input, accountId: a.id, accountRouting: 'auto' }
@@ -273,7 +286,7 @@ export class Engines {
       const currentAccount = current?.accountId ? this.deps.accounts.get(current.accountId) : undefined
       if (current && currentAccount) {
         const model = current.model ?? ''
-        const reserve = this.googleReserve(currentAccount, model, routing)
+        const reserve = this.googleReserve(currentAccount, model, routing, id)
         if (reserve?.pool.available) {
           if (reserve.pool.available.account.id !== current.accountId) {
             await this.update(id, { accountId: reserve.pool.available.account.id, ...(routing === 'auto' ? { accountRouting: 'auto' } : {}) }, true, valid, true)
@@ -307,10 +320,10 @@ export class Engines {
   }
 
   /** When a Google account routes automatically or reached its reserve: the pool its conversation may move to. */
-  private googleReserve(account:Account,model:string,routing:AccountRouting|undefined):{state:AccountRouteCandidate;pool:ProviderReserveStatus}|undefined {
+  private googleReserve(account:Account,model:string,routing:AccountRouting|undefined,excludeId?:string):{state:AccountRouteCandidate;pool:ProviderReserveStatus}|undefined {
     const state=accountReserveState(account,model)
     if(routing!=='auto' && state.tier!=='reserve' && state.tier!=='blocked')return undefined
-    return {state,pool:providerReserveStatus(this.deps.accounts.list(),'antigravity',model,{preferredId:account.id})}
+    return {state,pool:providerReserveStatus(this.deps.accounts.list(),'antigravity',model,{preferredId:account.id,active:this.deps.activeAccounts?.(excludeId),stayOnPreferred:!!excludeId})}
   }
 
   /** A send now would only be parked until the quota reserve reopens. Same rule as the two sends that park (here and in sessions.ts). */
@@ -321,7 +334,7 @@ export class Engines {
     if(routing==='manual' || (routing!=='auto' && !this.deps.store.state.prefs.autoSwitch))return false
     const {tier}=accountReserveState(account,model)
     if(tier==='overage' || (routing!=='auto' && tier!=='reserve' && tier!=='blocked'))return false
-    const pool=providerReserveStatus(this.deps.accounts.list(),provider,model,{preferredId:account.id})
+    const pool=providerReserveStatus(this.deps.accounts.list(),provider,model,{preferredId:account.id,active:this.deps.activeAccounts?.(id),stayOnPreferred:true})
     return !pool.available && pool.allConstrained
   }
 

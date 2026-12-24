@@ -37,7 +37,8 @@ const mocks = vi.hoisted(() => ({
       defaultMode: 'bypassPermissions' as PermissionMode,
       recentCwds: ['/work/apex'],
       autoSwitch: false,
-      guardConnectors: true
+      guardConnectors: true,
+      modules: undefined as Record<string, boolean> | undefined
     }
   }
 }))
@@ -135,6 +136,7 @@ beforeEach(() => {Object.defineProperty(HTMLElement.prototype, 'scrollIntoView',
   mocks.state.statuses = {}
   mocks.state.backgrounds = {}
   mocks.state.stopping = {}
+  mocks.state.prefs.modules = undefined
   mocks.state.newDraft = {
     cwd: '/work/apex',
     accountId: 'claude-fast',
@@ -307,5 +309,43 @@ describe('Composer provider-first account selector', () => {
     } finally {
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevHeight })
     }
+  })
+
+  it('announces the load-scored account for new drafts and stays on the open conversation account when Load Manager is on', async () => {
+    // claude-fast: 5h 82% (headroom 8/0.5=16), 7d 9% (86/7=12.3) -> score 12.3.
+    // claude-weekly: give it 7d 35% resetting in 2d -> score (95-35)/2 = 30 (beats claude-fast when Load Manager is on, while claude-fast still wins legacy earliest-reset when off).
+    const weekly = mocks.state.accounts.find(a => a.id === 'claude-weekly')!
+    weekly.usage!.sevenDay = { utilization: 0.35, resetsAt: future + 2 * 86400 }
+
+    // Module off: legacy order picks claude-fast (earliest reset).
+    await render(null)
+    expect(dom.host.querySelector('.composer-account .picker-trigger')?.getAttribute('aria-label')).toContain('c2@example.com')
+
+    // Module on, new draft: follows score and announces claude-weekly (c1@example.com).
+    mocks.state.prefs.modules = { loadManager: true }
+    await render(null)
+    expect(dom.host.querySelector('.composer-account .picker-trigger')?.getAttribute('aria-label')).toContain('c1@example.com')
+
+    // Neighbours crowd claude-weekly (4 running -> 30/5 = 6 < 12.3): new draft announces claude-fast (c2@example.com).
+    mocks.state.sessions = Array.from({ length: 4 }, (_, i) => ({
+      id: `busy-${i}`, title: `Busy ${i}`, cwd: '/work/apex', provider: 'claude' as const,
+      accountId: 'claude-weekly', accountRouting: 'auto' as const, model: 'claude-opus-5-5',
+      effort: 'xhigh' as const, permissionMode: 'bypassPermissions' as const, pinned: false, archived: false,
+      lastActivityAt: Date.now(), source: 'relais' as const, hasTranscript: true, status: 'running' as const, heldElsewhere: false
+    }))
+    mocks.state.statuses = Object.fromEntries(mocks.state.sessions.map(s => [s.id, 'running']))
+    await render(null)
+    expect(dom.host.querySelector('.composer-account .picker-trigger')?.getAttribute('aria-label')).toContain('c2@example.com')
+
+    // Open conversation on claude-weekly (idle, under_reserve): stays on claude-weekly despite the 4 busy neighbours.
+    mocks.state.sessions.push({
+      id: 's-open', title: 'Open chat', cwd: '/work/apex', provider: 'claude',
+      accountId: 'claude-weekly', accountRouting: 'auto', model: 'claude-opus-5-5',
+      effort: 'xhigh', permissionMode: 'bypassPermissions', pinned: false, archived: false,
+      lastActivityAt: Date.now(), source: 'relais', hasTranscript: true, status: 'idle', heldElsewhere: false
+    })
+    mocks.state.statuses['s-open'] = 'idle'
+    await render('s-open')
+    expect(dom.host.querySelector('.composer-account .picker-trigger')?.getAttribute('aria-label')).toContain('c1@example.com')
   })
 })

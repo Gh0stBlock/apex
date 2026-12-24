@@ -49,6 +49,7 @@ import type {BrowserViewportLease} from '../shared/browser'
 import type {EngineKind} from '../shared/managedRuntimes'
 import type {GitHubBridgeAcceptInput,GitHubBridgeAttachment,GitHubBridgeAttachmentInput,GitHubBridgeAttachRoomInput,GitHubBridgeConfigInput,GitHubBridgeCreateInput,GitHubBridgeEntry,GitHubBridgeInviteResult,GitHubBridgeOpenThreadInput,GitHubBridgePreparedAttachment,GitHubBridgeQuickCreateInput,GitHubBridgeSnapshot,GitHubBridgeUpdateInput,GitHubOpenThread} from '../shared/githubBridge'
 import type {PrefModuleId} from '../shared/modules'
+import type {LoadSettings,LoadView} from '../shared/loadManager'
 import type {PublicUpdateStatus,TelemetryPrefs,TelemetryPreview,TelemetryStateView} from '../shared/telemetry'
 
 export interface RelaisApi {
@@ -127,6 +128,11 @@ export interface RelaisApi {
   outputFileAction(path:string,action:OutputFileAction):Promise<boolean>
   cloudTasks(id:string,refresh?:boolean):Promise<CloudTaskSnapshot>
   cloudOverview():Promise<CloudConversationOverview[]>
+  loadManager():Promise<LoadView>
+  loadManagerSettings(patch:Partial<LoadSettings>):Promise<LoadSettings>
+  loadManagerChooseConnector():Promise<string|null>
+  /** The project of a command shown in the queue. */
+  loadManagerAllowProject(jobId:string):Promise<boolean>
   createProject(input:ProjectInput):Promise<ApexProject>
   updateProject(id:string,input:ProjectInput,revision:number):Promise<ApexProject>
   removeProject(id:string):Promise<void>

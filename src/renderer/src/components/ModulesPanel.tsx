@@ -7,6 +7,7 @@ import { JarvisSettings, RemotePanel } from './lazyModules'
 import './jarvis.css'
 import './remote-panel.css'
 import { TestWallet } from './TestWallet'
+import { LoadManagerSettings } from './LoadManagerSettings'
 import { ModuleSlot } from './ModuleSlot'
 import { ipcErrorText, useCopyState } from './ui'
 import './modules.css'
@@ -170,6 +171,7 @@ export function ModulesPanel({ context, disabled = false }: { context: 'setup' |
                   </>
                 )}
                 {mod.id === 'jarvis' && context === 'settings' && <JarvisSettings embedded />}
+                {mod.id === 'loadManager' && context === 'settings' && <LoadManagerSettings embedded disabled={disabled} />}
                 {mod.id === 'remote' && context === 'settings' && <RemotePanel embedded />}
               </div>
             )}

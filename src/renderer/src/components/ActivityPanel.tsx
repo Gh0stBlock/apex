@@ -8,12 +8,13 @@ import { AgentActivity } from './AgentActivity'
 import { Badge } from './Badge'
 import { IconX } from './icons'
 import { LocalStopButton } from './LocalStopButton'
+import { LoadManagerView } from './LoadManagerView'
 import { PermissionCard } from './PermissionCard'
 import { normalizeInterruptedStatus, RecoveryList } from './RecoveryPopover'
 import { errorText } from './ui'
 import './recovery.css'
 
-type ActivityFilter = 'all' | 'active' | 'attention' | 'interrupted' | 'cloud'
+type ActivityFilter = 'all' | 'active' | 'attention' | 'interrupted' | 'cloud' | 'load'
 const FINISHED_CAP = 5
 
 /** The question, plan or approval a conversation waits for, answered in place. The store only keeps the requests of
@@ -34,6 +35,7 @@ export function ActivityPanel() {
   const { t, language } = useI18n()
   const sessions = useApp(s => s.sessions), statuses = useApp(s => s.statuses), backgrounds = useApp(s => s.backgrounds)
   const errors = useApp(s => s.attentionErrors), accounts = useApp(s => s.accounts), recovery = useApp(s => s.recovery)
+  const loadView = useApp(s => s.loadManager)
   const dialog = useRef<HTMLDialogElement>(null), mounted = useRef(true)
   const [cloud, setCloud] = useState<CloudConversationOverview[]>([]), [cloudError, setCloudError] = useState('')
   const [cloudLoading, setCloudLoading] = useState(false), [refreshing, setRefreshing] = useState<string | null>(null)
@@ -68,12 +70,14 @@ export function ActivityPanel() {
   const attentionCount = counts.waiting + counts.review + interrupted.filter(c => { const s = normalizeInterruptedStatus(c); return s === 'uncertain' || s === 'blocked' }).length
   const filteredLocal = useMemo(() => filter === 'active' ? entries.filter(e => e.activity.running || e.activity.queued > 0) : filter === 'attention' ? entries.filter(e => e.activity.attention || e.activity.kind === 'external') : entries, [entries, filter])
   const visibleFinished = showAllFinished ? finished : finished.slice(0, FINISHED_CAP)
+  const loadCount = loadView && loadView.status !== 'off' ? loadView.jobs.length : 0
   const filters: { id: ActivityFilter; label: string; count?: number }[] = [
     { id: 'all', label: t('Tout', 'All') },
     { id: 'active', label: t('Actives', 'Active'), count: counts.running },
     { id: 'attention', label: t('Attention', 'Needs attention'), count: attentionCount },
     { id: 'interrupted', label: t('Interrompues', 'Interrupted'), count: interrupted.length },
-    { id: 'cloud', label: t('Cloud', 'Cloud'), count: cloud.length }
+    { id: 'cloud', label: t('Cloud', 'Cloud'), count: cloud.length },
+    { id: 'load', label: t('Load Manager', 'Load Manager'), count: loadCount }
   ]
 
   return (
@@ -134,6 +138,8 @@ export function ActivityPanel() {
           {finished.length > FINISHED_CAP && <button type="button" className="btn small activity-show-all" onClick={() => setShowAllFinished(v => !v)}>{showAllFinished ? t('Afficher moins', 'Show less') : t(`Afficher tout (${finished.length})`, `Show all (${finished.length})`)}</button>}
         </>
       )}
+
+      {filter === 'load' && <LoadManagerView onOpenConversation={open} />}
 
       {(filter === 'cloud' || (filter === 'all' && (cloud.length > 0 || !!cloudError))) && (
         <>

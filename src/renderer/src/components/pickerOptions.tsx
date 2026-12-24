@@ -40,7 +40,7 @@ export function buildModelOptions(
 }
 
 export function buildAccountPickerData({
-  accounts, rawProvider, rawAccountId, model, defaultModel, hasSession, busy, google, accountRouting, detailed, badgeSize, t
+  accounts, rawProvider, rawAccountId, model, defaultModel, hasSession, busy, google, accountRouting, detailed, badgeSize, active, t
 }: {
   accounts: Account[]
   rawProvider: Provider
@@ -53,6 +53,7 @@ export function buildAccountPickerData({
   accountRouting: AccountRouting
   detailed: boolean
   badgeSize: number
+  active?: ReadonlyMap<string, number>
   t: Translate
 }) {
   const labelCounts = new Map<string, number>()
@@ -114,7 +115,8 @@ export function buildAccountPickerData({
   const providerGroupOption = (provider: AutoRoutedProvider, title: string, list: Account[]): MenuOption<string> => {
     const targetModel = providerModelFor(provider, list)
     const preferredId = provider === rawProvider ? rawAccountId : null
-    const route = routeProviderAccount(accounts, provider, targetModel, { preferredId, includeBlocked: true })
+    const stayOnPreferred = hasSession && provider === rawProvider
+    const route = routeProviderAccount(accounts, provider, targetModel, { preferredId, includeBlocked: true, active, stayOnPreferred })
     const hasLoggedIn = list.some(a => a.loggedIn && !a.loginPending)
     const chosen = route?.account ?? list.find(a => a.loggedIn) ?? list[0]
     const autoValue = provider === 'claude' ? 'auto:claude' : 'auto:antigravity'
@@ -130,7 +132,7 @@ export function buildAccountPickerData({
       }
     }
 
-    const reserveStatus = providerReserveStatus(accounts, provider, targetModel, { preferredId })
+    const reserveStatus = providerReserveStatus(accounts, provider, targetModel, { preferredId, active, stayOnPreferred })
     const disabled = !hasLoggedIn || (hasSession && busy && !google && provider !== 'antigravity' && provider !== rawProvider)
     const snippet = route ? quotaSnippet(route.account, targetModel) : ''
     const nextReset = reserveStatus.nextResetAtMs ? ` · ${t('reprise auto', 'auto-resumes')} ${clockTime(Math.round(reserveStatus.nextResetAtMs / 1000))}` : ''
@@ -193,7 +195,8 @@ export function buildAccountPickerData({
     if (value === 'auto:claude' || value === 'auto:antigravity') {
       const provider: AutoRoutedProvider = value === 'auto:claude' ? 'claude' : 'antigravity'
       const targetModel = providerModelFor(provider, provider === 'claude' ? claudeAccounts : googleAccounts)
-      const routed = routeProviderAccount(accounts, provider, targetModel, { preferredId: provider === rawProvider ? rawAccountId : null, includeBlocked: true })
+      const stayOnPreferred = hasSession && provider === rawProvider
+      const routed = routeProviderAccount(accounts, provider, targetModel, { preferredId: provider === rawProvider ? rawAccountId : null, includeBlocked: true, active, stayOnPreferred })
       return routed ? { accountId: routed.account.id, accountRouting: 'auto' } : null
     }
     return { accountId: value, accountRouting: 'manual' }
@@ -210,13 +213,14 @@ export function pickerValueFor(accountRouting: AccountRouting, rawProvider: Prov
 export function resolveDisplayAccount(
   accounts: readonly Account[],
   summary: { accountId: string | null; provider?: Provider; accountRouting?: AccountRouting; model?: string } | undefined,
-  busy: boolean
+  busy: boolean,
+  active?: ReadonlyMap<string, number>
 ): Account | undefined {
   if (!summary) return undefined
   const raw = accounts.find(a => a.id === summary.accountId)
   const provider = summary.provider ?? providerOf(raw)
   if (summary.accountRouting === 'auto' && !busy && supportsAutoRouting(provider)) {
-    return routeProviderAccount([...accounts], provider, summary.model ?? 'default', { preferredId: summary.accountId, includeBlocked: true })?.account ?? raw
+    return routeProviderAccount([...accounts], provider, summary.model ?? 'default', { preferredId: summary.accountId, includeBlocked: true, active, stayOnPreferred: true })?.account ?? raw
   }
   return raw
 }

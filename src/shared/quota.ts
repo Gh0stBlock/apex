@@ -1,5 +1,5 @@
 import {usableResetCredits} from './resetCredits'
-import {isApiAccount,MODEL_SCOPED_LIMITS,providerOf,type Account,type Provider,type UsageWindow} from './types'
+import {isApiAccount,MODEL_SCOPED_LIMITS,providerOf,type Account,type Provider,type SessionStatus,type SessionSummary,type UsageWindow} from './types'
 
 type QuotaStatus='blocked'|'available'|'unknown'|'signed_out'
 export const FIVE_HOUR_RESERVE_PERCENT=90
@@ -278,17 +278,76 @@ export function accountUnblockAtMs(account:Account,model:string,now=Date.now()):
   return Math.max(...constrainedTimes)
 }
 
+const DAY_MS=86_400_000
+const MIN_RESET_DAYS=0.5
+const FALLBACK_RESET_DAYS=7
+const PREFERRED_SCORE_FLOOR=0.8
+
+/** Bottleneck headroom per day divided by live concurrency. Uses reserve cap under reserve and 100 % once in reserve so scores stay positive. */
+function candidateLoadScore(account:Account,model:string,tier:AccountRouteTier,active:ReadonlyMap<string,number>,now:number):number|null {
+  if(tier!=='under_reserve' && tier!=='reserve')return null
+  const windows=quotaWindows(account,now)
+  const live=windows.filter(w=>!w.resetPassed && (!w.model || matchesModel(account,model,w.model)))
+  if(!live.length)return null
+  const activeCount=Math.max(0,active.get(account.id) ?? 0)
+  let worst=Infinity
+  for(const w of live){
+    if(w.usedPercent===null || !Number.isFinite(w.usedPercent))return null
+    const limit=tier==='reserve'?100:windowReservePercent(w)
+    const parsed=w.resetsAt?Date.parse(w.resetsAt):Number.NaN
+    const days=Number.isFinite(parsed) && parsed>now?(parsed-now)/DAY_MS:isFiveHourWindow(w)?MIN_RESET_DAYS:FALLBACK_RESET_DAYS
+    const score=Math.max(0,limit-w.usedPercent)/Math.max(days,MIN_RESET_DAYS)/(1+activeCount)
+    if(score<worst)worst=score
+  }
+  return Number.isFinite(worst)?worst:null
+}
+
+/** True while the Load Manager optional module is enabled in prefs. */
+export function loadManagerEnabled(prefs:{modules?:Partial<Record<string,boolean>>}|undefined):boolean {
+  return prefs?.modules?.loadManager===true
+}
+
+/** Conversations currently answering, counted by account id (mirrors Engines.activeByAccount on renderer state). */
+export function activeAccountCounts(
+  sessions:readonly Pick<SessionSummary,'id'|'accountId'|'status'>[],
+  statuses?:Readonly<Record<string,SessionStatus>>,
+  excludeId?:string|null
+):Map<string,number> {
+  const counts=new Map<string,number>()
+  for(const s of sessions) {
+    if(s.id===excludeId || !s.accountId)continue
+    const st=statuses?.[s.id] ?? s.status
+    if(st==='starting' || st==='running')counts.set(s.accountId,(counts.get(s.accountId) ?? 0)+1)
+  }
+  return counts
+}
+
+/** Stable string key for useSyncExternalStore selectors; parse back with parseActiveAccountCounts. */
+export function activeAccountCountsKey(
+  sessions:readonly Pick<SessionSummary,'id'|'accountId'|'status'>[],
+  statuses?:Readonly<Record<string,SessionStatus>>,
+  excludeId?:string|null
+):string {
+  return JSON.stringify([...activeAccountCounts(sessions,statuses,excludeId).entries()].sort((a,b)=>a[0].localeCompare(b[0])))
+}
+
+export function parseActiveAccountCounts(key:string|null):Map<string,number>|undefined {
+  return key===null?undefined:new Map<string,number>(JSON.parse(key))
+}
+
 export function routeProviderAccount(
   accounts:readonly Account[],
   provider:AutoRoutedProvider,
   model:string,
-  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null;includeBlocked?:boolean;allowReserve?:boolean}
+  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null;includeBlocked?:boolean;allowReserve?:boolean;active?:ReadonlyMap<string,number>;stayOnPreferred?:boolean}
 ):AccountRouteSelection|undefined {
   const now=options?.now ?? Date.now()
   const exclude=options?.excludeIds
   const preferredId=options?.preferredId ?? null
   const includeBlocked=options?.includeBlocked ?? false
   const allowReserve=options?.allowReserve ?? true
+  const active=options?.active
+  const stayOnPreferred=options?.stayOnPreferred===true
   const order=new Map<string,number>()
   accounts.forEach((account,index)=>order.set(account.id,index))
   const loggedIn=accounts.filter(account=>providerOf(account)===provider && account.loggedIn && !account.loginPending && !exclude?.has(account.id))
@@ -303,6 +362,18 @@ export function routeProviderAccount(
     return true
   })
   if(!eligible.length)return undefined
+  const scores=active?new Map(eligible.map(item=>[item.account.id,candidateLoadScore(item.account,model,item.tier,active,now)])):null
+  const currentOrder=(a:AccountRouteCandidate,b:AccountRouteCandidate)=>{
+    const ra=a.earliestResetMs ?? Infinity
+    const rb=b.earliestResetMs ?? Infinity
+    if(ra!==rb)return ra-rb
+    const sa=a.secondaryResetMs ?? Infinity
+    const sb=b.secondaryResetMs ?? Infinity
+    if(sa!==sb)return sa-sb
+    if(preferredId && (a.account.id===preferredId)!==(b.account.id===preferredId))return a.account.id===preferredId?-1:1
+    if(a.maxReserveRatio!==b.maxReserveRatio)return a.maxReserveRatio-b.maxReserveRatio
+    return (order.get(a.account.id) ?? 0)-(order.get(b.account.id) ?? 0)
+  }
   eligible.sort((a,b)=>{
     const tierDiff=TIER_RANK[a.tier]-TIER_RANK[b.tier]
     if(tierDiff!==0)return tierDiff
@@ -318,16 +389,28 @@ export function routeProviderAccount(
       if(preferredId && (a.account.id===preferredId)!==(b.account.id===preferredId))return a.account.id===preferredId?-1:1
       return (order.get(a.account.id) ?? 0)-(order.get(b.account.id) ?? 0)
     }
-    const ra=a.earliestResetMs ?? Infinity
-    const rb=b.earliestResetMs ?? Infinity
-    if(ra!==rb)return ra-rb
-    const sa=a.secondaryResetMs ?? Infinity
-    const sb=b.secondaryResetMs ?? Infinity
-    if(sa!==sb)return sa-sb
-    if(preferredId && (a.account.id===preferredId)!==(b.account.id===preferredId))return a.account.id===preferredId?-1:1
-    if(a.maxReserveRatio!==b.maxReserveRatio)return a.maxReserveRatio-b.maxReserveRatio
-    return (order.get(a.account.id) ?? 0)-(order.get(b.account.id) ?? 0)
+    if(scores && (a.tier==='under_reserve' || a.tier==='reserve')){
+      const sa=scores.get(a.account.id) ?? null
+      const sb=scores.get(b.account.id) ?? null
+      if((sa===null)!==(sb===null))return sa===null?1:-1
+      if(sa!==null && sb!==null && Math.abs(sa-sb)>1e-12)return sb-sa
+    }
+    return currentOrder(a,b)
   })
+  // An open conversation stays on its account while under reserve and compatible, avoiding history re-reads when neighbours shift.
+  if(scores && stayOnPreferred && preferredId){
+    const stayIndex=eligible.findIndex(item=>item.account.id===preferredId && item.tier==='under_reserve' && accountSupportsModel(item.account,model))
+    if(stayIndex>0)eligible.unshift(eligible.splice(stayIndex,1)[0])
+  }else if(scores && preferredId && eligible.length>1 && (eligible[0].tier==='under_reserve' || eligible[0].tier==='reserve') && eligible[0].account.id!==preferredId){
+    const prefIndex=eligible.findIndex(item=>item.account.id===preferredId && item.tier===eligible[0].tier)
+    if(prefIndex>0){
+      const bestScore=scores.get(eligible[0].account.id) ?? null
+      const prefScore=scores.get(preferredId) ?? null
+      if(bestScore!==null && prefScore!==null && prefScore+1e-12>=bestScore*PREFERRED_SCORE_FLOOR){
+        eligible.unshift(eligible.splice(prefIndex,1)[0])
+      }
+    }
+  }
   const best=eligible[0]
   return {
     account:best.account,
@@ -345,12 +428,12 @@ export function providerReserveStatus(
   accounts:readonly Account[],
   provider:AutoRoutedProvider,
   model:string,
-  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null}
+  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null;active?:ReadonlyMap<string,number>;stayOnPreferred?:boolean}
 ):ProviderReserveStatus {
   const now=options?.now ?? Date.now()
   const exclude=options?.excludeIds
   const preferredId=options?.preferredId ?? null
-  const available=routeProviderAccount(accounts,provider,model,{now,excludeIds:exclude,preferredId,includeBlocked:false,allowReserve:false})
+  const available=routeProviderAccount(accounts,provider,model,{now,excludeIds:exclude,preferredId,includeBlocked:false,allowReserve:false,active:options?.active,stayOnPreferred:options?.stayOnPreferred})
   const pool=accounts.filter(account=>providerOf(account)===provider && account.loggedIn && !account.loginPending && !exclude?.has(account.id) && accountSupportsModel(account,model))
   if(available || !pool.length){
     return {available,allConstrained:false,nextResetAtMs:null,refreshAccountIds:[]}

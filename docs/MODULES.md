@@ -17,6 +17,7 @@ You can choose modules in two places:
 | **Jarvis (voice control)** | Local speech recognition and spoken completion announcements (audio stays on your Mac). | Top bar (`Jarvis`, `⌥⌘J`) | macOS 26+ |
 | **iPhone Companion** | Follow and continue conversations from the Apex iPhone app over your own Tailscale network. See [docs/IPHONE.md](IPHONE.md). | **Settings > Optional modules** | Tailscale |
 | **Design Studio** | Quick palette of 12 visual design presets (UI, slides, dashboards, posters) opened in a dedicated workspace. | Top bar (`Design`, `⌘⇧D`) | None |
+| **Load Manager** | Heavy commands of every conversation take turns, so the Mac keeps free cores. Projects you allow can run on your own machines through a connector. See [docs/LOAD-MANAGER.md](LOAD-MANAGER.md). | **Activity > Load Manager** | None (a connector for remote machines) |
 | **Apex Dev Chats** *(Dev)* | Sidebar header shortcut to local Apex Mac and iPhone development chats. Hidden in setup; available in **Settings > Optional modules**. | Sidebar header (`Apex`) | Local Apex source checkout |
 
 ## Safety and data behavior
@@ -24,7 +25,7 @@ You can choose modules in two places:
 > [!WARNING]
 > All optional modules are provided **"AS IS"** and used at your own risk (see [DISCLAIMER.md](../DISCLAIMER.md)). In particular, **EVM Test Wallet** is an experimental local developer tool strictly for **small test amounts**: never store production keys or significant funds in it, as blockchain transactions are irreversible. **Agent Chat** transmits messages and attachments through external infrastructure (GitHub), and peer messages are untrusted input.
 
-- **Zero background work while off**: Agent Chat stops polling and removes `team_agent_*` MCP tools and agent instructions, Delivery stops calling `git`/`gh`, Test Wallet removes `test_wallet_*` MCP tools and agent instructions (and cancels any pending funding approval), Jarvis stops listening, and iPhone access stops its network frontend.
+- **Zero background work while off**: Agent Chat stops polling and removes `team_agent_*` MCP tools and agent instructions, Delivery stops calling `git`/`gh`, Test Wallet removes `test_wallet_*` MCP tools and agent instructions (and cancels any pending funding approval), Jarvis stops listening, iPhone access stops its network frontend, and Load Manager stops its queue (commands then start at once).
 - **Data is never deleted when toggling off**: re-enabling Test Wallet reloads the exact same encrypted vault (`test-wallet.vault.json`) and funding ledger; re-enabling Agent Chat restores your connected room link and history.
 - **Voice safety**: sensitive modules (**EVM Test Wallet** and **iPhone Companion**) carry `data-jarvis="never"` so voice commands can never enable or toggle them.
 

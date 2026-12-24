@@ -4,7 +4,7 @@ import { accountMode, defaultAccountMode, permissionModesFor } from '../../../sh
 import { conversationActivity } from '../../../shared/activity'
 import { ANTIGRAVITY_REMOTE } from '../../../shared/antigravity'
 import { fileSizeLabel, MAX_MESSAGE_FILES, type MessageFile } from '../../../shared/fileAttachments'
-import { routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
+import { activeAccountCountsKey, loadManagerEnabled, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
 import {
   EFFORTS, isApiAccount, PERMISSION_MODES, providerOf,
   type AccountRouting, type Effort, type ImageAttachment, type PermissionMode
@@ -84,6 +84,8 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const status = useApp(s => (sessionId ? s.statuses[sessionId] ?? 'idle' : 'idle'))
   const background = useApp(s => sessionId ? s.backgrounds[sessionId] : undefined)
   const stopping = useApp(s => sessionId ? s.stopping[sessionId] : undefined)
+  const activeKey = useApp(s => loadManagerEnabled(s.prefs) ? activeAccountCountsKey(s.sessions, s.statuses, sessionId) : null)
+  const activeAccounts = useMemo(() => parseActiveAccountCounts(activeKey), [activeKey])
   const key = sessionId ?? 'new'
   const mission = useApp(s => sessionId ? s.convs?.[sessionId]?.preparedMission : undefined)
 
@@ -126,7 +128,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const busy = status === 'running' || status === 'waiting' || status === 'starting'
   const localWork = !!summary && conversationActivity(summary, { status, background }).canStopLocal
   const activeRoute = accountRouting === 'auto' && supportsAutoRouting(rawProvider)
-    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true })
+    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active: activeAccounts, stayOnPreferred: !!sessionId })
     : undefined
   const account = accountRouting === 'auto' && (!sessionId || (!busy && !localWork)) ? activeRoute?.account ?? rawAccount : rawAccount
   const pendingAutoAccount = sessionId && accountRouting === 'auto' && (busy || localWork) && activeRoute && activeRoute.tier !== 'blocked' && activeRoute.account.id !== rawAccountId
@@ -210,8 +212,8 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const ModeIcon = mode === 'plan' ? IconPen : mode === 'bypassPermissions' ? IconShieldOff : IconShield
 
   const { accountDisplayName, accountOptions, anyAccountEnabled, resolveAccountPick } = useMemo(
-    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs.defaultModel, hasSession: !!sessionId, busy, google, accountRouting, detailed: true, badgeSize: 16, t }),
-    [accounts, rawProvider, rawAccountId, model, prefs.defaultModel, sessionId, busy, google, accountRouting, language]
+    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs.defaultModel, hasSession: !!sessionId, busy, google, accountRouting, detailed: true, badgeSize: 16, active: activeAccounts, t }),
+    [accounts, rawProvider, rawAccountId, model, prefs.defaultModel, sessionId, busy, google, accountRouting, activeAccounts, language]
   )
   const cloudAction = '__google_remote__'
   const openGoogleCloud = async () => {

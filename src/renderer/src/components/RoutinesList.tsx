@@ -9,7 +9,7 @@ const LABELS: Record<RoutineHealth, [string, string]> = {
   ok: ['OK', 'OK'], new: ['Pas encore lancée', 'Not run yet'], off: ['Désactivée', 'Off']
 }
 
-/** Everything Apex starts by itself: routines, relaunches at each opening, then the user's launchd jobs. */
+/** Everything Apex starts by itself: routines, relaunches at each opening, then what starts outside Apex, named by `services.json`. */
 export function RoutinesList({close}: {close: () => void}) {
   const {t, language} = useI18n()
   const view = useApp(state => state.routines), sessions = useApp(state => state.sessions)
@@ -39,7 +39,8 @@ export function RoutinesList({close}: {close: () => void}) {
     return [sessions.find(session => session.id === item.targetId)?.title, item.at === undefined ? scheduleText(item, english) : t('Une fois', 'Once'),
       item.next && `${t('prochaine', 'next')} ${when(item.next)}`, last && !routineOpen(last) && `${t('dernière', 'last')} ${when(last.endedAt ?? last.at)}`].filter(Boolean).join(' · ')
   }
-  if (!routines.length && !view.launch.length && !view.problem && !services.length)
+  const named = new Map(view.names?.map(item => [item.label, item])), elsewhere = (view.names ?? []).filter(item => item.when && !services.some(service => service.label === item.label))
+  if (!routines.length && !view.launch.length && !view.problem && !services.length && !elsewhere.length)
     return <div className="recurrences-empty">{t('Aucune routine. Demande à un agent, par exemple : « tous les jours à 16:30, vérifie… ».', 'No routines. Ask an agent, for example: “every day at 16:30, check…”.')}</div>
   return <div className="routines">
     <p className="routines-summary" role="status"><span className={`dot ${needed ? 'bad' : unsure ? 'unsure' : 'ok'}`} aria-hidden="true" />
@@ -63,10 +64,13 @@ export function RoutinesList({close}: {close: () => void}) {
         <div className="routines-text"><button type="button" className="activity-conversation" onClick={() => open(item.id)}>{item.title}</button>
           <span className={`small ${item.note ? 'routines-bad' : 'muted'}`}>{item.note ?? (item.at ? `${t('relancée', 'relaunched')} ${when(item.at)}` : label('new'))}</span></div>
       </li>)}</ul></section>}
-    {services.length > 0 && <details><summary>{t(`Services du Mac (${services.length}), gérés par macOS`, `Mac services (${services.length}), run by macOS`)}</summary>
+    {services.length + elsewhere.length > 0 && <details open><summary>{t(`Hors d’Apex (${services.length + elsewhere.length}), lancés par macOS ou un serveur`, `Outside Apex (${services.length + elsewhere.length}), run by macOS or a server`)}</summary>
       <ul className="routines-rows">{services.map(item => <li key={item.label} className={item.health === 'off' ? 'off' : undefined}>
         <span className={`dot ${item.health === 'bad' ? 'unsure' : item.health}`} role="img" aria-label={item.health === 'off' ? label('off') : item.note ?? 'OK'} />
-        <div className="routines-text"><span>{item.label}</span><span className="small muted">{[item.when, item.health === 'off' ? label('off') : item.note].filter(Boolean).join(' · ')}</span></div>
+        <div className="routines-text"><span title={item.label}>{named.get(item.label)?.name ?? item.label}</span><span className="small muted">{[item.when, item.health === 'off' ? label('off') : item.note].filter(Boolean).join(' · ')}</span></div>
+      </li>)}{elsewhere.map(item => <li key={item.label}>
+        <span className="dot new" role="img" aria-label={t('État non suivi ici', 'State not tracked here')} title={t('État non suivi ici', 'State not tracked here')} />
+        <div className="routines-text"><span title={item.label}>{item.name}</span><span className="small muted">{item.when}</span></div>
       </li>)}</ul></details>}
   </div>
 }

@@ -79,6 +79,7 @@ describe('optional modules registry and store migration', () => {
       testWallet: true,
       jarvis: true,
       design: true,
+      loadManager: false,
       apexChats: true
     })
 
@@ -98,6 +99,7 @@ describe('optional modules registry and store migration', () => {
       testWallet: false,
       jarvis: false,
       design: true,
+      loadManager: false,
       apexChats: false
     })
   })

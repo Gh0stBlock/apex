@@ -5,6 +5,7 @@ import {afterEach,describe,expect,it,vi} from 'vitest'
 import {Store} from '../src/main/store'
 import {Coordination} from '../src/main/coordination'
 import {MAX_ACTIVE_SPAWNED_WORKERS as SLOTS,Orchestration,WORKER_QUEUE_CHECK_MS} from '../src/main/orchestration'
+import {conversationRoom} from '../src/shared/conversationRoom'
 import {conversationSearchTexts,orchestrationExcerpt,orchestrationHistory,orchestrationMatch,orchestrationQuery,savedWorkerStarts} from '../src/shared/orchestration'
 import {BROWSER_TOOLS} from '../src/main/browserMcp'
 import {LocalRoutines} from '../src/main/localRoutines'
@@ -998,5 +999,92 @@ describe('Launches waiting for a slot',()=>{
     expect(await queue(t,'wait-lost')).toMatchObject({conversationId:lost.conversationId,delivery:'unconfirmed'})
     expect(t.notices.mock.calls.filter(call=>call[1]==='warn').map(call=>call[2])).toEqual([expect.stringContaining('wait-folder'),expect.stringContaining('wait-lost')])
     t.service.dispose();t.store.flush()
+  })
+  it('computes dynamic conversation room from Mac load, 60 s recent launches, 5 s pacing, floor of 4 and unknown reading',()=>{
+    const t0=1_000_000
+    // Cold/absent room and unknown busy keep legacy max behaviour with no pacing.
+    expect(conversationRoom({active:10,waiting:0,recentStarts:[t0-100],now:t0})).toEqual({active:10,waiting:0,limit:SLOTS,max:SLOTS,reason:'unknown',allowLaunch:true,holdReason:null})
+    expect(conversationRoom({active:12,waiting:1,recentStarts:[t0-100],now:t0,room:{max:12,busy:null,cores:10,margin:2}})).toEqual({active:12,waiting:1,limit:12,max:12,reason:'unknown',allowLaunch:false,holdReason:'max'})
+    // busy + 0.25 * recent60 + 0.25 <= cores - margin: 7.5 + 0.25*1 + 0.25 = 8.0 <= 8.0 (allowed once 5 s elapsed).
+    expect(conversationRoom({active:5,waiting:0,recentStarts:[t0-4999],now:t0,room:{max:24,busy:7.5,cores:10,margin:2}})).toMatchObject({allowLaunch:false,holdReason:'pacing',reason:'mac-busy',limit:6})
+    expect(conversationRoom({active:5,waiting:0,recentStarts:[t0-5000],now:t0,room:{max:24,busy:7.5,cores:10,margin:2}})).toMatchObject({allowLaunch:true,holdReason:null,reason:'mac-busy',limit:6})
+    // A second launch within 60 s pushes projected load to 8.25 > 8.0 -> held as mac-busy; after 60 s it ages out.
+    expect(conversationRoom({active:5,waiting:0,recentStarts:[t0-10_000,t0-20_000],now:t0,room:{max:24,busy:7.5,cores:10,margin:2}})).toMatchObject({allowLaunch:false,holdReason:'mac-busy',limit:5})
+    expect(conversationRoom({active:5,waiting:0,recentStarts:[t0-60_000,t0-70_000],now:t0,room:{max:24,busy:7.5,cores:10,margin:2}})).toMatchObject({allowLaunch:true,holdReason:null,limit:7})
+    // Saturated Mac still allows 4 active conversations so nothing waits forever, but never above max.
+    expect(conversationRoom({active:3,waiting:0,recentStarts:[t0-5000],now:t0,room:{max:24,busy:9.5,cores:10,margin:2}})).toMatchObject({allowLaunch:true,holdReason:null,limit:4,reason:'mac-busy'})
+    expect(conversationRoom({active:4,waiting:1,recentStarts:[t0-5000],now:t0,room:{max:24,busy:9.5,cores:10,margin:2}})).toMatchObject({allowLaunch:false,holdReason:'mac-busy',limit:4,reason:'mac-busy'})
+    expect(conversationRoom({active:2,waiting:0,recentStarts:[],now:t0,room:{max:2,busy:9.5,cores:10,margin:2}})).toMatchObject({allowLaunch:false,holdReason:'max',limit:2,max:2,reason:'max'})
+  })
+  it('uses workerRoom for Load Manager pacing, Mac-busy and max reasons in FR/EN, while preserving legacy behaviour when absent',async()=>{
+    vi.useFakeTimers();vi.setSystemTime(Date.parse('2026-12-24T04:00:00Z'))
+    // Absent workerRoom: legacy burst launches and exact legacy note stay unchanged.
+    const legacy=setup(),legacyNotices=vi.fn(),legacySvc=new Orchestration({...legacy.deps,queueNotice:legacyNotices})
+    for(let n=0;n<SLOTS;n++)expect((await legacySvc.create('parent',{...task,request_id:`leg-${n}`})).delivery).toBe('started')
+    const legacyQueued=await legacySvc.create('parent',{...task,request_id:'leg-over',title:'Legacy over'})
+    expect(legacyQueued.delivery).toBe('queued')
+    expect(legacyQueued.note).toContain(`All ${SLOTS} worker slots are busy`)
+    expect(legacySvc.conversations()).toEqual({active:SLOTS,waiting:1,limit:SLOTS,max:SLOTS,reason:'unknown'})
+    legacySvc.dispose();legacy.store.flush()
+
+    // With workerRoom: user conversations never consume worker slots; saturated Mac still lets 4 start (1 every 5 s) then holds #5 with mac-busy reason in FR and EN.
+    const t=setup(),notices=vi.fn()
+    let room={max:6,busy:9.0 as number|null,cores:10,margin:2}
+    const service=new Orchestration({...t.deps,queueNotice:notices,workerRoom:()=>room})
+    for(let u=0;u<6;u++)t.add(`user-${u}`,{status:'running'})
+    expect((await service.create('parent',{...task,request_id:'lm-1',title:'Task 1'})).delivery).toBe('started')
+    // Second launch inside 5 s is paced, then starts on the 5 s tick.
+    const paced=await service.create('parent',{...task,request_id:'lm-2',title:'Task 2'})
+    expect(paced.delivery).toBe('queued')
+    expect(paced.note).toContain('ce Mac est occupé')
+    await tick()
+    expect(t.start).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(WORKER_QUEUE_CHECK_MS)
+    expect((await service.create('parent',{...task,request_id:'lm-3',title:'Task 3'})).delivery).toBe('started')
+    await vi.advanceTimersByTimeAsync(WORKER_QUEUE_CHECK_MS)
+    expect((await service.create('parent',{...task,request_id:'lm-4',title:'Task 4'})).delivery).toBe('started')
+    await vi.advanceTimersByTimeAsync(WORKER_QUEUE_CHECK_MS)
+    // 4 active on saturated Mac: #5 waits because this Mac is busy (FR and EN).
+    const fifthFr=await service.create('parent',{...task,request_id:'lm-5',title:'Task 5'})
+    expect(fifthFr.delivery).toBe('queued')
+    expect(fifthFr.note).toContain('ce Mac est occupé')
+    expect(notices.mock.calls.at(-1)?.[2]).toContain('ce Mac est occupé')
+    expect(service.conversations()).toEqual({active:4,waiting:1,limit:4,max:6,reason:'mac-busy'})
+    t.store.state.prefs.language='en'
+    expect((await service.create('parent',{...task,request_id:'lm-5',title:'Task 5'})).note).toContain('this Mac is busy')
+    // Mac cools down -> #5 starts on next tick, then #6 starts, then #7 waits with max reason in EN and FR.
+    room={max:6,busy:2.0,cores:10,margin:2}
+    await tick()
+    expect(t.start).toHaveBeenCalledTimes(5)
+    await vi.advanceTimersByTimeAsync(WORKER_QUEUE_CHECK_MS)
+    expect((await service.create('parent',{...task,request_id:'lm-6',title:'Task 6'})).delivery).toBe('started')
+    const seventhEn=await service.create('parent',{...task,request_id:'lm-7',title:'Task 7'})
+    expect(seventhEn.delivery).toBe('queued')
+    expect(seventhEn.note).toContain('6 conversations already active')
+    expect(notices.mock.calls.at(-1)?.[2]).toContain('6 conversations already active')
+    expect(service.conversations()).toEqual({active:6,waiting:1,limit:6,max:6,reason:'max'})
+    t.store.state.prefs.language='fr'
+    expect((await service.create('parent',{...task,request_id:'lm-7',title:'Task 7'})).note).toContain('6 conversations déjà actives')
+    // Unknown busy reading: falls back to legacy max behaviour (no pacing).
+    room={max:8,busy:null,cores:10,margin:2}
+    await tick()
+    expect(t.start).toHaveBeenCalledTimes(7)
+    expect((await service.create('parent',{...task,request_id:'lm-8',title:'Task 8'})).delivery).toBe('started')
+    expect(service.conversations()).toEqual({active:8,waiting:0,limit:8,max:8,reason:'unknown'})
+    service.dispose();t.store.flush()
+  })
+  it('drains multiple waiting launches with a single summaries pass instead of rescanning per launch',async()=>{
+    vi.useFakeTimers()
+    const t=setup(),summariesSpy=vi.fn(t.summaries)
+    const service=new Orchestration({...t.deps,summaries:summariesSpy,listed:id=>t.entries.get(id)})
+    const running:string[]=[]
+    for(let n=0;n<SLOTS;n++)running.push((await service.create('parent',{...task,request_id:`onepass-busy-${n}`})).conversationId)
+    for(let n=0;n<4;n++)expect((await service.create('parent',{...task,request_id:`onepass-wait-${n}`})).delivery).toBe('queued')
+    t.start.mockClear();summariesSpy.mockClear()
+    for(let n=0;n<4;n++)t.entries.get(running[n])!.status='idle'
+    await tick()
+    expect(t.start).toHaveBeenCalledTimes(4)
+    expect(summariesSpy).toHaveBeenCalledTimes(1)
+    service.dispose();t.store.flush()
   })
 })

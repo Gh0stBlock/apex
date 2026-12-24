@@ -157,6 +157,8 @@ export interface SessionDeps {
   spawn?: (spec: SpawnSpec) => ClaudeProcess
   resolveBin?: () => Promise<string | null>
   envFor?: (configDir: string | null) => Promise<NodeJS.ProcessEnv>
+  /** Extra variables of the Load Manager for this conversation's commands. */
+  loadEnv?: (conversationId: string) => Record<string, string>
   holders?: (own: Set<number>,maxAgeMs?:number) => Promise<Map<string, Holder>>
   browserMcp?: (conversationId: string, accountId: string) => Promise<Record<string, unknown> | string>
   onPoolExhausted?:(failure:ClaudeExhaustion)=>Promise<boolean>
@@ -165,6 +167,8 @@ export interface SessionDeps {
   projectContext?:(id:string)=>string|undefined
   fileContext?:(files:MessageFile[])=>Promise<LocalMessageFile[]>
   eventSequence?:(id:string)=>number
+  /** Live active-conversation counts by account for load-aware routing. Absent or undefined: legacy routing. */
+  activeAccounts?:(excludeId?:string)=>ReadonlyMap<string,number>|undefined
 }
 
 /**
@@ -541,7 +545,7 @@ export class SessionManager {
         const currentState=accountReserveState(currentAccount,model)
         const shouldRoute=routing==='auto' || currentState.tier==='reserve' || currentState.tier==='blocked'
         if(shouldRoute) {
-          const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:current.accountId})
+          const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:current.accountId,active:this.deps.activeAccounts?.(id),stayOnPreferred:true})
           r.autoHandoverPending=false
           if(pool.available) {
             if(pool.available.account.id!==current.accountId) {
@@ -700,6 +704,7 @@ export class SessionManager {
       const spawnedMode = meta.permissionMode ?? this.deps.store.state.prefs.defaultMode
       let env=await this.envFor(account.configDir)
       if(apiAccount)env=this.deps.accounts.apiService(account)!.environment(account,spawnedModel!,env)
+      Object.assign(env,this.deps.loadEnv?.(r.id))
       const mcp=await this.deps.browserMcp?.(r.id,account.id)
       if(this.closing)throw new Error('Apex est en cours de fermeture.')
       const proc = this.spawnProc({
@@ -1020,7 +1025,7 @@ export class SessionManager {
         continue
       }
       if(r.status==='running' && r.proc?.usable) {
-        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId})
+        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
         if(this.deps.onReservePause || (pool.available && pool.available.account.id!==accountId)) {
           this.startMidTurnReserve(r,account,model,state)
         }
@@ -1056,7 +1061,7 @@ export class SessionManager {
         const latestAccount=this.deps.accounts.get(account.id) ?? account
         const latestState=accountReserveState(latestAccount,model)
         if(latestState.tier!=='reserve' && latestState.tier!=='blocked')return
-        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:latestAccount.id})
+        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:latestAccount.id,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
         const rw=latestState.reserveWindow ?? state.reserveWindow ?? pool.reserveWindow
         const detail=reserveDetail(rw)
         if(pool.available && pool.available.account.id!==latestAccount.id) {
@@ -1089,7 +1094,7 @@ export class SessionManager {
     const routing=this.deps.store.session(r.id).accountRouting
     const currentState=accountReserveState(currentAccount,model)
     if(routing!=='auto' && currentState.tier!=='reserve' && currentState.tier!=='blocked')return
-    const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:currentAccount.id})
+    const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:currentAccount.id,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
     r.autoHandoverPending=false
     if(!pool.available || pool.available.account.id===currentAccount.id)return
     void this.update(r.id,{accountId:pool.available.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},()=>!this.closing && !this.isBusy(r) && !r.outstanding.length && !r.pending.size && this.canAutoSwitch(r.id)).catch(()=>undefined)
@@ -1105,7 +1110,7 @@ export class SessionManager {
     const valid=()=>!this.closing && !r.manuallyInterrupted && r.autoEpoch===epoch && this.canAutoSwitch(r.id)
     const task=(async()=>{
       const model=this.meta(r.id).model ?? 'default'
-      const next=this.deps.accounts.alternative(accountId,r.failedAccounts,model)
+      const next=this.deps.accounts.alternative(accountId,r.failedAccounts,model,this.deps.activeAccounts?.(r.id))
       if(next) {
         if(failed) await this.continueOn(r.id,next.id,true)
         else if(resumeInterrupted) {
@@ -1121,7 +1126,7 @@ export class SessionManager {
         if(switched && r.failedPrompt===failed) r.failedPrompt=null
       }
       if(!switched && valid() && this.deps.onReservePause && (!failed || (!failed.images.length && !failed.files?.length))) {
-        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId})
+        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
         const accReset=this.deps.accounts.get(accountId)?.usage?.resetsAt
         const accResetMs=accReset && accReset*1000>Date.now()?accReset*1000:null
         const dueAt=pool.nextResetAtMs && accResetMs?Math.min(pool.nextResetAtMs,accResetMs):pool.nextResetAtMs ?? accResetMs
@@ -1405,7 +1410,7 @@ export class SessionManager {
     if(!accountChange && patch.model!==undefined && nextRouting==='auto' && providerOf(account)==='claude') {
       if(r && this.isBusy(r)) r.autoHandoverPending=true
       else {
-        const routed=routeProviderAccount(this.deps.accounts.list(),'claude',model,{preferredId:before.accountId,includeBlocked:true})
+        const routed=routeProviderAccount(this.deps.accounts.list(),'claude',model,{preferredId:before.accountId,includeBlocked:true,active:this.deps.activeAccounts?.(id),stayOnPreferred:true})
         if(routed && routed.account.id!==before.accountId) {
           patch.accountId=routed.account.id
           accountChange=true

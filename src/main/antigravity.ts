@@ -136,7 +136,7 @@ export function antigravityWorkspace(id: string, connection: { url: string; toke
 interface Deps {
   store: Store
   journal: ConversationJournal
-  connect: (cwd: string, handlers: AcpHandlers, mode: PermissionMode | undefined, accountId: string) => Promise<AcpConnection>
+  connect: (cwd: string, handlers: AcpHandlers, mode: PermissionMode | undefined, accountId: string, conversationId?: string) => Promise<AcpConnection>
   /** Connector guard (Settings > Security). Defaults to on: guarded connector actions always ask. */
   guardConnectors?: () => boolean
   emit: (event: RelaisEvent) => void
@@ -848,7 +848,7 @@ export class Antigravity {
         update: value => this.onUpdate(id, session, value),
         permission: value => this.onPermission(id, session, value),
         close: () => this.onWorkerClose(id, session)
-      }, session.mode, accountId)
+      }, session.mode, accountId, id)
       session.rpc = rpc
       this.assertActive(session, valid)
       const { agentCapabilities: capabilities } = await this.initialize(rpc)
@@ -1557,6 +1557,9 @@ export class Antigravity {
       ...[...this.sessions].filter(([, session]) => !session.closing && this.isActiveWork(session) && (!accountId || session.accountId === accountId)).map(([id]) => id),
       ...[...this.dispatches.keys()].filter(id => !accountId || (this.sessions.get(id)?.accountId ?? this.accountOf(id)?.id) === accountId)
     ])]
+  }
+  processOwners(): ReadonlyMap<number, string> {
+    return new Map([...this.sessions].flatMap(([id, { rpc }]) => rpc?.pid ? [[rpc.pid, id] as const] : []))
   }
   workingIds(): string[] {
     return [...this.sessions].filter(([,session]) => !session.cancelled && !session.closing && (

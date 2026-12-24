@@ -109,7 +109,7 @@ One workspace, multi-account failover, built-in agent browser, and private iPhon
   <tr>
     <td width="50%" valign="top">
       <strong>Optional modules, all off by default</strong><br/>
-      Toggle <strong>Agent Chat</strong>, <strong>iPhone Companion</strong>, <strong>Delivery</strong>, <strong>EVM Test Wallet</strong>, and <strong>Jarvis</strong> voice in one click under <strong>Settings &gt; Modules</strong>. Zero UI, tools, or background timers while off.
+      Toggle <strong>Agent Chat</strong>, <strong>iPhone Companion</strong>, <strong>Delivery</strong>, <strong>EVM Test Wallet</strong>, <strong>Load Manager</strong>, and <strong>Jarvis</strong> voice in one click under <strong>Settings &gt; Modules</strong>. Zero UI, tools, or background timers while off.
     </td>
     <td width="50%" valign="top">
       <strong>Workflow skills &amp; local dictation</strong><br/>
@@ -158,7 +158,7 @@ Or download `Voix-*-mac-arm64.zip` from the [Voix release](https://github.com/Gh
 | --- | --- |
 | [Accounts, Clouds & Tools](docs/ACCOUNTS.md) | Multi-account setup, automatic rate-limit failover, API keys, MCP servers & connectors |
 | [iPhone Companion](docs/IPHONE.md) | TestFlight, Tailscale setup, QR pairing, sideloading, background keep-alive & push notifications |
-| [Optional Modules](docs/MODULES.md) | Agent Chat, iPhone Companion, Delivery, EVM Test Wallet, Jarvis voice & custom extensions |
+| [Optional Modules](docs/MODULES.md) | Agent Chat, iPhone Companion, Delivery, EVM Test Wallet, Load Manager, Jarvis voice & custom extensions |
 | [Agent Workflow Skills](skills/README.md) | `/spec`, `/audit`, `/ship`, `/orchestrate` and `/release` workflow harness |
 | [Privacy & Telemetry](PRIVACY.md) | Exact zero-ID update check payload, `DO_NOT_TRACK`, and engine telemetry controls |
 | [Disclaimer & Risk Notice](DISCLAIMER.md) | Unofficial status, "AS IS" terms, agent permissions, provider ToS & billing responsibility |

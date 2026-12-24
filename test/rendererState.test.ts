@@ -64,7 +64,7 @@ describe('Canonical reading state and project navigation',()=>{
   })
   it('keeps a disabled Delivery choice ahead of a delayed enable response and restores after failed persistence',async()=>{
     const s=await import('../src/renderer/src/store');await s.boot()
-    const delivery=(on:boolean)=>({...DEFAULT_PREFS,modules:{delivery:on,githubBridge:false,testWallet:false,jarvis:false,design:false,apexChats:false}})
+    const delivery=(on:boolean)=>({...DEFAULT_PREFS,modules:{delivery:on,githubBridge:false,testWallet:false,jarvis:false,design:false,loadManager:false,apexChats:false}})
     let enabled!:(prefs:typeof DEFAULT_PREFS)=>void,disabled!:(prefs:typeof DEFAULT_PREFS)=>void
     window.relais.setModuleEnabled=vi.fn().mockImplementationOnce(()=>new Promise(resolve=>{enabled=resolve})).mockImplementationOnce(()=>new Promise(resolve=>{disabled=resolve}))
     const enabling=s.setModuleEnabled('delivery',true),disabling=s.setModuleEnabled('delivery',false)
@@ -81,9 +81,9 @@ describe('Canonical reading state and project navigation',()=>{
     window.relais.setModuleEnabled=vi.fn(()=>new Promise<typeof DEFAULT_PREFS>(resolve=>{finish=resolve}))
     const enabling=s.setModuleEnabled('testWallet',true)
     expect(s.getState().prefs.modules?.testWallet).toBe(true)
-    event({type:'prefs',prefs:{...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:false,jarvis:false,design:false,apexChats:false}}})
+    event({type:'prefs',prefs:{...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:false,jarvis:false,design:false,loadManager:false,apexChats:false}}})
     expect(s.getState().prefs.modules?.testWallet).toBe(true)
-    finish({...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:true,jarvis:false,design:false,apexChats:false}})
+    finish({...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:true,jarvis:false,design:false,loadManager:false,apexChats:false}})
     expect(await enabling).toBe(true)
     event({type:'test-wallet',wallet:{address:'0x1111111111111111111111111111111111111111',portfolioUrl:'https://debank.com/profile/0x1111111111111111111111111111111111111111'}})
     expect(s.getState().testWallet?.address).toBe('0x1111111111111111111111111111111111111111')
@@ -478,4 +478,14 @@ it('applies the Google default to a new composer without leaking a mode across p
   expect(s.getState().newDraft.permissionMode).toBe('plan')
   s.setNewDraft({accountId:google.id})
   expect(s.getState().newDraft.permissionMode).toBe('bypassPermissions')
+})
+
+it('stores live load-manager events and starts unread before any snapshot arrives', async () => {
+  const s=await import('../src/renderer/src/store')
+  await s.boot()
+  expect(s.getState().loadManager).toBeNull()
+  const {emptyLoadView}=await import('../src/shared/loadManager')
+  const view=emptyLoadView(10,undefined,'on')
+  event({type:'load-manager',view})
+  expect(s.getState().loadManager).toEqual(view)
 })

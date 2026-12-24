@@ -15,9 +15,10 @@ import { EMPTY_GITHUB_BRIDGE_SNAPSHOT, type GitHubBridgeSnapshot } from '../../s
 import { DEFAULT_HISTORY_ITEMS, MAX_HISTORY_ITEMS, type ConversationOpenOptions } from '../../shared/history'
 import { listeningLocalServers, localServerPreviewUrl, localServerTabMatches } from '../../shared/localServers'
 import { isModuleEnabled, withModuleEnabled, type PrefModuleId } from '../../shared/modules'
+import type { LoadSettings, LoadView } from '../../shared/loadManager'
 import type { VaultRequest } from '../../shared/passwordVault'
 import type { ApexProject } from '../../shared/projects'
-import { routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
+import { activeAccountCounts, loadManagerEnabled, routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
 import { RECENT_CONVERSATION_DWELL_MS, recentConversationIds, rememberRecentConversation } from '../../shared/recentConversations'
 import type { RecoveryView } from '../../shared/recovery'
 import { EMPTY_ROUTINES, type RoutinesView } from '../../shared/localRoutines'
@@ -46,6 +47,7 @@ export interface AppState {
   backgrounds: Record<string, BackgroundWorkState>; stopping: Record<string, InterruptScope>
   projects: ApexProject[]; workspace: 'conversations' | 'projects'; activeProjectId: string | null; projectHome: boolean
   routines: RoutinesView
+  loadManager: LoadView | null
   recovery: RecoveryView; updates: UpdateView | null; githubBridge: GitHubBridgeSnapshot
   booted: boolean; bootError: string | null; accounts: Account[]; prefs: Prefs; sessions: SessionSummary[]
   claudeVersion: string | null; dataDir: string; commonRulesPath: string
@@ -87,6 +89,7 @@ let state: AppState = {
   activityOpen: false, setupOpen: false, backgrounds: {}, stopping: {},
   projects: [], workspace: 'conversations', activeProjectId: null, projectHome: false,
   routines: EMPTY_ROUTINES,
+  loadManager: null,
   recovery: { conversations: [], resuming: false }, updates: null, githubBridge: EMPTY_GITHUB_BRIDGE_SNAPSHOT,
   booted: false, bootError: null, accounts: [],
   prefs: { defaultModel: DEFAULT_MODEL, defaultEffort: DEFAULT_EFFORT, defaultMode: DEFAULT_MODE, recentCwds: [], autoSwitch: false, guardConnectors: true },
@@ -211,11 +214,15 @@ export function toast(text: string, tone: 'info' | 'error' = 'error'): void {
   toastTimer = window.setTimeout(() => set({ toast: null }), tone === 'error' ? 7000 : 3500)
 }
 
-function resolveDraftRoute(draft: NewDraft, accounts: Account[]): NewDraft {
+function draftActive(prefs: Prefs, sessions: SessionSummary[], statuses?: Record<string, SessionStatus>): Map<string, number> | undefined {
+  return loadManagerEnabled(prefs) ? activeAccountCounts(sessions, statuses) : undefined
+}
+
+function resolveDraftRoute(draft: NewDraft, accounts: Account[], active?: ReadonlyMap<string, number>): NewDraft {
   if (draft.accountRouting !== 'auto') return draft
   const current = accountById(accounts, draft.accountId), provider = current ? providerOf(current) : undefined
   if (!current || !provider || !supportsAutoRouting(provider)) return { ...draft, accountRouting: 'manual' }
-  const routed = routeProviderAccount(accounts, provider, draft.model, { preferredId: current.id, includeBlocked: true })
+  const routed = routeProviderAccount(accounts, provider, draft.model, { preferredId: current.id, includeBlocked: true, active })
   if (!routed || routed.account.id === draft.accountId) return draft
   const next = routed.account
   return { ...draft, accountId: next.id, effort: modelEffort(next, draft.model, draft.effort), fastMode: draft.fastMode && fastModeAvailable(next, draft.model) ? true : false }
@@ -253,6 +260,7 @@ function onEvent(e: RelaisEvent): void {
     case 'updates': set({ updates: e.view }); break
     case 'recovery': set({ recovery: e.view }); break
     case 'routines': set({ routines: e.view }); break
+    case 'load-manager': set({ loadManager: e.view }); break
     case 'github-bridge': set({ githubBridge: e.snapshot }); break
     case 'test-wallet': set({ testWallet: e.wallet, testWalletError: e.error }); break
     case 'vault-requests': set({ vaultRequests: e.requests }); break
@@ -314,7 +322,7 @@ function onEvent(e: RelaisEvent): void {
       const selected = accountById(e.accounts, state.newDraft.accountId)
       const fallback = selected?.provider === 'antigravity' && selected.loggedIn && !selected.models?.some(o => o.value === state.newDraft.model)
       const baseDraft = fallback ? { ...state.newDraft, model: accountModel(selected), effort: selected.defaultEffort ?? state.prefs.defaultEffort } : state.newDraft
-      const nextDraft = resolveDraftRoute(baseDraft, e.accounts)
+      const nextDraft = resolveDraftRoute(baseDraft, e.accounts, draftActive(state.prefs, state.sessions, state.statuses))
       set({ accounts: e.accounts, ...(nextDraft !== state.newDraft ? { newDraft: nextDraft } : {}) })
       break
     }
@@ -374,8 +382,9 @@ async function doBoot(): Promise<void> {
     const defaultProvider = providerOf(defaultAccount)
     const defaultRouting: AccountRouting = defaultAccount && supportsAutoRouting(defaultProvider) ? 'auto' : 'manual'
     const initialModel = accountModel(defaultAccount, b.prefs.defaultModel)
+    const bootActive = draftActive(b.prefs, b.sessions)
     const routed = defaultAccount && supportsAutoRouting(defaultProvider)
-      ? routeProviderAccount(b.accounts, defaultProvider, initialModel, { preferredId: defaultAccount.id, includeBlocked: true })?.account ?? defaultAccount
+      ? routeProviderAccount(b.accounts, defaultProvider, initialModel, { preferredId: defaultAccount.id, includeBlocked: true, active: bootActive })?.account ?? defaultAccount
       : defaultAccount
     const bootModel = accountModel(routed, b.prefs.defaultModel)
     const restored = restoredNewDraft({
@@ -392,7 +401,7 @@ async function doBoot(): Promise<void> {
       accounts: b.accounts, prefs: b.prefs, sessions: b.sessions, projects: b.projects ?? [], ...sessionMaps(b.sessions),
       claudeVersion: b.claudeVersion, dataDir: b.dataDir, commonRulesPath: b.commonRulesPath ?? '',
       testWallet: b.testWallet, testWalletError: b.testWalletError,
-      newDraft: resolveDraftRoute(restored, b.accounts), defaultCwd: b.newConversationCwd ?? null
+      newDraft: resolveDraftRoute(restored, b.accounts, bootActive), defaultCwd: b.newConversationCwd ?? null
     })
     const buffered = bootEvents
     bootEvents = []
@@ -517,7 +526,7 @@ export function newSession(categoryOverride?: ConversationFolderId): void {
   const projectId = categoryOverride ? undefined : state.workspace === 'projects' ? state.activeProjectId ?? undefined : active?.projectId
   const project = state.projects.find(p => p.id === projectId)
   set(s => ({
-    newDraft: resolveDraftRoute({ ...s.newDraft, projectId: project?.id, cwd: project?.cwd ?? s.defaultCwd ?? s.newDraft.cwd, categoryOverride: category, fastMode: false }, s.accounts),
+    newDraft: resolveDraftRoute({ ...s.newDraft, projectId: project?.id, cwd: project?.cwd ?? s.defaultCwd ?? s.newDraft.cwd, categoryOverride: category, fastMode: false }, s.accounts, draftActive(s.prefs, s.sessions, s.statuses)),
     draftError: null, projectHome: false, workspace: project ? 'projects' : 'conversations', showArchived: false, search: ''
   }))
   if (category && state.prefs.collapsedCategories?.[category]) void setCategoryCollapsed(category, false)
@@ -556,7 +565,7 @@ export function setNewDraft(patch: Partial<NewDraft>): void {
     }
     const chosen = accountById(s.accounts, next.accountId)
     if (next.accountRouting === 'auto' && (!chosen || !supportsAutoRouting(providerOf(chosen)))) next.accountRouting = 'manual'
-    const resolved = resolveDraftRoute(next, s.accounts), account = accountById(s.accounts, resolved.accountId)
+    const resolved = resolveDraftRoute(next, s.accounts, draftActive(s.prefs, s.sessions, s.statuses)), account = accountById(s.accounts, resolved.accountId)
     resolved.permissionMode = accountMode(account, resolved.permissionMode)
     resolved.effort = modelEffort(account, resolved.model, resolved.effort)
     if (resolved.fastMode && !fastModeAvailable(account, resolved.model)) resolved.fastMode = false
@@ -691,6 +700,17 @@ export function openSettings(tab: SettingsTab = 'accounts', focusId?: string): v
 export function openSetup(open: boolean): void { set({ setupOpen: open, ...(open ? { accountsOpen: false } : {}) }) }
 export function openActivity(open: boolean): void { set({ activityOpen: open }) }
 export function openDesignPalette(open: boolean): void { set({ designPaletteOpen: open }) }
+export function setLoadManager(loadManager: LoadView | null): void { set({ loadManager }) }
+export async function refreshLoadManager(): Promise<LoadView> {
+  const view = await api.loadManager()
+  set({ loadManager: view })
+  return view
+}
+export async function saveLoadManagerSettings(patch: Partial<LoadSettings>): Promise<LoadSettings> {
+  const next = await api.loadManagerSettings(patch)
+  set(s => ({ prefs: { ...s.prefs, loadManager: next } }))
+  return next
+}
 
 export async function setModuleEnabled(id: PrefModuleId, value: boolean): Promise<boolean> {
   const prev = isModuleEnabled(state.prefs, id)

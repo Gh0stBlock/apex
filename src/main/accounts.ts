@@ -633,13 +633,13 @@ export class Accounts {
     this.onUsageUpdated?.(id)
   }
 
-  /** Another signed-in account strictly under reserve (90% 5h / 95% 7d & Fable), respecting model and soonest reset. */
-  alternative(excludeId: string,failed:ReadonlySet<string>=new Set(),model=''): Account | undefined {
+  /** Another signed-in account strictly under reserve (90% 5h / 95% 7d & Fable), respecting model, soonest reset and active load. */
+  alternative(excludeId: string,failed:ReadonlySet<string>=new Set(),model='',active?:ReadonlyMap<string,number>): Account | undefined {
     const provider = providerOf(this.get(excludeId))
     if (supportsAutoRouting(provider)) {
       const excludeIds = new Set(failed)
       excludeIds.add(excludeId)
-      return routeProviderAccount(this.list(), provider, model, { excludeIds, includeBlocked: false, allowReserve: false })?.account
+      return routeProviderAccount(this.list(), provider, model, { excludeIds, includeBlocked: false, allowReserve: false, active })?.account
     }
     return this.list()
       .filter((a) => providerOf(a) === provider && a.id !== excludeId && !failed.has(a.id) && a.loggedIn && !isLimited(a))

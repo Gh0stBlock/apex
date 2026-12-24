@@ -7,8 +7,9 @@ import { accountMode, accountModel, defaultAccountMode, modelEffort, permissionM
 import { Antigravity, antigravityWorkspace } from './antigravity'
 import { AntigravityRpc, readGeminiUsage } from './antigravityRpc'
 import { antigravityProfile, isolatedGoogleAccount, isolatedGoogleIdentity, prepareMirrorHome, removeMirrorHome, syncNativeOnboarding } from './antigravityProfiles'
-import { app, BrowserWindow, clipboard, ClipboardItem,dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron'
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { app, BrowserWindow, clipboard, ClipboardItem,dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron'
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { cpus } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {randomUUID} from 'node:crypto'
@@ -67,6 +68,9 @@ import {ARTIFACT_DESTINATIONS,ARTIFACTS_SESSION_ID,officialArtifactUrl,type Arti
 import {storedSidebarWidth} from '../shared/sidebarSize'
 import {storedSidebarShortcuts} from '../shared/sidebarShortcuts'
 import {isModuleEnabled,isPrefModuleId,withModuleEnabled} from '../shared/modules'
+import {LoadManager} from './loadManager'
+import {loadProject} from './loadManager/project'
+import {LoadManagerHost} from './loadManagerHost'
 import {ApexChats} from './apexChats'
 import {CloudTasks} from './cloudTasks'
 import {Projects} from './projects'
@@ -426,8 +430,9 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
 }, join(store.dir, 'runtime'), () => !!testWallet, id=>antigravity.toolInboxNotice(id) ?? mailbox.hint(id,true), () => isModuleEnabled(store.state.prefs, 'githubBridge'))
 
 function emit(e: RelaisEvent): void {
-  // Whatever this event reports may change a summary: the next reader recomputes the list.
-  summariesSource?.invalidateSummaries()
+  // Whatever this event reports may change a summary: the next reader recomputes the list. The load of the Mac, sent
+  // every second or two, never does.
+  if(e.type!=='load-manager')summariesSource?.invalidateSummaries()
   e={...e,cursor:++eventCursor}
   if(e.type==='session'){const sequence=(eventSequences.get(e.sessionId) ?? 0)+1;eventSequences.set(e.sessionId,sequence);e={...e,sequence,revision:nextViewRevision(e.sessionId)}}
   if(e.type==='catalog'){lastCatalog=e.sessions;e={...e,sessions:e.sessions.map(versionedSummary)}}
@@ -466,7 +471,7 @@ function emit(e: RelaisEvent): void {
   try {jarvis?.observe(e)} catch { /* announcements are best effort */ }
   // GitHub Bridge: observes linked conversation turn completions and removals.
   try {githubBridge?.observe(e)} catch { /* bridge errors never break event delivery */ }
-  summariesSource?.invalidateSummaries()
+  if(e.type!=='load-manager')summariesSource?.invalidateSummaries()
 }
 
 let catalogTimer: NodeJS.Timeout | null = null
@@ -508,6 +513,37 @@ function catalogChanged(): void {
   }, 200)
 }
 
+/** One queue for the heavy commands of every conversation, and a margin kept free on this Mac. Off until its module is on. */
+const loadManager: LoadManagerHost = new LoadManagerHost({
+  cores: cpus().length,
+  enabled: () => isModuleEnabled(store.state.prefs, 'loadManager'),
+  settings: () => store.state.prefs.loadManager,
+  save: settings => { store.patchPrefs({ loadManager: settings }); emitPrefs() },
+  changed: view => emit({ type: 'load-manager', view }),
+  project: cwd => loadProject(cwd),
+  confirmProject: async project => {
+    const en = store.state.prefs.language === 'en', clean = (value: string) => plainText(value, 300)
+    const answer = await messageBox(win, {
+      type: 'question', defaultId: 0, cancelId: 0,
+      message: en ? `Let the heavy commands of ${clean(project.name)} run on your machines?` : `Autoriser les commandes lourdes de ${clean(project.name)} à tourner sur tes machines ?`,
+      detail: `${clean(project.folder)}\n${project.origin ? clean(project.origin) + '\n' : ''}\n${en
+        ? 'What leaves this Mac: everything git tracks or shows as new, submodules included. Never .env files or ignored files.'
+        : 'Ce qui quitte ce Mac : tout ce que git suit ou montre comme nouveau, sous-modules compris. Jamais les fichiers .env ni les fichiers ignorés.'}`,
+      buttons: en ? ['Cancel', 'Allow'] : ['Annuler', 'Autoriser']
+    })
+    return answer.response === 1
+  },
+  create: () => new LoadManager({
+    dir: join(store.dir, 'runtime', 'load-manager'),
+    settings: () => store.state.prefs.loadManager ?? {},
+    owners: () => new Map([...codexAccounts.processes().map(pid => [pid, ''] as const), ...antigravity.processOwners(), ...sessions.processOwners()]),
+    heat: () => { try { return powerMonitor.getCurrentThermalState() } catch { return 'unknown' } },
+    conversations: () => orchestration?.conversations() ?? { active: 0, waiting: 0 },
+    thread: id => codex.conversationOf(id),
+    changed: view => emit({ type: 'load-manager', view })
+  })
+})
+
 // A summary falls back to the default account, so adding or removing an account changes the list; quota refreshes do not.
 let accountIdsKey = ''
 const accounts = new Accounts(store, () => {
@@ -523,7 +559,12 @@ const codexAccounts: CodexAccounts = new CodexAccounts({
   store,
   changed: emitAccounts,
   openLogin: (url) => shell.openExternal(url),
-  browserArgs: (id) => browserMcp.codexConnection(id),
+  browserArgs: async (id) => {
+    const tools=await browserMcp.codexConnection(id)
+    await loadManager.ready()
+    const load=loadManager.engine('codex')
+    return {args:[...tools.args,...load.args],env:{...tools.env,...load.env}}
+  },
   resolveBin: preparedCodexBin,
   defaultEffort: () => store.state.prefs.defaultEffort,
   releaseIdle:id=>codex.releaseIdleAccount(id)
@@ -554,6 +595,8 @@ const sessions: SessionManager = new SessionManager({
   catalogChanged,
   resolveBin: preparedClaudeBin,
   browserMcp: (id, accountId) => browserMcp.claudeConfig(id, accountId),
+  loadEnv: id => loadManager.engine('claude', id).env,
+  activeAccounts: id => loadManager.on ? engines.activeByAccount(id) : undefined,
   onPoolExhausted:failure=>engines.afterClaudeExhaustion(failure),
   onReservePause:pauseForQuota,
   onCancelLimitPause:id=>{ limitManager?.cancel(id) },
@@ -631,7 +674,7 @@ function googleProfile(accountId:string) {
   if(!profile.home)try{syncNativeOnboarding(profile.profileDir,HOME)}catch(error){console.error('Google onboarding sync',error)}
   return profile
 }
-const antigravity = new Antigravity({
+const antigravity: Antigravity = new Antigravity({
   store, journal, version:app.getVersion(), emit, changed:catalogChanged,
   profileDir: accountId=>googleProfileOf(accountId).profileDir,
   // The original account signs in through the shared keychain; its profile still records the Google email,
@@ -674,14 +717,14 @@ const antigravity = new Antigravity({
     if(profile.home && !isolatedGoogleIdentity(profile.profileDir).saved)return undefined
     return readGeminiUsage(binary,cwd,profile.home,noBrowserFolder())
   },
-  connect:async(cwd,handlers,mode,accountId)=>{
+  connect:async(cwd,handlers,mode,accountId,conversationId)=>{
     const binary=await runtimes.install('antigravity'),profile=googleProfile(accountId)
-    return AntigravityRpc.open(binary,cwd,profile.profileDir,handlers,mode,profile.home,store.state.prefs.guardConnectors!==false)
+    return AntigravityRpc.open(binary,cwd,profile.profileDir,handlers,mode,profile.home,store.state.prefs.guardConnectors!==false,conversationId?loadManager.engine('antigravity',conversationId):undefined)
   },
   guardConnectors:()=>store.state.prefs.guardConnectors!==false
 })
 accounts.antigravity = antigravity
-const engines: Engines = new Engines({ mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true })
+const engines: Engines = new Engines({ activeAccounts: id => loadManager.on ? engines.activeByAccount(id) : undefined, mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true })
 const alerts = new ConversationAlerts({
   summary: id => engines.listed(id),
   members: id => engines.summaries().filter(item => item.coordinatorId === id),
@@ -695,6 +738,7 @@ const quotaResumes=new QuotaResumes({store,summary:id=>engines.summary(id),pendi
   refresh:id=>accounts.refreshUsage(id),send:sendOrganizedMessage,maySteer:(source,target)=>!!orchestration?.maySteer(source,target)})
 limitManager = new LimitManager({
   store,
+  activeAccounts: id => loadManager.on ? engines.activeByAccount(id) : undefined,
   summary: id => engines.summary(id),
   pending: id => engines.hasPendingRequests(id),
   refresh: id => accounts.refreshUsage(id),
@@ -774,7 +818,7 @@ const routines=new LocalRoutines({path:join(store.dir,'routines.json'),english:(
   recoveryPhase:id=>recovery?.phase(id),recoveryBusy:()=>!!recovery?.busy,resumeRecovery:async id=>recovery?.resume([id]),
   launch:()=>launchViews(store,id=>engines.summary(id)?.title),notify:(id,title,body)=>notifyConversation(id,title,body,'attention'),
   changed:view=>emit({type:'routines',view}),alive:()=>!quitting})
-orchestration=new Orchestration({store,routines,routineNotice:(id,text)=>savedNotice(id,'info',text),show:showConversation,unread:setConversationUnread,
+orchestration=new Orchestration({store,routines,workerRoom:()=>loadManager.room(),routineNotice:(id,text)=>savedNotice(id,'info',text),show:showConversation,unread:setConversationUnread,
   confirmDelete:(target,source,valid)=>confirmConversationRemoval(target.id,win,source.title,valid),
   remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>journal.readAsync(id),searchText:id=>[...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n'),snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:(input,prompt,valid,organizerAccountId)=>engines.start(input,prompt,[],[],valid,organizerAccountId),send:sendOrganizedMessage,deliverHeld:(id,key,source,text)=>{
   const note=mailbox.deliver(id,key,source,text)
@@ -1822,6 +1866,19 @@ function deactivateTestWallet(): void {
   emit({ type: 'test-wallet', wallet: undefined, error: undefined })
 }
 
+handle('loadManager', () => loadManager.view())
+handle('loadManager:settings', (patch: unknown) => loadManager.patch(patch))
+handle('loadManager:connector', async (): Promise<string | null> => {
+  if (!win) return null
+  const picked = await dialog.showOpenDialog(win, { properties: ['openFile'], defaultPath: HOME })
+  const path = picked.canceled ? undefined : picked.filePaths[0]
+  if (!path) return null
+  try { accessSync(path, constants.X_OK) } catch { throw new Error('Ce fichier n’est pas un programme exécutable.') }
+  loadManager.chooseConnector(path)
+  return path
+})
+handle('loadManager:allowProject', (job: unknown) => loadManager.allowProject(idArg(job, 'Commande invalide.')))
+
 handle('modules:set', async (id: unknown, enabled: unknown): Promise<Prefs> => {
   if (!isPrefModuleId(id) || typeof enabled !== 'boolean') throw new Error('Module invalide.')
   if (id === 'testWallet') {
@@ -1834,6 +1891,13 @@ handle('modules:set', async (id: unknown, enabled: unknown): Promise<Prefs> => {
     if (enabled) githubBridge?.start()
     else githubBridge?.stop()
     sessions.stopIdleProcesses()
+  }
+  if (id === 'loadManager') {
+    await loadManager.sync()
+    sessions.stopIdleProcesses()
+    // A Codex process keeps the PATH it started with, for days: each one is replaced as soon as its conversations rest.
+    codexAccounts.engineChanged()
+    void accounts.refreshAllUsage(true)
   }
   if (id === 'jarvis' && !enabled) jarvis?.controller.setEnabled(false)
   if (id === 'testWallet') sessions.stopIdleProcesses()
@@ -2218,6 +2282,7 @@ app.whenReady().then(() => {
   if (isModuleEnabled(store.state.prefs, 'jarvis')) jarvis?.restore()
   scheduleUsage()
   limitManager?.start()
+  void loadManager.sync()
   syncGitHubBridgeInstructions()
   if (isModuleEnabled(store.state.prefs, 'githubBridge')) githubBridge?.start()
   // After installing a newer Apex, prepare a newly pinned official engine before the first message.
@@ -2279,6 +2344,7 @@ function shutDown(): void {
   quotaResumes.dispose()
   orchestration?.dispose()
   limitManager?.dispose()
+  void loadManager.dispose()
   githubBridge?.dispose()
   recovery?.prepareQuit(updates.pendingInstallVersion())
   remote?.dispose()

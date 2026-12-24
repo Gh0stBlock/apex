@@ -9,6 +9,7 @@ import { PendingCalls } from './engineRuntime'
 type AcpId = number | string
 
 export interface AcpConnection {
+  readonly pid?: number
   request<T>(method: string, params: object, timeoutMs?: number): Promise<T>
   notify(method: string, params: object): void
   close(): void
@@ -98,9 +99,9 @@ export class AntigravityRpc implements AcpConnection {
   private closed = false
   private pending = new PendingCalls<AcpId, unknown>()
 
-  static async open(bin: string, cwd: string, profile: string, handlers: AcpHandlers, mode?: PermissionMode, home?: string, guardConnectors = true): Promise<AntigravityRpc> {
+  static async open(bin: string, cwd: string, profile: string, handlers: AcpHandlers, mode?: PermissionMode, home?: string, guardConnectors = true, load?: { env: Record<string, string>; pathPrefix: string }): Promise<AntigravityRpc> {
     // Google owns the native sign-in. Do not inherit API keys, custom endpoints, or credential overrides.
-    const env = await nativeEnvironment(home)
+    const env = { ...await nativeEnvironment(home, load?.pathPrefix), ...load?.env }
     return new AntigravityRpc(spawn(bin, antigravityArgs(profile, mode, guardConnectors), {
       cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'
     }), handlers)
@@ -113,6 +114,8 @@ export class AntigravityRpc implements AcpConnection {
     child.on('error', () => this.close())
     child.on('close', () => this.close())
   }
+
+  get pid(): number | undefined { return this.child.pid }
 
   request<T>(method: string, params: object, timeoutMs = 30_000): Promise<T> {
     if (this.closed) return Promise.reject(new Error('La connexion au moteur Antigravity est fermée.'))

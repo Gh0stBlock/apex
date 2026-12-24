@@ -321,6 +321,13 @@ describe('storage',()=>{
 })
 
 describe('launchd jobs',()=>{
+  it('takes the user’s names from services.json at once, and ignores a broken file or entry',()=>{
+    const t=fixture(),file=join(t.dir,'services.json'),names=()=>t.service.view().names
+    expect(names()).toBeUndefined()
+    writeFileSync(file,JSON.stringify({services:[{label:'com.example.check',name:'Backup check'},{label:'server:watch',name:'Server watch',when:'Every 5 min'},{label:'x'},null,{name:'No label'}]}))
+    expect(names()).toEqual([{label:'com.example.check',name:'Backup check'},{label:'server:watch',name:'Server watch',when:'Every 5 min'}])
+    for(const text of ['{','null','{"services":{}}']){writeFileSync(file,text);expect(names()).toBeUndefined()}
+  })
   it('says each schedule in words',()=>{
     expect(launchdSchedule({KeepAlive:true},true)).toBe('Always on');expect(launchdSchedule({StartInterval:45},true)).toBe('Every 45 s');expect(launchdSchedule({StartInterval:7200},false)).toBe('Toutes les 2 h')
     expect(launchdSchedule({StartInterval:900,StartCalendarInterval:{Hour:9,Minute:30}},true)).toBe('Every 15 min + 09:30');expect(launchdSchedule({StartCalendarInterval:{Weekday:0,Hour:16}},true)).toBe('Sun 16:00')

@@ -818,7 +818,7 @@ describe('v3.13 delta sync, search and Agent Chat', () => {
 
   it('gates Agent Chat behind module toggle, lease for askAgent/clearAttention, and Face ID for reply', async () => {
     const t = await setup(), actions: unknown[] = []
-    t.apex.prefs_.modules = { delivery: false, githubBridge: true, testWallet: false, jarvis: false, design: false, apexChats: false }
+    t.apex.prefs_.modules = { delivery: false, githubBridge: true, testWallet: false, jarvis: false, design: false, apexChats: false, loadManager: false }
     t.apex.agentChatState = () => ({
       room: {
         id: 'room-1', ref: { owner: 'acme-org', repo: 'agent-threads', repository: 'acme-org/agent-threads', number: 1, kind: 'issue', url: 'https://github.com/acme-org/agent-threads/issues/1' },
@@ -845,7 +845,7 @@ describe('v3.13 delta sync, search and Agent Chat', () => {
     expect((await t.opCall('agentChat', { action: 'reply', leaseId, bridgeId: 'room-1', text: 'Ship it' }, { sensitive: true })).status).toBe(200)
     expect(actions).toHaveLength(4)
 
-    t.apex.prefs_.modules = { delivery: false, githubBridge: false, testWallet: false, jarvis: false, design: false, apexChats: false }
+    t.apex.prefs_.modules = { delivery: false, githubBridge: false, testWallet: false, jarvis: false, design: false, apexChats: false, loadManager: false }
     expect((await t.call('GET', '/v1/agent-chat')).status).toBe(404)
   })
 

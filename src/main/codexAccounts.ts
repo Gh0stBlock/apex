@@ -75,6 +75,7 @@ export interface CodexAccountDeps {
 
 export class CodexAccounts {
   private servers = new Map<string, Promise<CodexRpc>>()
+  private started = new Set<CodexRpc>()
   private refreshes = new Map<string, Promise<void>>()
   private outdatedServers=new Set<string>()
   private logins = new Map<string, { id: string; timer: NodeJS.Timeout }>()
@@ -134,6 +135,7 @@ export class CodexAccounts {
       else server.reject(req.id, 'Cette demande Codex n’est pas prise en charge')
     })
     server.on('exit', () => {
+      this.started.delete(server)
       if (valid()) {
         this.servers.delete(id)
         this.outdatedServers.delete(id)
@@ -142,7 +144,8 @@ export class CodexAccounts {
       }
       this.onExit?.(id, server)
     })
-    await server.start()
+    this.started.add(server)
+    try { await server.start() } catch (error) { this.started.delete(server); throw error }
     if (!valid()) { await server.stop(); throw new Error('Connexion Codex annulée.') }
     return server
   }
@@ -199,6 +202,9 @@ export class CodexAccounts {
     }
     return p
   }
+
+  /** Processes that run the commands of every conversation of their account. */
+  processes(): number[] { return [...this.started].flatMap((server) => server.pid ?? []) }
 
   engineChanged():void {for(const id of this.servers.keys())this.outdatedServers.add(id)}
 

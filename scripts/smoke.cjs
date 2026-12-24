@@ -1,10 +1,11 @@
 // Drives the real built app in a throwaway home: sends a message, reads the streamed reply, answers a question from
-// the Activity panel, opens a group, types a login an agent asked for and changes a setting. A scripted engine stands in
-// for Claude Code, so nothing is signed in, sent or billed. It opens windows, so it only runs on a build machine:
+// the Activity panel, opens a group, types a login an agent asked for, changes a setting and looks at the Load Manager
+// while heavy commands run. A scripted engine stands in for Claude Code and a script for the remote machines, so nothing
+// is signed in, sent or billed. It opens windows, so it only runs on a build machine:
 //   npx electron-vite build && CI=1 npx electron scripts/smoke.cjs
 // Screenshots and result.json land in test/screenshots/smoke (or SMOKE_OUT).
 'use strict'
-const { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } = require('node:fs')
+const { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } = require('node:fs')
 const { homedir } = require('node:os')
 const { join } = require('node:path')
 
@@ -52,6 +53,15 @@ function engine(args) {
     const { result } = await reply.json(), text = result.content[0].text
     answer(JSON.stringify(result).includes(SECRET) ? 'The password came back to the agent.' : `Login request: ${result.isError ? text : JSON.parse(text).status}.`)
   }
+  /** Heavy commands, started the way Claude Code starts them: one shell each, after the file Apex names. */
+  const heavy = async () => {
+    const start = (line) => require('node:child_process').spawn('/bin/zsh', ['-c', `[ -z "$CLAUDE_ENV_FILE" ] || . "$CLAUDE_ENV_FILE"; node node_modules/${line}`], { stdio: 'ignore' })
+    // A small build machine may never have room for the build: it only shows a command that stays there.
+    const build = start('next/dist/bin/next build')
+    const codes = await Promise.all(['vitest/vitest.mjs run', 'typescript/bin/tsc --noEmit'].map((line) => new Promise((resolve) => start(line).on('close', resolve))))
+    build.kill()
+    answer(`Heavy commands ended with ${codes.join(', ')}.`)
+  }
   const question = { questions: [{ question: 'Which branch?', header: 'Branch', options: [{ label: 'main' }, { label: 'release' }] }] }
   require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
     const message = JSON.parse(line)
@@ -64,6 +74,7 @@ function engine(args) {
       const content = message.message.content, text = typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('')
       record({ type: 'user', uuid: message.uuid, message: message.message })
       if (text.includes('Ask me')) say({ type: 'control_request', request_id: uuid(), request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: question } })
+      else if (text.includes('Check everything')) void heavy()
       else if (text.includes('Log me in')) askLogin().catch((error) => answer(`Login request failed: ${error}`))
       else answer(`The scripted engine read: ${text.slice(0, 40)}`)
     }
@@ -80,6 +91,28 @@ function smoke() {
   for (const dir of [out, work, data, bin, join(home, 'electron')]) mkdirSync(dir, { recursive: true })
   writeFileSync(join(bin, 'claude'), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "${process.execPath}" "${__filename}" --engine "$@"\n`)
   chmodSync(join(bin, 'claude'), 0o755)
+
+  // The Load Manager: a project the user allowed, tools that only wait for a file, and a program that plays two machines.
+  const release = join(home, 'release'), wait = `const wait = () => require('node:fs').existsSync(${JSON.stringify(release)}) || setTimeout(wait, 100); wait()\n`
+  for (const [file, text] of Object.entries({ 'vitest/vitest.mjs': '', 'typescript/bin/tsc': wait, 'next/dist/bin/next': wait })) {
+    mkdirSync(join(work, 'node_modules', file, '..'), { recursive: true })
+    writeFileSync(join(work, 'node_modules', file), text)
+  }
+  writeFileSync(join(bin, 'node'), `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "${process.execPath}" "$@"\n`)
+  chmodSync(join(bin, 'node'), 0o755)
+  const machines = join(home, 'machines.sh')
+  writeFileSync(machines, `#!/bin/sh
+case "$1" in
+  info) echo '{"name":"Build machines","machines":[{"id":"one","name":"Machine 1","state":"ready","places":8,"free":8},{"id":"two","name":"Machine 2","state":"ready","places":8,"free":8}]}' ;;
+  run)
+    while [ "$1" != -- ]; do [ "$1" != --result ] || result=$2; shift; done
+    echo '{"started":true,"finished":false,"exit":null}' > "$result"
+    while [ ! -e "${release}" ]; do sleep 0.1; done
+    echo '{"started":true,"finished":true,"exit":0}' > "$result" ;;
+esac
+`)
+  chmodSync(machines, 0o755)
+  require('node:child_process').execFileSync('/usr/bin/git', ['init', '-q'], { cwd: work })
 
   // Nothing here may reach a real home, keychain or notification center.
   process.env.HOME = home
@@ -100,7 +133,8 @@ function smoke() {
     version: 1, prefsVersion: 3,
     accounts: [{ id: 'cli', label: 'Smoke', letter: 'S', color: '#D97757', provider: 'claude', kind: 'cli', configDir: null, loggedIn: true, email: 'smoke@example.com' }],
     sessions: { [LEAD]: conversation('Organizer'), [WORKER]: conversation('Grouped worker', { coordinatorId: LEAD }) },
-    prefs: { setupCompleted: true, language: 'en', defaultAccountId: 'cli', defaultMode: 'default', lastCwd: work, recentCwds: [work], expandedOrganizers: [LEAD] }
+    prefs: { setupCompleted: true, language: 'en', defaultAccountId: 'cli', defaultMode: 'default', lastCwd: work, recentCwds: [work], expandedOrganizers: [LEAD],
+      loadManager: { connector: machines, allowedProjects: [{ folder: realpathSync(work), origin: null }] } }
   }))
 
   const steps = [], rendererErrors = []
@@ -134,6 +168,8 @@ function smoke() {
   const pressReturn = () => { for (const type of ['keyDown', 'char', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Return' }) }
   const send = async (text) => {
     await click('the composer', `document.querySelector('.composer textarea')`)
+    // A click is only sent: on a slow machine the text would arrive before the cursor, and be lost.
+    await until('the cursor in the composer', `document.activeElement === document.querySelector('.composer textarea')`)
     await win.webContents.insertText(text)
     await until('the typed text', `document.querySelector('.composer textarea').value === ${JSON.stringify(text)}`)
     pressReturn()
@@ -197,17 +233,54 @@ function smoke() {
       await until('the switch to turn off', `${toggle}?.checked === false`)
       await until('the saved choice', () => ['state.json', 'state.wal.jsonl'].some((file) => existsSync(join(data, file)) && readFileSync(join(data, file), 'utf8').includes('"notifications":"all"')))
     })
+    await step('turn the Load Manager on', async () => {
+      await click('Modules', `document.querySelector('[data-settings-tab="modules"]')`)
+      const toggle = `document.querySelector('[data-module="loadManager"] input[role="switch"]')`
+      await until('the module off', `${toggle}?.checked === false`)
+      await click('its switch', toggle)
+      await until('the module on', `${toggle}?.checked === true && !${toggle}.disabled`)
+      await until('its queue and the machines', `window.relais.loadManager().then((view) => view.status === 'on' && view.machines.length === 2 && view.mac.busy !== null)`, 30_000)
+      // Its settings are at the end of a long page.
+      await js(`document.querySelector('[data-module="loadManager"]').scrollIntoView({ block: 'end' })`)
+    })
+    await step('the Load Manager says what runs where', async () => {
+      await click('Close', `document.querySelector('.settings-modal .modal-head .icon-button')`)
+      await send('Check everything')
+      await until('two commands on the machines and one that stays', `window.relais.loadManager().then((view) =>
+        view.jobs.filter((job) => job.state === 'running' && job.place?.startsWith('machine:')).length === 2 && view.jobs.some((job) => job.kind === 'web-build'))`, 60_000)
+      await click('Activity', `document.querySelector('.activity-navigation')`)
+      await click('Load Manager', byText('.activity-filter-chip', 'Load Manager'))
+      await until('its three commands', `['cores in use', 'Machine 1', 'Machine 2', 'Tests', 'Type check', 'Web build'].every((text) => document.querySelector('.lm-root')?.innerText.includes(text))`)
+      // The window may be shorter than the view: the picture starts at its first line.
+      await js(`document.querySelector('.lm-summary').scrollIntoView({ block: 'nearest' })`)
+    })
+    await step('the Load Manager in the dark', async () => {
+      if (await js(`window.relais.setAppearance('dark')`) !== true) throw Error('The dark appearance was not applied.')
+      await until('dark colours', `matchMedia('(prefers-color-scheme: dark)').matches`)
+    })
+    await step('the heavy commands end', async () => {
+      await js(`window.relais.setAppearance('light')`)
+      writeFileSync(release, '')
+      await until('the end of both, as the machines reported it', `window.relais.loadManager().then((view) => view.finished.filter((job) => job.end === 'seen' && job.exit === 0).length === 2)`, 60_000)
+      await click('Close', `document.querySelector('.activity-modal .modal-head .icon-button')`)
+      await until('their exit codes in the conversation', page('Heavy commands ended with 0, 0.'))
+    })
     const log = join(home, 'electron', 'main-errors.log')
     const errors = [...rendererErrors, ...(existsSync(log) ? [readFileSync(log, 'utf8')] : [])]
     if (errors.length) throw Error(`Errors during the run:\n${errors.join('\n')}`)
   }
 
   const finish = async (error) => {
-    if (error) { console.error(`smoke: FAILED, ${error.stack ?? error}`); if (win) await shot('failure').catch(() => undefined) }
+    if (error) {
+      console.error(`smoke: FAILED, ${error.stack ?? error}`)
+      if (win) await shot('failure').catch(() => undefined)
+      const view = win && await js('window.relais.loadManager()').catch(() => undefined)
+      if (view) console.error(`The Load Manager at that moment: ${JSON.stringify(view)}`)
+    }
     writeFileSync(join(out, 'result.json'), JSON.stringify({ ok: !error, steps, pings, ...(error ? { error: String(error.stack ?? error) } : {}) }, null, 2))
     app.exit(error ? 1 : 0)
   }
-  const deadline = setTimeout(() => void finish(Error(`Still running after 4 minutes, last step: ${steps.at(-1)?.name ?? 'none'}`)), 240_000)
+  const deadline = setTimeout(() => void finish(Error(`Still running after 6 minutes, last step: ${steps.at(-1)?.name ?? 'none'}`)), 360_000)
   app.on('browser-window-created', (_event, created) => {
     if (win) return
     win = created

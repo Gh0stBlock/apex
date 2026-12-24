@@ -14,6 +14,7 @@ import type {MessageFile} from './fileAttachments'
 import type {HistoryState} from './history'
 import type {BrowserFind,BrowserDownload,BrowserDownloadAction} from './browserControls'
 import type {ModulePrefs} from './modules'
+import type {LoadSettings,LoadView} from './loadManager'
 
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
@@ -248,6 +249,8 @@ export interface Prefs {
   notifications?: 'important' | 'all'
   /** Voice control (spec 2026-11-12-jarvis). Absent in old profiles: off with defaults. */
   jarvis?: import('./jarvis/types').JarvisPrefs
+  /** Load Manager queue and remote-machine settings. */
+  loadManager?: LoadSettings
 }
 
 // ---- Conversation items ----
@@ -416,6 +419,7 @@ export type RelaisEvent = (
   | {type:'updates';view:UpdateView}
   | {type:'recovery';view:RecoveryView}
   | {type:'routines';view:RoutinesView}
+  | {type:'load-manager';view:LoadView}
   | {type:'cloud-tasks';sessionId:string;snapshot:import('./cloudTasks').CloudTaskSnapshot}
   | {type:'github-bridge';snapshot:import('./githubBridge').GitHubBridgeSnapshot}
   | {type:'test-wallet';wallet?:TestWalletInfo;error?:string}

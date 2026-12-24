@@ -360,11 +360,11 @@ export interface ProviderCandidate {
 }
 
 /** Selects ordered subscription-only (never API-billed) accounts to try for AI search. */
-export function selectAiSearchCandidates(accounts: readonly Account[], now = Date.now()): ProviderCandidate[] {
+export function selectAiSearchCandidates(accounts: readonly Account[], now = Date.now(), active?: ReadonlyMap<string, number>): ProviderCandidate[] {
   const subscription = accounts.filter(account => account.loggedIn && !account.loginPending && !isApiAccount(account))
   const candidates: ProviderCandidate[] = []
   const route = (provider: 'claude' | 'antigravity', model: string, excludeIds?: Set<string>) =>
-    routeProviderAccount(subscription, provider, model, { now, excludeIds, includeBlocked: false, allowReserve: true })
+    routeProviderAccount(subscription, provider, model, { now, excludeIds, includeBlocked: false, allowReserve: true, active })
 
   // Priority 1: Claude Haiku (fastest, ~600 system tokens, --tools "" zero-tool sandbox, --no-session-persistence).
   const claudeHaiku = route('claude', 'haiku')

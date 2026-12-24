@@ -46,6 +46,9 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 - **The interface is the only source of approvals**: calls from any other page or frame are refused
   (`assertUiSender` in `src/main/index.ts`).
 - **Actions that reach other people still ask in the most permissive mode** (`src/shared/guard.ts`).
+- **A command leaves this Mac only after two choices made in native dialogs**: the program that reaches the user's
+  machines, and the project. The interface can remove them, never add one (`src/main/loadManagerHost.ts`). A command
+  that uses a private variable stays here, and its arguments are never written to disk (`src/main/loadManager`).
 - **Voice control cannot press approval buttons**: they carry `data-jarvis="never"`
   (`src/renderer/src/jarvis/click.ts`).
 - **Billed accounts and fast mode need a native confirmation** when an agent asks (`src/main/orchestration.ts`).

@@ -40,6 +40,7 @@ interface Deps {
   emit: (event: RelaisEvent) => void
   changed: () => void
   notify?: (id: string, title: string, body: string, kind: ConversationNotificationKind) => void
+  activeAccounts?: (excludeId?: string) => ReadonlyMap<string, number> | undefined
   resetBufferMs?: number
   retryDelaysMs?: readonly number[]
 }
@@ -253,9 +254,10 @@ export class LimitManager {
       const summary = this.deps.summary(row.id)
       const model = summary?.model ?? row.model
       const excludeIds = this.staleFailedIds(row)
-      const status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, excludeIds })
+      const active = this.deps.activeAccounts?.(row.id)
+      const status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, excludeIds, active, stayOnPreferred: true })
       const resetStatus = excludeIds
-        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId })
+        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, active, stayOnPreferred: true })
         : status
       if (status.available && status.available.tier === 'under_reserve') {
         row.nextCheckAt = now
@@ -361,16 +363,17 @@ export class LimitManager {
     const model = summary.model ?? row.model
     const now = Date.now()
     let excludeIds = this.staleFailedIds(row)
-    let status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary.accountId, excludeIds })
+    const active = this.deps.activeAccounts?.(id)
+    let status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary.accountId, excludeIds, active, stayOnPreferred: true })
     if (!status.available || status.available.tier !== 'under_reserve') {
       await this.refreshStaleProviderAccounts(row.provider, Date.now(), excludeIds)
       if (this.stopped || this.records[id] !== row || row.state !== 'paused') return
       excludeIds = this.staleFailedIds(row)
-      status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId, excludeIds })
+      status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId, excludeIds, active: this.deps.activeAccounts?.(id), stayOnPreferred: true })
     }
     if (!status.available || status.available.tier !== 'under_reserve') {
       const resetStatus = excludeIds
-        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId })
+        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId, active: this.deps.activeAccounts?.(id), stayOnPreferred: true })
         : status
       this.scheduleRetry(row, resetStatus.nextResetAtMs)
       return
