@@ -22,13 +22,16 @@ Usage:
                        <cse_session_id>
 
 Run it in the background from a Claude session (Bash `run_in_background`): the harness wakes the
-conversation when it exits. Exit codes: 0 report found, 2 no report (RATE_LIMITED, FAILED, STALLED,
-TIMEOUT or, with --once, RUNNING), 3 the log could not be read.
+conversation when it exits. Exit codes: 0 report found, 2 no report (RATE_LIMITED, FAILED, BLOCKED,
+STALLED, TIMEOUT or, with --once, RUNNING), 3 the log could not be read.
 
 Status values:
   DONE          the report is there (END_MARKER=seen, or =hidden when the log cut the closing line).
   RATE_LIMITED  the cloud session terminated on a rejected rate_limit event (quota exhausted).
   FAILED        the cloud session terminated on a final result with is_error=true and no report.
+  BLOCKED       the session asked for an approval, got none, and has been silent for 3 minutes: nobody
+                approves in the cloud, so it would stay there. NOTE names the command, FOLLOW_UP is the
+                line to run (it tells the session to drop the command), then run the script again.
   STALLED       nothing new in the log for --stall seconds (a subagent waiting on a permission
                 nobody answers, usually). The messages already rendered are printed: triage from them
                 or run the script again to keep waiting.
@@ -40,10 +43,12 @@ Status values:
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -206,6 +211,29 @@ def terminal_failure(events: list[tuple[str, str, str]]) -> tuple[str, str] | No
     if is_err:
         return ("FAILED", " ".join(last_body.split())[:200])
     return None
+
+
+BLOCKED_AFTER = 180  # past prompts that ended by themselves took 134 s at most
+
+
+def unanswered_prompt(events: list[tuple[str, str, str]], now: float) -> tuple[str, float] | None:
+    """The approval a silent session waits for, and for how long. None when the session goes on or got its answer."""
+    at = max((i for i, (_, kind, _) in enumerate(events) if kind.startswith("permission prompt")), default=-1)
+    if at < 0 or any(kind.startswith(("tool_result", "result", "user")) for _, kind, _ in events[at + 1:]):
+        return None
+    stamp = lambda i: datetime.datetime.fromisoformat(events[i][0][:19] + "+00:00").timestamp()
+    if now - stamp(-1) < BLOCKED_AFTER:
+        return None
+    # The prompt line often holds a reason instead of the command: the call it belongs to is just above it.
+    tool = events[at][1].removeprefix("permission prompt").strip()
+    call = next((body for _, kind, body in reversed(events[:at]) if kind == f"tool_use {tool}"), events[at][2])
+    return f"{tool} {' '.join(call.split())}"[:400], now - stamp(at)
+
+
+def follow_up(session_id: str, config_dir: str | None) -> str:
+    message = "Your last command waits for an approval and nobody approves here. Drop that command, never run it again, do the same thing another way or say in the report that it could not be done, and go on with the task."
+    profile = f"CLAUDE_CONFIG_DIR={shlex.quote(config_dir)}" if config_dir else "env -u CLAUDE_CONFIG_DIR" if config_dir == "" else ""
+    return f"{profile} claude -p {shlex.quote(message)} --cloud {session_id}".strip()
 
 
 def report_is_complete(report: dict, failure: tuple[str, str] | None) -> bool:
@@ -409,6 +437,11 @@ def main(argv: list[str] | None = None) -> int:
                 failed_sig = sig
             else:
                 failed_sig = None
+            blocked = unanswered_prompt(parsed["events"], time.time())
+            if blocked:
+                emit("BLOCKED", session_id, polls, waited, raw_log, report, tail_messages(parsed["events"], 3),
+                     f"waits for an approval since {blocked[1] / 60:.0f} min: {blocked[0]}\nFOLLOW_UP={follow_up(session_id, config_dir)}")
+                return 2
             if args.once:
                 emit("RUNNING", session_id, polls, waited, raw_log, report, tail_messages(parsed["events"], 3))
                 return 2

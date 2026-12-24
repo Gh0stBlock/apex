@@ -324,6 +324,38 @@ class TerminalFailure(unittest.TestCase):
         self.assertIsNone(wcr.terminal_failure(recovered))
 
 
+class Blocked(unittest.TestCase):
+    AT = 1795661880.0  # 2026-11-26T02:58:00Z, two minutes before the first event of log()
+
+    def ask(self, *events: str, silent: float = 600):
+        parsed = wcr.parse_log(log(*events))["events"]
+        last = self.AT + 120 + 60 * (len(events) - 1)
+        return wcr.unanswered_prompt(parsed, last + silent)
+
+    def test_nothing_read_yet_is_not_blocked(self):
+        self.assertIsNone(wcr.unanswered_prompt([], self.AT))
+
+    def test_a_prompt_nobody_answers_names_its_command(self):
+        for more in ((), ("tool_use Bash: {\"command\":\"cat x\"}",)):  # a call sent along with it gets no result either
+            got = self.ask("user: go", "tool_use Bash: {\"command\":\"git cherry-pick a51b\"}", "permission prompt Bash: A variable in this command can't be checked", *more)
+            self.assertIn("git cherry-pick a51b", got[0])
+            self.assertGreaterEqual(got[1], 600)
+
+    def test_a_prompt_that_got_its_answer_or_a_message_is_not_blocked(self):
+        ask = ("tool_use Bash: {\"command\":\"git rebase\"}", "permission prompt Bash: x")
+        for after in ("tool_result: ok", "tool_result ERROR: no", "user: drop that command", "result: success is_error=false turns=3"):
+            self.assertIsNone(self.ask(*ask, after), after)
+
+    def test_a_short_silence_and_a_refusal_are_not_blocked(self):
+        self.assertIsNone(self.ask("tool_use Bash: x", "permission prompt Bash: x", silent=100))
+        self.assertIsNone(self.ask("tool_use Bash: x", "permission_denied Bash [rule]: x"))
+
+    def test_the_follow_up_line_names_the_profile(self):
+        self.assertTrue(wcr.follow_up("cse_x", "/a b").startswith("CLAUDE_CONFIG_DIR='/a b' claude -p "))
+        self.assertTrue(wcr.follow_up("cse_x", "").startswith("env -u CLAUDE_CONFIG_DIR claude -p "))
+        self.assertTrue(wcr.follow_up("cse_x", None).startswith("claude -p "))
+
+
 class Activity(unittest.TestCase):
     def test_signature_moves_with_a_new_event(self):
         a = wcr.parse_log(log("user: go", "assistant: one"))

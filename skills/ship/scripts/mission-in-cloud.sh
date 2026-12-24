@@ -145,7 +145,7 @@ Commits:
 - Push only to $TRANSPORT, once, at the end (each push may start a build). Never push to another branch, never force, never delete a branch, never open or merge a pull request.
 
 There is no \`.env*\` file and no secret here: do not look for one, and never commit one.
-Nobody approves permission prompts in this session: never run a command that waits for approval (for example adding a package, \`git rebase\`, \`git reset\`). If the task needs one, say so in the report.
+Nobody approves permission prompts in this session: never run a command that waits for approval (for example adding a package, \`git rebase\`, \`git reset\`, \`git cherry-pick\`; to take a commit's files, use \`git checkout <sha> -- <file>\`). If the task needs one, say so in the report.
 
 To finish:
 1. Commit everything worth keeping; \`git status --short\` is empty.
@@ -213,7 +213,7 @@ WHO=$who" > "$mission"
   print -r -- "LOG=$log"
   print -r -- "MISSION=$mission"
   print -r -- "WAIT_CMD=python3 ${(q)WAITER} --account ${(q)ACCOUNT_ID} --first-wait 300 --interval 180 --stall 1800 --timeout 6900 cse_$id"
-  print "WAIT_HOW=run WAIT_CMD once with Bash run_in_background and timeout 7200000; on STATUS=TIMEOUT or STALLED run it again"
+  print "WAIT_HOW=run WAIT_CMD once with Bash run_in_background and timeout 7200000; on STATUS=TIMEOUT or STALLED run it again, on BLOCKED run its FOLLOW_UP line first"
   print -r -- "COLLECT_CMD=${(q)SELF} collect ${(q)mission}"
   print -r -- "FOLLOW_UP=$profile_env claude -p \"<message>\" --cloud cse_$id"
 }
