@@ -63,6 +63,10 @@ vi.mock('../../src/renderer/src/components/LocalStopButton', () => ({ LocalStopB
 vi.mock('../../src/renderer/src/components/Jarvis', () => ({ JarvisSettings: () => null }))
 vi.mock('../../src/renderer/src/components/RemotePanel', () => ({ RemotePanel: () => null }))
 
+// Loaded with the file: on a slow machine, reading this many modules alone takes longer than a test is given.
+import { ActivityPanel } from '../../src/renderer/src/components/ActivityPanel'
+import { ModulesPanel } from '../../src/renderer/src/components/ModulesPanel'
+
 const NOW = Date.UTC(2026, 11, 24, 5, 0)
 const dom = useDomHost({ stubDialog: true, afterUnmount: () => vi.useRealTimers() })
 
@@ -439,14 +443,12 @@ describe('LoadManagerSettings and panel wiring', () => {
     mocks.state.loadManager = makeView({
       jobs: [{ id: 'j1', kind: 'tests', project: 'app', state: 'running', place: 'mac', places: 2, since: NOW - 60_000 }]
     })
-    const { ActivityPanel } = await import('../../src/renderer/src/components/ActivityPanel')
     await dom.render(<ActivityPanel />)
     const chip = [...dom.host.querySelectorAll<HTMLButtonElement>('.activity-filter-chip')].find(b => b.textContent?.includes('Load Manager'))!
     expect(chip.textContent).toContain('(1)')
     await click(chip)
     expect(dom.host.querySelector('[data-load-summary="mac"]')?.textContent).toContain('6.2 of 10 cores in use')
 
-    const { ModulesPanel } = await import('../../src/renderer/src/components/ModulesPanel')
     await dom.render(<ModulesPanel context="setup" />)
     expect(dom.host.querySelector('[data-module="loadManager"]')).toBeNull()
 

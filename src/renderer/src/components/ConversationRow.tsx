@@ -137,33 +137,38 @@ export const ConversationRow = memo(function ConversationRow({
         )}
         {dropSide === 'inside' && <span className="row-drop-hint" aria-hidden="true">{t('Ranger dessous', 'Group underneath')}</span>}
         <span className="row-end">
-          {group && (
-            <button type="button" className="row-group" aria-expanded={group.expanded} aria-controls={group.expanded ? `organizer-group-${s.id}` : undefined}
-              aria-label={t(`${group.count} conversation(s) regroupée(s) : ${group.expanded ? 'masquer' : 'afficher'}`, `${group.count} grouped conversation(s): ${group.expanded ? 'hide' : 'show'}`)}
-              title={statusCard ? undefined : group.expanded ? t('Replier le groupe', 'Collapse group') : t('Déplier le groupe', 'Expand group')}
-              aria-describedby={card ? summaryId : undefined}
-              onMouseEnter={statusCard ? () => { if (!dragging) openCard(card ? 0 : 350) } : undefined}
-              onMouseLeave={statusCard ? () => { if (!card?.pinned) leaveCard(); else clearCardTimer() } : undefined}
-              onFocus={e => { let kb = false; try { kb = e.currentTarget.matches(':focus-visible') } catch { /* Older engines: no keyboard-only reveal. */ } if (statusCard && kb) openCard(0) }}
-              onBlur={e => { if (card && !card.pinned && !(e.relatedTarget instanceof Node && document.querySelector('.group-status-card')?.contains(e.relatedTarget))) leaveCard() }}
-              onClick={e => { e.stopPropagation(); group.onToggle() }} onDoubleClick={e => e.stopPropagation()}>
-              <IconChevronDown className="row-group-chevron" width={14} height={14} aria-hidden="true" />
-              {!group.expanded && (group.working ? <AgentActivity small /> : group.attention ? <span className="dot waiting" aria-hidden="true" /> : group.unread ? <span className="dot unread" aria-hidden="true" /> : null)}
-              <span className="row-group-count">{group.count}</span>
-            </button>
-          )}
-          <LocalServerBadge snapshot={localServers} onOpen={port => { closeCard(false); void openLocalServer(s.id, port) }} />
-          <PullRequestBadge snapshot={pullRequests} />
-          {activity.attention && !attentionSeen && <span className="dot waiting" title={t(...ACTIVITY_LABELS[activity.kind])} />}
-          {busy && <AgentActivity label={t(...ACTIVITY_LABELS[activity.kind])} />}
-          {activity.kind === 'queued' && <span className="row-queued" title={t('Messages reçus par Apex, en attente du moteur', 'Messages received by Apex, waiting for the engine')}>◷</span>}
-          {!busy && !activity.attention && unread && <span className="dot unread" title={t('Nouvelle réponse', 'New reply')} />}
-          {s.heldElsewhere && !busy && <span className="held" title={t('Ouverte dans une autre app', 'Open in another app')}>●</span>}
-          {s.launchRelaunch && !busy && <span className="row-relaunch" title={t('Relancée à chaque ouverture d’Apex', 'Relaunched every time Apex opens')}>↻</span>}
-          {(s.pinned || s.pinnedInFolder) && !busy && <IconPin className="pin" width={12} height={12} />}
-          <span className="row-folder">{folderName(s.cwd)}</span>
+          {/* First, so that showing it on hover never moves what follows. */}
           <button type="button" className="row-more" title={t('Actions', 'Actions')} aria-label={`${t('Actions', 'Actions')} : ${s.title}`} aria-haspopup="menu"
             onClick={e => { e.stopPropagation(); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); onMenu(r.left, r.bottom + 4) }}>⋯</button>
+          <span className="row-slot row-servers"><LocalServerBadge snapshot={localServers} onOpen={port => { closeCard(false); void openLocalServer(s.id, port) }} /></span>
+          <span className="row-slot row-prs"><PullRequestBadge snapshot={pullRequests} /></span>
+          <span className="row-slot row-toggle">
+            {group && (
+              <button type="button" className="row-group" aria-expanded={group.expanded} aria-controls={group.expanded ? `organizer-group-${s.id}` : undefined}
+                aria-label={t(`${group.count} conversation(s) regroupée(s) : ${group.expanded ? 'masquer' : 'afficher'}`, `${group.count} grouped conversation(s): ${group.expanded ? 'hide' : 'show'}`)}
+                title={statusCard ? undefined : group.expanded ? t('Replier le groupe', 'Collapse group') : t('Déplier le groupe', 'Expand group')}
+                aria-describedby={card ? summaryId : undefined}
+                onMouseEnter={statusCard ? () => { if (!dragging) openCard(card ? 0 : 350) } : undefined}
+                onMouseLeave={statusCard ? () => { if (!card?.pinned) leaveCard(); else clearCardTimer() } : undefined}
+                onFocus={e => { let kb = false; try { kb = e.currentTarget.matches(':focus-visible') } catch { /* Older engines: no keyboard-only reveal. */ } if (statusCard && kb) openCard(0) }}
+                onBlur={e => { if (card && !card.pinned && !(e.relatedTarget instanceof Node && document.querySelector('.group-status-card')?.contains(e.relatedTarget))) leaveCard() }}
+                onClick={e => { e.stopPropagation(); group.onToggle() }} onDoubleClick={e => e.stopPropagation()}>
+                {!group.expanded && (group.working ? <AgentActivity small /> : group.attention ? <span className="dot waiting" aria-hidden="true" /> : group.unread ? <span className="dot unread" aria-hidden="true" /> : null)}
+                <span className="row-group-count">{group.count}</span>
+                <IconChevronDown className="row-group-chevron" width={14} height={14} aria-hidden="true" />
+              </button>
+            )}
+          </span>
+          <span className="row-slot row-state">
+            {activity.attention && !attentionSeen && <span className="dot waiting" title={t(...ACTIVITY_LABELS[activity.kind])} />}
+            {busy && <AgentActivity label={t(...ACTIVITY_LABELS[activity.kind])} />}
+            {activity.kind === 'queued' && <span className="row-queued" title={t('Messages reçus par Apex, en attente du moteur', 'Messages received by Apex, waiting for the engine')}>◷</span>}
+            {!busy && !activity.attention && unread && <span className="dot unread" title={t('Nouvelle réponse', 'New reply')} />}
+            {s.heldElsewhere && !busy && <span className="held" title={t('Ouverte dans une autre app', 'Open in another app')}>●</span>}
+            {s.launchRelaunch && !busy && <span className="row-relaunch" title={t('Relancée à chaque ouverture d’Apex', 'Relaunched every time Apex opens')}>↻</span>}
+          </span>
+          {(s.pinned || s.pinnedInFolder) && !busy && <IconPin className="pin" width={12} height={12} />}
+          <span className="row-folder">{folderName(s.cwd)}</span>
         </span>
       </div>
       {card && statusCard && row.current && (

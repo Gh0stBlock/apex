@@ -191,14 +191,8 @@ input, textarea { font: inherit; color: inherit; }
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
 }
 .folder-bar::-webkit-scrollbar { display: none; }
-/* Avoid CSS mask-image over animated AgentActivity chips, which forces continuous offscreen Metal recompositing. */
-.folder-bar-wrap::before, .folder-bar-wrap::after {
-  content: ''; position: absolute; inset-block: 0; width: 18px; pointer-events: none; opacity: 0; z-index: 1;
-}
-.folder-bar-wrap::before { left: 0; background: linear-gradient(to right, var(--sidebar), transparent); }
-.folder-bar-wrap::after { right: 24px; background: linear-gradient(to left, var(--sidebar), transparent); }
-.folder-bar-wrap:has(> .folder-bar.overflow-left)::before,
-.folder-bar-wrap:has(> .folder-bar.overflow-right)::after { opacity: 1; }
+/* A chip that does not fit whole waits its turn: one scroll away, and in the menu at the end. */
+.folder-chip[data-clipped] { opacity: 0; pointer-events: none; }
 .folder-bar-overflow {
   display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 24px;
   flex-shrink: 0; border-radius: 6px; border: 1px solid transparent; color: var(--muted); font-size: 13px;
@@ -232,7 +226,7 @@ input, textarea { font: inherit; color: inherit; }
   .folder-chip { padding: 0 8px; font-size: 11px; }
 }
 @container sidebar (max-width: 264px) {
-  .sidebar-search kbd { display: none; }
+  .sidebar-search kbd, .folder-chip-recent .folder-chip-label { display: none; }
 }
 
 .folder-editor {
@@ -584,7 +578,6 @@ input, textarea { font: inherit; color: inherit; }
 }
 .row.drop-inside .row-end { opacity: 0; }
 .row:focus-within .row-more, .row:hover .row-more { display: inline-block; }
-.row:hover .pin { display: none; }
 .row-select { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 100%; padding: 0; text-align: left; }
 .row-pr, .row-server {
   display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; color: var(--muted); font-size: 10px;
@@ -604,7 +597,13 @@ input, textarea { font: inherit; color: inherit; }
 }
 .row-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row.unread .row-title { font-weight: 600; }
+/* What a row carries, always in this order: servers, pull requests, group, state. */
 .row-end { display: flex; align-items: center; gap: 5px; flex-shrink: 0; color: var(--faint); }
+.row-slot { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.row-slot:empty { display: none; }
+@container sidebar (min-width: 265px) {
+  .row-toggle:not(:empty) + .row-state { display: flex; justify-content: center; min-width: 19px; }
+}
 .row-folder { display: none; font-size: 11px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-more { display: none; width: 20px; height: 20px; border-radius: 5px; line-height: 18px; color: var(--muted); }
 .row-more:hover { background: var(--active); }
@@ -638,16 +637,18 @@ input, textarea { font: inherit; color: inherit; }
 .conversation-server-link:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 .row-group {
-  display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; min-width: 40px; height: 24px;
-  padding: 0 6px; border: 1px solid var(--border); border-radius: 5px; color: var(--muted); font-size: 10.5px;
+  display: inline-flex; align-items: center; justify-content: flex-end; gap: 3px; flex-shrink: 0; min-width: 40px;
+  height: 24px; padding: 0 4px; border-radius: 5px; color: var(--muted); font-size: 10.5px;
   font-variant-numeric: tabular-nums;
 }
 .row-group:hover { background: var(--active); color: var(--text); }
 .row-group:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .row-group-chevron { transform: rotate(-90deg); flex-shrink: 0; }
-.row-group[aria-expanded="true"] { border-color: var(--border-strong); color: var(--text); }
+.row-group[aria-expanded="true"] { color: var(--text); }
+.row-group-count { min-width: 13px; text-align: right; }
+.row-group .dot { margin: 0 2.5px; }
 .row-group[aria-expanded="true"] .row-group-chevron { transform: none; }
-.organizer-children { margin: 0 0 4px 16px; padding-left: 6px; border-left: 1px solid var(--border-strong); }
+.organizer-children { margin: 0 0 4px 16px; padding-left: 8px; border-left: 1px solid var(--border-strong); }
 .show-more { margin: 4px 8px; color: var(--muted); font-size: 12px; }
 .show-more:hover { color: var(--text); }
 .empty-list { padding: 24px 12px; color: var(--faint); text-align: center; }
@@ -1408,10 +1409,17 @@ input, textarea { font: inherit; color: inherit; }
 .pinned-count { color: var(--faint); font-variant-numeric: tabular-nums; }
 /* The heading already says these are pinned. */
 .pinned-rows > .row .pin { display: none; }
-/* Two columns once a title still reads well in half the width: many pins then leave room for the folders. */
-@container sidebar (min-width: 380px) {
-  .pinned-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 4px; }
-  .pinned-rows > .row:only-child, .pinned-rows > .organizer-children, .pinned-rows > .row:has(+ .organizer-children) { grid-column: 1 / -1; }
+/* A little tighter than the folders: many pins then leave room for them. */
+.pinned-rows .row { height: 27px; }
+/* One column each, kept only when a pinned row uses it. A title still runs up to the first one on its row. */
+@container sidebar (min-width: 340px) {
+  .pinned-rows .row-servers { min-width: 34px; }
+  .pinned-rows .row-prs { min-width: 23px; }
+  .pinned-rows .row-toggle { min-width: 54px; justify-content: flex-end; }
+  .pinned-rows .row-state { min-width: 19px; justify-content: center; }
+  .pinned-rows:has(.row-pr) .row-slot:not(:empty) ~ .row-prs,
+  .pinned-rows:has(.row-group) .row-slot:not(:empty) ~ .row-toggle,
+  .pinned-rows .row-slot:not(:empty) ~ .row-state { display: flex; }
 }
 .field-row { display: flex; gap: 8px; align-items: center; }
 .field {

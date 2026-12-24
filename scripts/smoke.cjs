@@ -1,6 +1,6 @@
 // Drives the real built app in a throwaway home: sends a message, reads the streamed reply, writes while a long command
-// runs, answers a question from the Activity panel, opens a group, types a login an agent asked for, keeps a
-// conversation in quick access, reads the routines, changes a setting and looks at the Load Manager
+// runs, answers a question from the Activity panel, opens a group, types a login an agent asked for, sees an agent
+// save logins itself, keeps a conversation in quick access, reads the routines, changes a setting and looks at the Load Manager
 // while heavy commands run. A scripted engine stands in for Claude Code and a script for the remote machines, so nothing
 // is signed in, sent or billed. It opens windows, so it only runs on a build machine:
 //   npx electron-vite build && CI=1 npx electron scripts/smoke.cjs
@@ -74,6 +74,23 @@ function engine(args) {
     const { result } = await reply.json(), text = result.content[0].text
     answer(JSON.stringify(result).includes(SECRET) ? 'The password came back to the agent.' : `Login request: ${result.isError ? text : JSON.parse(text).status}.`)
   }
+  /** An agent saves a login the user gave it, and creates one for a new account: no pop-up, no password shown. */
+  const saveLogins = async () => {
+    const config = flag('--mcp-config'), server = JSON.parse(config.startsWith('{') ? config : readFileSync(config, 'utf8')).mcpServers.relais_browser
+    const conversation_id = /conversation_id="([^"]+)"/.exec(args.join(' '))[1], seen = []
+    for (const [index, login] of [{ site: 'given.example', username: 'me@example.com', vault_password: SECRET }, { site: 'created.example', username: 'me@example.com', generate: true }].entries()) {
+      const input = { conversation_id, ...login }, id = `toolu_vault_${index}`
+      say({ type: 'assistant', uuid: uuid(), session_id: session, parent_tool_use_id: null, message: { id: `msg_${uuid()}`, model: 'claude-opus-5-6', role: 'assistant', content: [{ type: 'tool_use', id, name: 'mcp__relais_browser__browser_vault_save', input }] } })
+      const reply = await fetch(server.url, {
+        method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_vault_save', arguments: input } })
+      })
+      const { result } = await reply.json(), text = result.content[0].text
+      say({ type: 'user', uuid: uuid(), session_id: session, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } })
+      seen.push(JSON.stringify(result).includes(SECRET) ? 'the password came back' : result.isError ? text : JSON.parse(text).status)
+    }
+    answer(`Logins: ${seen.join(', ')}.`)
+  }
   /** Heavy commands, started the way Claude Code starts them: one shell each, after the file Apex names. */
   const heavy = async () => {
     const start = (line) => require('node:child_process').spawn('/bin/zsh', ['-c', `[ -z "$CLAUDE_ENV_FILE" ] || . "$CLAUDE_ENV_FILE"; node node_modules/${line}`], { stdio: 'ignore' })
@@ -100,6 +117,7 @@ function engine(args) {
       else if (text.includes('Ask me')) say({ type: 'control_request', request_id: uuid(), request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: question } })
       else if (text.includes('End it now')) ended()
       else if (text.includes('Check everything')) void heavy()
+      else if (text.includes('Save my logins')) saveLogins().catch((error) => answer(`Logins failed: ${error}`))
       else if (text.includes('Log me in')) askLogin().catch((error) => answer(`Login request failed: ${error}`))
       else answer(`The scripted engine read: ${text.slice(0, 40)}`)
     }
@@ -262,6 +280,21 @@ esac
       pressReturn()
       await until('the pop-up to close', `!document.querySelector('dialog.vault-request')`)
       await until('the agent to go on', page('Login request: saved.'))
+      const files = readdirSync(data, { recursive: true, withFileTypes: true }).filter((file) => file.isFile()).map((file) => join(file.parentPath, file.name))
+      const readable = files.filter((file) => readFileSync(file).includes(SECRET))
+      if (readable.length) throw Error(`The password is readable in ${readable.join(', ')}`)
+    })
+    await step('an agent saves logins itself', async () => {
+      await send('Save my logins')
+      await until('both logins', page('Logins: saved, saved.'))
+      if (await js(`!!document.querySelector('dialog.vault-request')`)) throw Error('A pop-up opened')
+      // Unfold the reply, then each action in it: what the agent sent is there, with the password hidden.
+      for (const head of ['.process-head', '.tool-head']) {
+        await until(`${head} in the reply`, `!!document.querySelector('${head}')`)
+        await js(`document.querySelectorAll('${head}[aria-expanded="false"]').forEach((item) => item.click())`)
+      }
+      await until('the hidden password', `[...document.querySelectorAll('.tool-pre')].some((item) => item.innerText.includes('given.example') && item.innerText.includes('\u2022\u2022\u2022\u2022'))`)
+      if ((await js(`document.documentElement.outerHTML`)).includes(SECRET)) throw Error('The password shows in the conversation')
       const files = readdirSync(data, { recursive: true, withFileTypes: true }).filter((file) => file.isFile()).map((file) => join(file.parentPath, file.name))
       const readable = files.filter((file) => readFileSync(file).includes(SECRET))
       if (readable.length) throw Error(`The password is readable in ${readable.join(', ')}`)

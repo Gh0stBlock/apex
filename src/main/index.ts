@@ -404,12 +404,16 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
     }))
     throw new Error('Outil Agent Chat inconnu')
   }
-  if (name === 'browser_vault_request') {
+  if (name === 'browser_vault_request' || name === 'browser_vault_save') {
     const id = args.conversation_id as string, summary = engines.summary(id)
     const refused = restrictedBrowserTool(name, {permissionMode: summary?.permissionMode, unattended: !!githubBridge?.isUnattendedTurn(id)})
     if (refused) throw new Error(refused)
     const view = browser.state(id)
-    return toolJson(await vaultRequests.request(args, {conversationId: id, conversationTitle: summary?.title ?? 'Apex', currentUrl: view.tabs.find(tab => tab.id === view.activeTabId)?.url, signal}))
+    const context = {conversationId: id, conversationTitle: summary?.title ?? 'Apex', currentUrl: view.tabs.find(tab => tab.id === view.activeTabId)?.url, signal}
+    if (name === 'browser_vault_request') return toolJson(await vaultRequests.request(args, context))
+    const result = vaultRequests.save(args, context)
+    if (result.status === 'saved') emitVaultCount()
+    return toolJson(result)
   }
   if (!name.startsWith('test_wallet_')) return browser.tool(name, args,signal,()=>!quitting && !store.session(args.conversation_id).deleted && !!accounts.get(scope.accountId)?.loggedIn && engines.summary(args.conversation_id)?.accountId===scope.accountId,{permissionMode:engines.summary(args.conversation_id)?.permissionMode,unattended:!!githubBridge?.isUnattendedTurn(args.conversation_id)})
   if (!testWallet) throw new Error('Wallet local indisponible')

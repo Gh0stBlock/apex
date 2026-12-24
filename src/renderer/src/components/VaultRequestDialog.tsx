@@ -36,16 +36,16 @@ export function VaultRequestDialog({ conversationId }: { conversationId?: string
 
 function LoginForm({ request }: { request: VaultRequest }) {
   const { t } = useI18n()
-  const dialog = useRef<HTMLDialogElement>(null), first = useRef<HTMLInputElement>(null)
+  const dialog = useRef<HTMLDialogElement>(null), first = useRef<HTMLInputElement>(null), secret = useRef<HTMLInputElement>(null)
   const [label, setLabel] = useState(request.label), [domains, setDomains] = useState(request.domains.join(', '))
-  const [username, setUsername] = useState(''), [password, setPassword] = useState(''), [totpSecret, setTotpSecret] = useState('')
+  const [username, setUsername] = useState(request.username ?? ''), [password, setPassword] = useState(''), [totpSecret, setTotpSecret] = useState('')
   const [allowSubdomains, setAllowSubdomains] = useState(true)
   const [visible, setVisible] = useState(false), [saving, setSaving] = useState(false), [error, setError] = useState('')
 
   useEffect(() => {
     const element = dialog.current, before = document.activeElement as HTMLElement | null
     element?.showModal()
-    first.current?.focus({ preventScroll: true })
+    ;(request.username ? secret : first).current?.focus({ preventScroll: true })
     void api.vaultFocus().catch(() => undefined)
     return () => { if (element?.open) element.close?.(); before?.focus?.({ preventScroll: true }) }
   }, [])
@@ -85,7 +85,7 @@ function LoginForm({ request }: { request: VaultRequest }) {
           <label className="vault-field">
             {t('Mot de passe', 'Password')}
             <span className="vault-secret-input">
-              <input className="field mono" type={visible ? 'text' : 'password'} name="apex-password" required autoComplete="new-password"
+              <input ref={secret} className="field mono" type={visible ? 'text' : 'password'} name="apex-password" required autoComplete="new-password"
                 value={password} onChange={e => setPassword(e.target.value)} />
               <button type="button" className="btn small" aria-label={visible ? t('Masquer', 'Hide') : t('Afficher', 'Show')} onClick={() => setVisible(v => !v)}>
                 {visible ? <IconEyeOff width={13} height={13} /> : <IconEye width={13} height={13} />}

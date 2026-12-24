@@ -39,6 +39,11 @@ export const FolderBar = memo(function FolderBar({ items, current, recent, onJum
     if (!el) return
     const left = el.scrollLeft > 2, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
     setOverflow(prev => prev.left === left && prev.right === right ? prev : { left, right })
+    const view = el.getBoundingClientRect()
+    for (const chip of el.querySelectorAll('.folder-chip')) {
+      const box = chip.getBoundingClientRect()
+      chip.toggleAttribute('data-clipped', box.right > view.right + 1 && box.left < view.right || box.left < view.left - 1 && box.right > view.left)
+    }
   }, [])
 
   useEffect(() => {
@@ -60,7 +65,7 @@ export const FolderBar = memo(function FolderBar({ items, current, recent, onJum
 
   return (
     <div className="folder-bar-wrap">
-      <div ref={scroller} className={`folder-bar${overflow.left ? ' overflow-left' : ''}${overflow.right ? ' overflow-right' : ''}`} role="group" aria-label={t('Aller à un dossier', 'Go to a folder')}>
+      <div ref={scroller} className="folder-bar" role="group" aria-label={t('Aller à un dossier', 'Go to a folder')}>
         <button ref={recentButton} type="button" className="folder-chip folder-chip-recent" aria-haspopup="menu" aria-expanded={recentOpen}
           title={t('Conversations ouvertes récemment sur ce Mac', 'Conversations recently opened on this Mac')} onClick={() => setRecentOpen(o => !o)}>
           <IconClock width={12} height={12} aria-hidden="true" /><span className="folder-chip-label">{t('Récents', 'Recent')}</span>

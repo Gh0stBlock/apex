@@ -49,6 +49,12 @@ describe('Login pop-up', () => {
     expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining('Login saved'), 'info')
   })
 
+  it('asks only for the password when the agent already knows the username', async () => {
+    await show([{ ...request('a'), username: 'me@example.com' }])
+    expect(field('apex-login').value).toBe('me@example.com')
+    expect(document.activeElement).toBe(field('apex-password'))
+  })
+
   it('keeps what was typed and explains when saving is refused', async () => {
     mocks.vaultAnswer.mockRejectedValueOnce(new Error("Error invoking remote method 'vault:answer': Error: Keychain unavailable."))
     await show([request('a')])

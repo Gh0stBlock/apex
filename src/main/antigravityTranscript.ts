@@ -2,6 +2,7 @@ import { closeSync, openSync, readSync, statSync, type Stats } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { antigravityTranscriptTokens, sumTokens, type TokenUsage } from '../shared/tokenUsage'
+import { hideVaultPassword } from '../shared/passwordVault'
 import type { ItemPatch } from '../shared/types'
 import { readRange } from './engineRuntime'
 
@@ -793,7 +794,7 @@ export function reactivePatchesFromTranscript(
             name: formatReactiveToolName(call, args),
             ...(reactiveToolKind(call.name) ? { toolKind: reactiveToolKind(call.name) } : {}),
             ...(location ? { location } : {}),
-            input: args,
+            input: hideVaultPassword(args),
             done: false,
             isError: false
           })

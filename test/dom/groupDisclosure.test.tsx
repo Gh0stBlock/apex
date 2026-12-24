@@ -37,4 +37,15 @@ describe('Visible group control',()=>{
     await act(async()=>toggle.click())
     expect(dom.host.querySelector('[role="group"]')).not.toBeNull()
   })
+  it('keeps servers, pull requests, group and state in one order, after the button that only shows on hover',async()=>{
+    const row=(props:Partial<Parameters<typeof ConversationRow>[0]>)=>act(async()=>dom.root.render(<ConversationRow s={parent} account={undefined} active={false} status="idle" unread={false} renaming={false} onRenamed={()=>{}} onMenu={()=>{}} onDragging={()=>{}} {...props}/>))
+    const slot=(name:string)=>dom.host.querySelector<HTMLElement>(`.row-end > .row-${name}`)!
+    await row({status:'running',group:{count:25,expanded:false,working:true,attention:false,unread:false,onToggle:()=>{}}})
+    expect([...dom.host.querySelectorAll('.row-end > .row-more, .row-end > .row-slot')].map(node=>node.className)).toEqual(['row-more','row-slot row-servers','row-slot row-prs','row-slot row-toggle','row-slot row-state'])
+    expect([...slot('toggle').firstElementChild!.children].map(node=>node.getAttribute('class'))).toEqual(['agent-activity small','row-group-count','row-group-chevron'])
+    expect(slot('state').querySelector('.agent-activity')?.getAttribute('aria-label')).toBe('Réponse en cours')
+    // The columns are built on :empty: an unused one must hold nothing at all.
+    await row({})
+    for(const name of ['servers','prs','toggle','state'])expect(slot(name).childNodes).toHaveLength(0)
+  })
 })

@@ -1,7 +1,8 @@
-// Login pop-ups opened for an agent. The agent only names the site; the user types the secret, which goes
-// straight into the vault. The agent receives entry metadata, never a password or a 2FA secret.
+// Logins an agent needs. Either the user types the secret in a pop-up, or the agent saves one itself: a login the user
+// gave it in the conversation, or a new account whose password Apex creates. It only ever receives entry metadata.
 import { randomUUID } from 'node:crypto'
 import {
+  generateVaultPassword,
   normalizeLoginUrl,
   parseVaultDomains,
   vaultEntryMatchesUrl,
@@ -15,14 +16,15 @@ import type { PasswordVault } from './passwordVault'
 /** Below the 60 s some engines allow a tool call. Later, saving the login wakes the conversation up instead. */
 export const VAULT_REQUEST_WAIT_MS = 45_000
 
-export interface VaultRequestInput { site?: unknown; label?: unknown; reason?: unknown; another_account?: unknown }
+export interface VaultRequestInput { site?: unknown; label?: unknown; reason?: unknown; username?: unknown; another_account?: unknown }
+export interface VaultSaveInput { site?: unknown; label?: unknown; username?: unknown; vault_password?: unknown; generate?: unknown; length?: unknown; symbols?: unknown }
 export interface VaultRequestContext { conversationId: string; conversationTitle: string; currentUrl?: string; signal?: AbortSignal }
 export type VaultRequestResult =
   | { status: 'saved' | 'already_saved'; entries: VaultEntrySummary[]; note: string }
   | { status: 'dismissed' | 'waiting'; note: string }
 
 interface Deps {
-  vault: Pick<PasswordVault, 'add' | 'list'>
+  vault: Pick<PasswordVault, 'add' | 'update' | 'list'>
   changed: (requests: VaultRequest[]) => void
   /** A pop-up just opened: tell a user who is not looking at Apex. */
   opened: (request: VaultRequest) => void
@@ -38,9 +40,14 @@ const line = (value: unknown, max: number): string => typeof value === 'string'
   ? value.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)
   : ''
 const covers = (entry: VaultEntrySummary, domains: readonly string[]) => domains.every(domain => vaultEntryMatchesUrl(entry, `https://${domain}`))
-const saved = (status: 'saved' | 'already_saved', entries: VaultEntrySummary[]): VaultRequestResult => ({
-  status, entries, note: 'Sign in with browser_vault_fill and the matching entry_id. Passwords and 2FA secrets are never returned.'
-})
+const SIGN_IN = 'Sign in with browser_vault_fill and the matching entry_id. Passwords and 2FA secrets are never returned.'
+const saved = (status: 'saved' | 'already_saved', entries: VaultEntrySummary[], note = SIGN_IN): VaultRequestResult => ({ status, entries, note })
+const siteOf = (site: unknown, context: VaultRequestContext): string => {
+  const named = line(site, 2048) || vaultTargetOrigin(context.currentUrl)?.hostWithPort
+  if (!named) throw new Error('Indique le site (domaine ou adresse de connexion).')
+  return named
+}
+const loginUrlOf = (site: string) => /^https?:\/\//i.test(site) ? normalizeLoginUrl(site) : undefined
 
 export class VaultRequests {
   private pending = new Map<string, Pending>()
@@ -50,8 +57,7 @@ export class VaultRequests {
   list(): VaultRequest[] { return [...this.pending.values()].map(item => item.request) }
 
   async request(input: VaultRequestInput, context: VaultRequestContext): Promise<VaultRequestResult> {
-    const site = line(input.site, 2048) || vaultTargetOrigin(context.currentUrl)?.hostWithPort
-    if (!site) throw new Error('Indique le site (domaine ou adresse de connexion).')
+    const site = siteOf(input.site, context)
     const domains = parseVaultDomains(site), anotherAccount = input.another_account === true
     const known = anotherAccount ? [] : this.deps.vault.list().filter(entry => covers(entry, domains))
     if (known.length) return saved('already_saved', known)
@@ -61,11 +67,11 @@ export class VaultRequests {
       throw new Error(`Une fenêtre est déjà ouverte pour ${item.request.domains[0]}. Attends sa réponse avant d’en demander une autre.`)
     }
     if (!item) {
-      const loginUrl = /^https?:\/\//i.test(site) ? normalizeLoginUrl(site) : undefined, reason = line(input.reason, 200)
+      const loginUrl = loginUrlOf(site), reason = line(input.reason, 200), username = line(input.username, 320)
       item = {
         request: {
           id: randomUUID(), conversationId: context.conversationId, conversationTitle: line(context.conversationTitle, 120),
-          label: line(input.label, 80) || domains[0], domains, ...(loginUrl ? { loginUrl } : {}), ...(reason ? { reason } : {})
+          label: line(input.label, 80) || domains[0], domains, ...(loginUrl ? { loginUrl } : {}), ...(reason ? { reason } : {}), ...(username ? { username } : {})
         },
         anotherAccount, waiters: new Set()
       }
@@ -74,6 +80,34 @@ export class VaultRequests {
       this.deps.opened(item.request)
     }
     return this.wait(item, context.signal)
+  }
+
+  /**
+   * Saves a login without a pop-up. It adds, and may only change again what this same conversation saved: a password
+   * the user keeps is never replaced, and the answer never says whether the one given matches it.
+   */
+  save(input: VaultSaveInput, context: VaultRequestContext): VaultRequestResult {
+    const site = siteOf(input.site, context), domains = parseVaultDomains(site), username = line(input.username, 320)
+    const given = typeof input.vault_password === 'string' ? input.vault_password : ''
+    if (!username) throw new Error('Indique l’identifiant de ce compte (username).')
+    if (!!given === (input.generate === true)) throw new Error('Donne vault_password (reçu de la personne), ou generate:true pour qu’Apex crée le mot de passe.')
+    const same = this.deps.vault.list().filter(entry => covers(entry, domains) && entry.username.toLowerCase() === username.toLowerCase())
+    const own = same.find(entry => entry.savedBy === context.conversationId)
+    if (same.length && !own) {
+      return saved('already_saved', same, 'This username already has a login for this site and nothing was changed: sign in with it. If its password is out of date, tell the user to edit it in the vault (Settings > Vault).')
+    }
+    const password = given || generateVaultPassword(Number.isFinite(input.length) ? Number(input.length) : undefined, input.symbols !== false)
+    const label = line(input.label, 80)
+    const entry = own
+      ? this.deps.vault.update(own.id, { password, ...(label ? { label } : {}) }, context.conversationId)
+      : this.deps.vault.add({ label: label || domains[0], domains, username, password, loginUrl: loginUrlOf(site) }, context.conversationId)
+    // The agent has its login: the pop-up it may have opened for this site is no longer needed.
+    const open = [...this.pending.values()].find(item => item.request.conversationId === context.conversationId && covers(entry, item.request.domains))
+    if (open && this.pending.delete(open.request.id)) {
+      for (const done of [...open.waiters]) done({ saved: entry })
+      this.changed()
+    }
+    return saved('saved', [entry], given ? SIGN_IN : 'Apex created the password; you cannot read it. On the sign-up form, call browser_vault_fill with username_ref and password_ref, then again with the confirmation field as password_ref, and submit with browser_click. If the site refuses the password, call browser_vault_save again with another length or symbols:false, then fill again.')
   }
 
   /** Saves what the user typed. A refused value throws and leaves the pop-up open. */

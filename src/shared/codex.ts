@@ -1,6 +1,7 @@
 // Codex v2 thread items and usage are different from Claude's stream-json transcript.
 // Normalize only the public app-server fields; no dependency on ChatGPT's internal databases.
 
+import { hideVaultPassword } from './passwordVault'
 import { clip, clipValue } from './transcript'
 import type { ItemPatch, MessageImage, PermissionMode } from './types'
 import {visibleProjectPrompt} from './projects'
@@ -35,7 +36,7 @@ export function codexItem(item: any, completed = true, image?: (block: unknown) 
       return [{ id, kind: 'tool', name: 'CodexPatch', input: { changes: clipValue(item.changes ?? []) }, result: completed ? 'Modifications de fichiers' : undefined, done: completed, isError: item.status === 'failed' || item.status === 'declined' }]
     case 'mcpToolCall':
     case 'dynamicToolCall':
-      return [{ id, kind: 'tool', name: item.server ? `mcp__${item.server}__${item.tool}` : item.tool, input: clipValue(item.arguments ?? {}), done: completed, isError: !!item.error || item.success === false, result: item.error ? clip(JSON.stringify(item.error), 8000) : item.result ? clip(JSON.stringify(item.result.content ?? item.result), 12000) : undefined }]
+      return [{ id, kind: 'tool', name: item.server ? `mcp__${item.server}__${item.tool}` : item.tool, input: hideVaultPassword(clipValue(item.arguments ?? {})), done: completed, isError: !!item.error || item.success === false, result: item.error ? clip(JSON.stringify(item.error), 8000) : item.result ? clip(JSON.stringify(item.result.content ?? item.result), 12000) : undefined }]
     case 'webSearch':
       return [{ id, kind: 'tool', name: 'WebSearch', input: { query: item.query }, done: completed, result: completed ? 'Recherche terminée' : undefined }]
     case 'collabAgentToolCall':

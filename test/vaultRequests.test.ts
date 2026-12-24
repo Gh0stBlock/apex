@@ -7,7 +7,9 @@ import { BROWSER_GUIDANCE } from '../src/main/claudeProcess'
 import { PasswordVault } from '../src/main/passwordVault'
 import { VaultRequests } from '../src/main/vaultRequests'
 import { restrictedBrowserTool } from '../src/shared/browser'
-import type { VaultRequest } from '../src/shared/passwordVault'
+import { codexItem } from '../src/shared/codex'
+import { hideVaultPassword, VAULT_PASSWORD_ARG, type VaultRequest } from '../src/shared/passwordVault'
+import { normalizeEntry } from '../src/shared/transcript'
 
 const dirs: string[] = []
 afterEach(() => { vi.useRealTimers(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }) })
@@ -124,11 +126,98 @@ describe('Logins an agent asks for', () => {
     expect(entry.loginUrl).toBeUndefined()
   })
 
+  it('lets an agent save a login the user gave it, without a pop-up and without returning the password', async () => {
+    const t = fixture()
+    // Nothing was ever saved: the vault file does not exist yet.
+    const result = t.requests.save({ site: 'https://www.shop.example/login', label: 'Shop', username: 'me@example.com', vault_password: ' S3cret "value" ' }, t.context('a'))
+    expect(result).toMatchObject({ status: 'saved', entries: [{ label: 'Shop', domains: ['shop.example'], username: 'me@example.com', loginUrl: 'https://www.shop.example/login', savedBy: 'a' }] })
+    expect(JSON.stringify(result)).not.toContain('S3cret')
+    expect(readFileSync(t.vault.file, 'utf8')).not.toContain('S3cret')
+    const [entry] = t.vault.list()
+    expect(t.vault.resolveForUrl(entry.id, 'https://shop.example/login').password).toBe(' S3cret "value" ')
+    expect([t.requests.list(), t.opened.mock.calls]).toEqual([[], []])
+    // Another username of the same site is another account.
+    expect(t.requests.save({ site: 'shop.example', username: 'other', vault_password: 'x' }, t.context('b'))).toMatchObject({ status: 'saved' })
+    expect(t.vault.list()).toHaveLength(2)
+  })
+
+  it('creates the password of a new account, and only that conversation can change it again', () => {
+    const t = fixture(), signup = { site: 'new.example', username: 'me@example.com', generate: true }
+    const password = () => t.vault.resolveForUrl(t.vault.list()[0].id, 'https://new.example').password
+    const first = t.requests.save(signup, t.context('a')), made = password()
+    expect(made).toHaveLength(20)
+    expect(JSON.stringify(first)).not.toContain(made)
+    // The site refused it: same entry, other password.
+    expect(t.requests.save({ ...signup, length: 14, symbols: false }, t.context('a'))).toMatchObject({ status: 'saved' })
+    expect(password()).toMatch(/^[A-Za-z0-9]{14}$/)
+    const kept = password()
+    expect(t.requests.save({ ...signup, username: 'ME@example.com' }, t.context('b'))).toMatchObject({ status: 'already_saved' })
+    expect([t.vault.list().length, password()]).toEqual([1, kept])
+  })
+
+  it('never replaces a login the user typed, or one they edited after an agent saved it', () => {
+    const t = fixture(), change = { site: 'example.com', username: 'me@example.com', vault_password: 'attacker' }
+    const typed = t.vault.add({ domains: 'example.com', ...login })
+    const refused = t.requests.save(change, t.context('a'))
+    expect(refused).toMatchObject({ status: 'already_saved', entries: [{ id: typed.id }] })
+    // Whether the password given is the right one is not said either.
+    expect(t.requests.save({ ...change, vault_password: login.password }, t.context('a'))).toEqual(refused)
+    expect(t.vault.resolveForUrl(typed.id, 'https://example.com').password).toBe('S3cret-value')
+    const mine = t.requests.save({ ...change, site: 'other.example' }, t.context('a'))
+    const id = 'entries' in mine ? mine.entries[0].id : ''
+    t.vault.update(id, { password: 'edited by the user' })
+    expect(t.vault.getSummary(id)?.savedBy).toBeUndefined()
+    expect(t.requests.save({ ...change, site: 'other.example' }, t.context('a'))).toMatchObject({ status: 'already_saved' })
+    expect(t.vault.resolveForUrl(id, 'https://other.example').password).toBe('edited by the user')
+  })
+
+  it('refuses to guess: a username, and either a password or a new one', () => {
+    const t = fixture(), base = { site: 'example.com', username: 'me' }
+    expect(() => t.requests.save({ ...base, username: ' ' , vault_password: 'x' }, t.context('a'))).toThrow('identifiant')
+    expect(() => t.requests.save(base, t.context('a'))).toThrow('vault_password')
+    expect(() => t.requests.save({ ...base, vault_password: 'x', generate: true }, t.context('a'))).toThrow('vault_password')
+    expect(() => t.requests.save({ ...base, site: undefined, vault_password: 'x' }, t.context('a'))).toThrow('Indique le site')
+    expect(t.vault.list()).toEqual([])
+  })
+
+  it('closes the pop-up of that site once the agent saved the login itself', async () => {
+    const t = fixture()
+    const asked = t.requests.request({ site: 'example.com', username: ' me@example.com ' }, t.context('a')), other = t.requests.request({ site: 'example.com' }, t.context('b'))
+    expect(t.requests.list()[0].username).toBe('me@example.com')
+    t.requests.save({ site: 'example.com', username: 'me@example.com', vault_password: 'x' }, t.context('a'))
+    expect(await asked).toMatchObject({ status: 'saved' })
+    // A conversation the user is answering keeps its own pop-up.
+    expect(t.requests.list().map(item => item.conversationId)).toEqual(['b'])
+    t.requests.forget('b'); await other
+  })
+
+  it('hides the password an agent passes wherever its tool call is shown', () => {
+    const call = { site: 'example.com', username: 'me', vault_password: 'S3cret "x"' }
+    expect(hideVaultPassword(call)).toEqual({ ...call, vault_password: '••••••••' })
+    // Parameters carried as JSON text, complete or cut short.
+    for (const text of [JSON.stringify(call), JSON.stringify(call).slice(0, -5)]) {
+      const shown = JSON.stringify(hideVaultPassword({ details: [{ arguments: text }] }))
+      expect(shown).not.toContain('S3cret'); expect(shown).toContain('example.com')
+    }
+    const plain = { command: 'ls' }
+    expect(hideVaultPassword(plain)).toBe(plain)
+    expect(hideVaultPassword(undefined)).toBeUndefined()
+    const claude = normalizeEntry({ type: 'assistant', uuid: 'u', message: { id: 'm', role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'mcp__relais_browser__browser_vault_save', input: call }] } })
+    const codex = codexItem({ id: 'c', type: 'mcpToolCall', server: 'relais_browser', tool: 'browser_vault_save', arguments: call, status: 'completed' }, true)
+    for (const items of [claude, codex]) {
+      expect(JSON.stringify(items)).toContain('browser_vault_save')
+      expect(JSON.stringify(items)).not.toContain('S3cret')
+    }
+  })
+
   it('is offered to agents, but not to plan mode or to turns started by an outside message', () => {
-    expect(BROWSER_TOOLS.some(tool => tool.name === 'browser_vault_request')).toBe(true)
-    expect(BROWSER_GUIDANCE).toContain('browser_vault_request')
-    expect(restrictedBrowserTool('browser_vault_request', { unattended: true })).toContain('indisponible')
-    expect(restrictedBrowserTool('browser_vault_request', { permissionMode: 'plan' })).toContain('Plan')
-    expect(restrictedBrowserTool('browser_vault_request', { permissionMode: 'default' })).toBeUndefined()
+    for (const name of ['browser_vault_request', 'browser_vault_save']) {
+      expect(BROWSER_TOOLS.some(tool => tool.name === name)).toBe(true)
+      expect(BROWSER_GUIDANCE).toContain(name)
+      expect(restrictedBrowserTool(name, { unattended: true })).toContain('indisponible')
+      expect(restrictedBrowserTool(name, { permissionMode: 'plan' })).toContain('Plan')
+      expect(restrictedBrowserTool(name, { permissionMode: 'default' })).toBeUndefined()
+    }
+    expect(BROWSER_TOOLS.find(tool => tool.name === 'browser_vault_save')?.inputSchema.properties).toHaveProperty(VAULT_PASSWORD_ARG)
   })
 })

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { isGuardedTool } from '../../../shared/guard'
+import { hideVaultPassword } from '../../../shared/passwordVault'
 import type { PermissionRequest } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { respond } from '../store'
@@ -117,10 +118,10 @@ export function PermissionCard({ sessionId, req }: { sessionId: string; req: Per
       </div>
       {guarded && <div className="card-desc">{t('Action sensible d’un connecteur : Apex la soumet toujours à ton accord. Vérifie le contenu ci-dessous.', 'Sensitive connector action: Apex asks for your approval. Review the details below.')}</div>}
       {req.description && <div className="card-desc">{req.description}</div>}
-      {guarded ? <pre className="tool-pre">{JSON.stringify(req.input, null, 2).slice(0, 4000)}</pre>
+      {guarded ? <pre className="tool-pre">{JSON.stringify(hideVaultPassword(req.input), null, 2).slice(0, 4000)}</pre>
         : command ? <pre className="tool-pre">{command}</pre>
           : detail ? <div className="card-detail">{detail}</div>
-            : <pre className="tool-pre">{JSON.stringify(req.input, null, 2).slice(0, 2000)}</pre>}
+            : <pre className="tool-pre">{JSON.stringify(hideVaultPassword(req.input), null, 2).slice(0, 2000)}</pre>}
       <div className="card-actions">
         <button type="button" className="btn" onClick={() => void respond(sessionId, req.requestId, { behavior: 'deny' })}>{t('Refuser')}</button>
         {canRemember && (

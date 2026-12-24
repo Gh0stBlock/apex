@@ -1,14 +1,14 @@
 [
+  "Agents can now add logins to the Vault themselves: one you already gave them in the chat, or a new account whose password Apex creates and never shows them. They never change a login of yours, and the password stays hidden in the conversation.",
+  "Pinned conversations are back to one column, with tighter rows. Servers, pull requests, group and state now line up at the right, group counts lose their box, and nothing moves when you hover. The whole section still folds to one line.",
+  "A conversation that coordinates others now answers you while it works: long work asked by another conversation or a routine goes to a background worker too, as yours already did.",
   "Use full quota: a switch under Accounts, in the sidebar, for the days you want every last point. Apex goes past its 90% / 95% margins and resumes what they had paused, for 24 hours at most. Included quota only: it never moves on to paid extra usage.",
   "Quick access above the conversation list: right-click a conversation, then Add to quick access. It stays in view with its live state, one click away. Up to 4 conversations, next to your pinned tools.",
   "Routines (formerly Scheduled tasks) now stay in view above the list once Apex runs one, with a red count when one needs you. The panel says each state in words: running, waiting, relaunched, needs a look. Finished ones are folded away.",
-  "Pinned conversations take two columns when the sidebar is wide enough, and the whole section folds to one line that still shows what is running or needs you.",
   "Agents no longer ask you to copy a message from one conversation to another: they send it themselves.",
   "Suggested replies: after Claude answers you, the empty message box shows your likely next message. Tab uses it, Enter sends it. It uses a little quota, only after your own messages, never on an account billed by use. Turn it off in Settings > General.",
   "Claude conversations now stay available: a message you send while Claude works gets its answer in seconds, even during a long command, and nothing is stopped. Long jobs run out of sight in the same conversation, with nothing added to the sidebar. Turn that off in Settings > General.",
   "New module: Load Manager, off by default (Settings > Modules). Heavy commands from every conversation wait for their turn, so your Mac keeps free cores. The Activity panel shows what runs, what waits and why. With a connector you choose, projects you allow can run on your own machines.",
   "The Scheduled tasks panel now names the Mac's own background jobs in plain words, and also lists what runs on your servers. The names come from a small file any agent can edit for you.",
-  "Agents now ask for a missing login with a pop-up: the name and the site are already filled in, you only type the username and password. It is saved encrypted in the Vault, the agent never sees the password, and it carries on by itself.",
-  "Notifications now only call you for what needs you: questions, decisions, errors, and the end of what you asked for yourself, on the Mac and the iPhone. Agents messaging each other keep their unread dot in the sidebar. Settings > General brings back every finished turn.",
-  "The Activity panel shows the actual question or approval a conversation is waiting for, and lets you answer it there."
+  "When an agent needs a login it does not have, a pop-up asks you: the name, the site and often the username are already filled in, you only type the password. It is saved encrypted in the Vault and the agent never sees it."
 ]

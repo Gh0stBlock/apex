@@ -6,6 +6,7 @@ import {claudeTokens, maxTokens} from './tokenUsage'
 import {visibleProjectPrompt} from './projects'
 import {decodeFilePrompt} from './fileAttachments'
 import {queuedCommandUserEntry} from './pendingMessages'
+import {hideVaultPassword} from './passwordVault'
 
 const MAX_TEXT = 20000
 const MAX_RESULT = 8000
@@ -150,7 +151,7 @@ function assistantPatches(e: Record<string, any>,fallbackId?:string): ItemPatch[
         break
       case 'tool_use':
       case 'server_tool_use':
-        if (typeof b.id === 'string') out.push({ id: b.id, kind: 'tool', name: String(b.name ?? 'outil'), input: clipValue(b.input ?? {}), done: false })
+        if (typeof b.id === 'string') out.push({ id: b.id, kind: 'tool', name: String(b.name ?? 'outil'), input: hideVaultPassword(clipValue(b.input ?? {})), done: false })
         break
       case 'web_search_tool_result':
       case 'web_fetch_tool_result':

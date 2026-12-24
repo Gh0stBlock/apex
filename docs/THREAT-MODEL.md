@@ -30,6 +30,10 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 - **A password is filled into the page, never returned to the agent** (`src/main/passwordVault.ts`).
 - **A login an agent needs is typed in Apex's own pop-up**, which always shows the site it is for. The agent only
   learns that it was saved, and under which name and username (`src/main/vaultRequests.ts`).
+- **An agent may add a login to the vault, never read or replace one of the user's.** It saves what the user gave it in
+  the conversation, or a new account whose password Apex creates and never shows it. It can only change again what the
+  same conversation saved, until the user edits it. The password it passes is hidden wherever a tool call is shown,
+  stored by Apex or sent to the iPhone (`hideVaultPassword` in `src/shared/passwordVault.ts`).
 - **Claude Code does not inherit sign-in variables from the shell**, so an account always uses its own login
   (`src/main/env.ts`).
 

@@ -115,14 +115,22 @@ describe('Folder bar',()=>{
     await drag(chip('Research'),'drop')
     expect(mocks.place).toHaveBeenCalledExactlyOnceWith('c',folder.id);expect(chip('Research').classList.contains('drag-over')).toBe(false)
   })
-  it('shows horizontal overflow fade classes and a » all-folders popover menu when overflowing',async()=>{
+  it('hides a chip that does not fit whole and offers every folder in the » menu when overflowing',async()=>{
     await render()
     const bar=dom.host.querySelector<HTMLElement>('.folder-bar')!
     Object.defineProperty(bar,'clientWidth',{value:120,configurable:true})
     Object.defineProperty(bar,'scrollWidth',{value:360,configurable:true})
     Object.defineProperty(bar,'scrollLeft',{value:0,configurable:true,writable:true})
+    const across=(left:number,right:number)=>()=>({left,right} as DOMRect)
+    bar.getBoundingClientRect=across(0,120)
+    const all=[...bar.querySelectorAll<HTMLElement>('.folder-chip')],clipped=()=>all.map(node=>node.hasAttribute('data-clipped'))
+    all.forEach((node,index)=>{node.getBoundingClientRect=across(index*80,index*80+76)})
     await act(async()=>{bar.dispatchEvent(new Event('scroll'))})
-    expect(bar.classList.contains('overflow-right')).toBe(true)
+    // Cut by the right edge: hidden. Further away: untouched, a scroll brings it in.
+    expect(clipped()).toEqual([false,true,false,false])
+    all.forEach((node,index)=>{node.getBoundingClientRect=across(index*80-80,index*80-4)})
+    await act(async()=>{bar.dispatchEvent(new Event('scroll'))})
+    expect(clipped()).toEqual([false,false,true,false])
     const more=dom.host.querySelector<HTMLButtonElement>('.folder-bar-overflow')!
     expect(more).not.toBeNull()
     await act(async()=>more.click())

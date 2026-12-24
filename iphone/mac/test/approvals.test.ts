@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import type { PermissionRequest } from '../../../src/shared/types'
 import { APPROVAL_TTL_MS, Approvals } from '../src/approvals'
+import { projectApproval } from '../src/hub'
 
 function setup() {
   const pending = new Map<string, PermissionRequest>()
@@ -26,6 +27,14 @@ function setup() {
 }
 
 describe('approvals', () => {
+  it('never sends the phone a password an agent saves in the vault', () => {
+    const { approvals, ask } = setup()
+    const record = approvals.ensure('conv', ask('r', 'mcp__relais_browser__browser_vault_save', { site: 'example.com', vault_password: 'S3cret' }))
+    expect(record.display.toString()).toContain('example.com')
+    expect(record.display.toString() + JSON.stringify(projectApproval(record))).not.toContain('S3cret')
+    expect(record.ref.input.vault_password).toBe('S3cret')
+  })
+
   it('serves display bytes whose SHA-256 is the digest, and consumes once', () => {
     const { approvals, ask, current } = setup()
     ask('r1')

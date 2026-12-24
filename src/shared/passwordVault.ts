@@ -15,6 +15,8 @@ export interface VaultEntrySummary {
   createdAt: number
   updatedAt: number
   lastUsedAt?: number
+  /** The conversation whose agent saved it. Gone once the user edits the entry. */
+  savedBy?: string
 }
 
 export interface VaultEntryInput {
@@ -72,6 +74,8 @@ export interface VaultRequest {
   domains: string[]
   loginUrl?: string
   reason?: string
+  /** Already known by the agent: the user only types the password. */
+  username?: string
 }
 
 /** What the user typed in the pop-up; name and site only when they changed them. */
@@ -195,6 +199,19 @@ export function parseVaultDomains(input: string[] | string): string[] {
   }
   if (!unique.length) throw new Error('Indique au moins un domaine ou une adresse de site.')
   return unique
+}
+
+/** The one tool parameter that carries a password. Its name is unique so that it can be hidden wherever it shows. */
+export const VAULT_PASSWORD_ARG = 'vault_password'
+const HIDDEN_PASSWORD = '••••••••'
+
+/** A tool's parameters as they may be shown, stored or handed over: never the password an agent saves. */
+export function hideVaultPassword<T>(input: T): T {
+  const json = JSON.stringify(input)
+  if (!json?.includes(VAULT_PASSWORD_ARG)) return input
+  // Some engines pass the parameters as JSON text inside a string.
+  return JSON.parse(json, (key, value) => key === VAULT_PASSWORD_ARG ? HIDDEN_PASSWORD
+    : typeof value === 'string' ? value.replace(/("vault_password"\s*:\s*")(?:[^"\\]|\\.)*("|$)/g, `$1${HIDDEN_PASSWORD}$2`) : value) as T
 }
 
 /** Validate an optional login URL saved for quick navigation. */
@@ -332,15 +349,16 @@ function randomIndex(max: number): number {
 }
 
 /** Generate a strong random password with guaranteed character class diversity and no modulo bias. */
-export function generateVaultPassword(length = 20): string {
+export function generateVaultPassword(length = 20, symbols = true): string {
   const size = Math.max(12, Math.min(64, Math.round(length)))
   const chars = [
     UPPER[randomIndex(UPPER.length)],
     LOWER[randomIndex(LOWER.length)],
     DIGITS[randomIndex(DIGITS.length)],
-    SYMBOLS[randomIndex(SYMBOLS.length)]
+    ...(symbols ? [SYMBOLS[randomIndex(SYMBOLS.length)]] : [])
   ]
-  while (chars.length < size) chars.push(ALL_CHARS[randomIndex(ALL_CHARS.length)])
+  const all = symbols ? ALL_CHARS : UPPER + LOWER + DIGITS
+  while (chars.length < size) chars.push(all[randomIndex(all.length)])
   for (let i = chars.length - 1; i > 0; i--) {
     const j = randomIndex(i + 1)
     ;[chars[i], chars[j]] = [chars[j], chars[i]]

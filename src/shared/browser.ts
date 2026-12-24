@@ -65,7 +65,7 @@ export function nativeBrowserBounds(css:BrowserViewportBounds,zoom:number,conten
 /** Who is calling a browser tool: its permission mode and whether it runs an unattended Agent Chat auto-reply turn. */
 export interface BrowserCaller {permissionMode?:string;unattended?:boolean}
 /** Tools that run scripts, send files or act on signed-in sites for the caller. */
-export const RESTRICTED_BROWSER_TOOLS=new Set(['browser_evaluate','browser_upload','browser_fill','browser_type','browser_click','browser_vault_fill','browser_vault_request'])
+export const RESTRICTED_BROWSER_TOOLS=new Set(['browser_evaluate','browser_upload','browser_fill','browser_type','browser_click','browser_vault_fill','browser_vault_request','browser_vault_save'])
 /** Why a caller may not use this tool now, or undefined. Plan mode is read-only; peer-triggered turns are untrusted. */
 export function restrictedBrowserTool(name:string,caller:BrowserCaller):string|undefined {
   if(!RESTRICTED_BROWSER_TOOLS.has(name))return undefined

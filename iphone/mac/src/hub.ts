@@ -5,6 +5,7 @@
 import type { Account, Item, ItemPatch, LimitInfo, Prefs, RelaisEvent, SessionSummary } from '../../../src/shared/types'
 import type { GitHubBridgeSnapshot } from '../../../src/shared/githubBridge'
 import { isModuleEnabled } from '../../../src/shared/modules'
+import { hideVaultPassword } from '../../../src/shared/passwordVault'
 import type { ApprovalRecord } from './approvals'
 import { Redactor, projectAccount, projectAgentChat, projectItem, projectLimit, projectPrefs, projectProjects, projectSummary, type RemoteAgentChat, type RemoteProject, type RemoteSummary } from './project'
 import { capMap, compact } from './protocol'
@@ -50,7 +51,7 @@ export interface Subscriber {
 
 /** The approval as the phone's event and first page show it (no engine request id). */
 export function projectApproval(r: ApprovalRecord): Record<string, unknown> {
-  const input = (r.ref.input ?? {}) as Record<string, unknown>
+  const input = hideVaultPassword((r.ref.input ?? {}) as Record<string, unknown>)
   const preview = JSON.stringify(input)
   return compact({
     approvalId: r.approvalId, provider: r.provider, toolName: r.toolName,

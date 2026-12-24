@@ -391,6 +391,7 @@ export function PasswordVaultPanel() {
                     <div className="vault-card-title-row">
                       <strong>{entry.label}</strong>
                       {entry.hasTotp && <span className="vault-badge">2FA</span>}
+                      {entry.savedBy && <span className="muted small">{t('Ajouté par un agent', 'Added by an agent')}</span>}
                       {entry.lastUsedAt && (
                         <span className="muted small">{t('Utilisé', 'Used')} {relative(entry.lastUsedAt)}</span>
                       )}

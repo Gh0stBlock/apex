@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { providerMode } from '../shared/accountModels'
+import { hideVaultPassword } from '../shared/passwordVault'
 import { isGuardedTool } from '../shared/guard'
 import { ANTIGRAVITY_ACCOUNT_ID, defaultGeminiModel, geminiEffortById as efforts, geminiEffortLevels as depth, type AntigravityPermissionOption } from '../shared/antigravity'
 import { ACCOUNT_COLORS, isAccountColor } from '../shared/accountColors'
@@ -1422,7 +1423,7 @@ export class Antigravity {
         id: previous?.id ?? randomUUID(), kind: 'tool', name: typeof update.title === 'string' && update.title ? update.title : previous?.name ?? 'Antigravity',
         toolKind: typeof update.kind === 'string' ? update.kind : previous?.toolKind,
         location: (Array.isArray(update.locations) ? update.locations.find((entry: any) => typeof entry?.path === 'string')?.path : undefined) ?? previous?.location,
-        input: update.rawInput ?? previous?.input ?? {}, result: update.rawOutput === undefined ? (contents || previous?.result) : JSON.stringify(update.rawOutput).slice(0, 24_000),
+        input: hideVaultPassword(update.rawInput) ?? previous?.input ?? {}, result: update.rawOutput === undefined ? (contents || previous?.result) : JSON.stringify(update.rawOutput).slice(0, 24_000),
         done: ['completed', 'failed'].includes(update.status) || previous?.done === true, isError: update.status === 'failed' || previous?.isError === true
       }
       session.tools.set(update.toolCallId, patch)
@@ -1445,7 +1446,7 @@ export class Antigravity {
     const requestId = randomUUID()
     const card: PermissionRequest = { requestId, provider: 'antigravity', toolName: 'Antigravity',
       description: typeof toolCall.title === 'string' ? toolCall.title : undefined,
-      input: { details: toolCall.rawInput ?? toolCall.content ?? toolCall.locations ?? {} }, options: available }
+      input: { details: hideVaultPassword(toolCall.rawInput) ?? toolCall.content ?? toolCall.locations ?? {} }, options: available }
     return new Promise(resolve => {
       session.pending.set(requestId, { card, resolve, rawTool })
       this.status(id, session, 'waiting')

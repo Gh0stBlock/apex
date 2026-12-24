@@ -154,6 +154,7 @@ function isValidStoredEntry(raw: unknown): raw is StoredVaultEntry {
     typeof e.hasPassword === 'boolean' &&
     typeof e.hasTotp === 'boolean' &&
     typeof e.createdAt === 'number' && typeof e.updatedAt === 'number' &&
+    (e.savedBy === undefined || typeof e.savedBy === 'string') &&
     !!s && typeof s.iv === 'string' && typeof s.tag === 'string' && typeof s.data === 'string'
   )
 }
@@ -282,7 +283,8 @@ export class PasswordVault {
     return entry ? toSummary(entry) : undefined
   }
 
-  add(input: VaultEntryInput): VaultEntrySummary {
+  /** `savedBy`: the conversation whose agent adds it, without the user typing it. */
+  add(input: VaultEntryInput, savedBy?: string): VaultEntrySummary {
     const data = this.loadOrCreate()
     if (data.entries.length >= MAX_ENTRIES) throw new Error(`Limite atteinte (${MAX_ENTRIES} entrées maximum).`)
     const domains = parseVaultDomains(input.domains)
@@ -315,6 +317,7 @@ export class PasswordVault {
         hasTotp: !!totpSecret,
         createdAt: now,
         updatedAt: now,
+        ...(savedBy ? { savedBy } : {}),
         sealed
       } satisfies StoredVaultEntry
     })
@@ -323,7 +326,8 @@ export class PasswordVault {
     return toSummary(entry)
   }
 
-  update(id: string, patch: Partial<VaultEntryInput>): VaultEntrySummary {
+  /** Without `savedBy`, the entry becomes the user's own and no agent can change it any more. */
+  update(id: string, patch: Partial<VaultEntryInput>, savedBy?: string): VaultEntrySummary {
     if (!ENTRY_ID_RE.test(id)) throw new Error('Entrée introuvable.')
     const data = this.loadRaw()
     if (!data) throw new Error('Entrée introuvable.')
@@ -367,6 +371,7 @@ export class PasswordVault {
         createdAt: prev.createdAt,
         updatedAt: this.now(),
         ...(prev.lastUsedAt ? { lastUsedAt: prev.lastUsedAt } : {}),
+        ...(savedBy ? { savedBy } : {}),
         sealed
       } satisfies StoredVaultEntry
     })
@@ -478,6 +483,7 @@ export class PasswordVault {
             hasPassword: row.password.length > 0,
             hasTotp: !!nextTotp,
             updatedAt: now,
+            savedBy: undefined,
             sealed
           }
           updated++

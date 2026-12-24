@@ -1336,6 +1336,14 @@ describe('a conversation that stays available',()=>{
     expect(moved()).toBe(1)
   })
 
+  it('lets the user in during a turn another conversation started, exactly as during their own',async()=>{
+    await t.sm.send('s1','From another conversation')
+    started('build');await t.sm.send('s1','From a third one');await tick()
+    expect(moved()).toBe(0)
+    await byUser('Where are we?');await tick()
+    expect(moved()).toBe(1)
+  })
+
   it('leaves alone what does not hold the message up: background tasks, steps of a fork, finished commands',async()=>{
     await byUser('Build the site')
     started('server',{is_backgrounded:true});started('step-of-fork',{parent_task_id:'fork'})
@@ -1541,7 +1549,20 @@ describe('a conversation that stays available',()=>{
     t.store.patchPrefs({stayAvailable:true});t.sm.stopIdleProcesses();await tick()
     await byUser('Hello');t.procs[2].say(ok);expect(told()).toBe(true)
     t.store.patchSession('s1',{coordinatorId:'organizer'});t.sm.stopIdleProcesses();await tick()
+    await byUser('Hello');t.procs[3].say(ok);expect(told()).toBe(false)
+    // Grouped, but an organizer too: the user talks to it.
+    t.store.patchSession('worker',{coordinatorId:'s1'});t.sm.stopIdleProcesses();await tick()
+    await byUser('Hello');t.procs[4].say(ok);expect(told()).toBe(true)
+    t.store.patchSession('worker',{archived:true});t.sm.stopIdleProcesses();await tick()
     await byUser('Hello');expect(told()).toBe(false)
+  })
+
+  it('hands over the work asked by another conversation or a routine as well, but never an Agent Chat turn',async()=>{
+    const {AVAILABILITY_INSTRUCTIONS:text}=await import('../src/shared/availability')
+    const [rule,exception]=['- A prompt the user did not type','- Work here yourself'].map(start=>text.split('\n').find(line=>line.startsWith(start))!)
+    expect(rule).toContain('a scheduled routine, a message from another conversation');expect(rule).toContain('hand real work to a worker')
+    expect(rule).toContain('ROUTINE OK, comes with the full result only')
+    expect(exception).toContain('Agent Chat');expect(exception).not.toMatch(/routine|another conversation/)
   })
 })
 

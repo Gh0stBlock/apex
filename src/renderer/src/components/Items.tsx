@@ -28,6 +28,7 @@ export function toolSummary(name: string, input: unknown, kind?: string, locatio
   if (tool === 'test_wallet_verify_return') return { label: 'Vérification du retour', detail: str(i.request_id) }
   if (tool === 'browser_vault_list') return { label: 'Coffre de mots de passe', detail: str(i.query) }
   if (tool === 'browser_vault_request') return { label: 'Demande d’identifiants', detail: str(i.label) || str(i.site) }
+  if (tool === 'browser_vault_save') return { label: 'Ajout au coffre', detail: [str(i.label) || str(i.site), str(i.username)].filter(Boolean).join(' · ') }
   if (tool === 'browser_vault_fill') return { label: 'Connexion via le coffre', detail: Array.isArray(i.fields) ? i.fields.join(', ') : '' }
   if (tool === 'send_conversation_message') return { label: 'Envoi à une conversation', detail: '' }
   if (tool === 'configure_conversation') return { label: 'Réglages de conversation', detail: str(i.model) }

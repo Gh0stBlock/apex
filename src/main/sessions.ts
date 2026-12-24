@@ -863,9 +863,14 @@ export class SessionManager {
     return undefined
   }
 
-  /** Off for a grouped conversation (its organizer writes to it, not the user) and for an account billed by use. */
+  /**
+   * Off for a grouped conversation (its organizer writes to it, not the user), unless it organizes others itself, and
+   * for an account billed by use.
+   */
   private staysAvailable(id:string,apiAccount:boolean):boolean {
-    return !apiAccount && this.deps.store.state.prefs.stayAvailable!==false && !this.deps.store.session(id).coordinatorId
+    const {prefs,sessions}=this.deps.store.state
+    return !apiAccount && prefs.stayAvailable!==false
+      && (!this.deps.store.session(id).coordinatorId || Object.values(sessions).some(rec=>rec.coordinatorId===id && !rec.deleted && !rec.archived))
   }
 
   private async restart(r: Runtime): Promise<ClaudeProcess> {

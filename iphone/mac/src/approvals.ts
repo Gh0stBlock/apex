@@ -3,6 +3,7 @@
 // input and its sensitivity. The phone approves what it was shown, or nothing happens.
 
 import { createHash, randomBytes } from 'node:crypto'
+import { hideVaultPassword } from '../../../src/shared/passwordVault'
 import type { PermissionRequest, Provider, RelaisEvent } from '../../../src/shared/types'
 import { capMap, compact } from './protocol'
 
@@ -89,7 +90,7 @@ export class Approvals {
     const provider = request.provider ?? 'claude'
     const display = Buffer.from(JSON.stringify(compact({
       approvalId, conversationId, provider, toolName: request.toolName,
-      description: request.description || undefined, input: request.input, sensitive
+      description: request.description || undefined, input: hideVaultPassword(request.input), sensitive
     })), 'utf8')
     const record: ApprovalRecord = {
       approvalId, conversationId, provider, accountId: this.deps.accountOf(conversationId),
