@@ -14,6 +14,11 @@ on the user's own Mac. The user runs many agents at once: their attention is the
   the sidebar (`src/main/conversationAlerts.ts`).
 - **An agent can ask for a decision.** A reply that opens or ends with `[ATTENTION] <what to decide>` notifies as a
   decision, even from a grouped conversation (`src/main/notificationText.ts`).
+- **A conversation stays available while it works.** Long work goes to a background fork of the same conversation (same
+  model, same context), so the user gets a quick answer and nothing is added to the sidebar; grouped conversations stay
+  for work the user wants to see separately (`src/shared/availability.ts`). A message typed during a long command, a
+  local tool or a web page does not wait for its end, and work comes before speed: where the engine could drop a call,
+  the message waits (`letThrough` and `passCalls` in `src/main/sessions.ts`).
 - **Say what is asked, where the user is.** The Activity panel shows the actual question and answers it in place; a
   count that sends the user hunting for the conversation is not enough (`src/renderer/src/components/ActivityPanel.tsx`).
 - **The iPhone rings only when the Mac is not in use** (`src/main/macPresence.ts`).

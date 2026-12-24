@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { appendFileSync,mkdtempSync,renameSync,statSync,writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it,vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it,vi } from 'vitest'
 import type { SpawnSpec } from '../src/main/claudeProcess'
 import type { RelaisEvent, SessionSummary } from '../src/shared/types'
 import type {LocalMessageFile,MessageFile} from '../src/shared/fileAttachments'
@@ -41,7 +41,7 @@ class FakeProc extends EventEmitter {
     if (!this.usable) throw new Error('not running')
     this.requests.push({ subtype, extra })
     if (subtype === 'initialize' && this.initDelay) await new Promise((r) => setTimeout(r, this.initDelay))
-    if(subtype==='apply_flag_settings') this.fastMode=(extra.settings as any).fastMode===true
+    if(subtype==='apply_flag_settings' && 'fastMode' in (extra.settings as any)) this.fastMode=(extra.settings as any).fastMode===true
     if(subtype==='initialize') {
       if(this.failFastReads) throw Error('Metadata response lost')
       return {fast_mode_state:this.fastMode && !this.fastBlocked?'on':'off',...(!this.fastMode?{fast_mode_disabled_reason:'sdk_opt_in_required'}:this.fastBlocked?{fast_mode_disabled_reason:this.fastBlocked}:{})}
@@ -51,8 +51,15 @@ class FakeProc extends EventEmitter {
   responses:{id:string;value:any}[]=[]
   respond(id:string,value:any): void {this.responses.push({id,value})}
   respondError(): void {}
-  sendUser(content: unknown,uuid:string): boolean {
+  /** For each message: whether the CLI was told not to suggest the next one. */
+  skipped:boolean[]=[]
+  now: string[] = []
+  ids: string[] = []
+  sendUser(content: unknown,uuid:string,skipSuggestion=false,now=false): boolean {
     if (!this.usable) return false
+    this.ids.push(uuid)
+    if(now)this.now.push(String(content))
+    this.skipped.push(skipSuggestion)
     this.sent.push(typeof content === 'string' ? content : JSON.stringify(content))
     if(this.autoEcho)this.say({type:'user',uuid,message:{role:'user',content}})
     return true
@@ -124,7 +131,7 @@ async function setup() {
     transcriptPath: () => (transcript ? join(dir, 'x.jsonl') : undefined)
   }
   const holders=vi.fn(async(_own:Set<number>,_maxAgeMs?:number)=>new Map<string,{pid:number}>())
-  const notes:{title:string,body:string,id:string}[]=[];let notifyOn=false
+  const notes:{title:string,body:string,id:string,kind:string}[]=[];let notifyOn=false
   const sm = new SessionManager({
     fileContext:files=>fileContext?fileContext(files):Promise.reject(Error('Not configured')),
     projectContext:()=>projectContext,
@@ -133,7 +140,7 @@ async function setup() {
     catalog,
     emit: (e) => events.push(e),
     catalogChanged: () => undefined,
-    notify: (title, body, id) => {notes.push({title,body,id})},
+    notify: (title, body, id, kind) => {notes.push({title,body,id,kind})},
     shouldNotify: () => notifyOn,
     spawn: (spec) => {
       const p = new FakeProc(spec)
@@ -150,7 +157,7 @@ async function setup() {
     [...events].reverse().find((e) => e.type === 'session' && e.event.type === 'status')?.type === 'session'
       ? ((events.filter((e) => e.type === 'session' && e.event.type === 'status').pop() as any).event.status as string)
       : undefined
-  return { store, accounts, sm, procs, events, holders,status,notes,setNotify:(on:boolean)=>{notifyOn=on},setProjectContext:(value:string|undefined)=>{projectContext=value},setFileContext:(value:(files:MessageFile[])=>Promise<LocalMessageFile[]>)=>{fileContext=value} }
+  return { dir, store, accounts, sm, procs, events, holders,status,notes,setNotify:(on:boolean)=>{notifyOn=on},setProjectContext:(value:string|undefined)=>{projectContext=value},setFileContext:(value:(files:MessageFile[])=>Promise<LocalMessageFile[]>)=>{fileContext=value} }
 }
 
 const ok = { type: 'result', subtype: 'success', is_error: false, result: 'fini', queued_turn_count: 0 }
@@ -166,6 +173,49 @@ describe('SessionManager', () => {
   let t: Awaited<ReturnType<typeof setup>>
   beforeEach(async () => {
     t = await setup()
+  })
+  describe('suggested replies',()=>{
+    const say=(suggestion:unknown)=>t.procs.at(-1)!.say({type:'prompt_suggestion',suggestion})
+    const shown=async()=>{writeFileSync(join(t.store.dir,'x.jsonl'),'');return (await t.sm.snapshot('s1')).suggestion}
+    const byUser=(text:string)=>t.sm.send('s1',text,[],false,[],undefined,undefined,true)
+    it('asks the engine only for what the user wrote',async()=>{
+      expect(await shown()).toBeUndefined() // nothing ever ran here
+      await byUser('Mine')
+      expect(t.procs[0].spec.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toBe('true')
+      expect(t.procs[0].requests[0]).toEqual({subtype:'initialize',extra:{promptSuggestions:true}})
+      t.procs[0].say(ok)
+      await t.sm.send('s1','From an agent or a routine')
+      expect(t.procs[0].skipped).toEqual([false,true])
+      const input={cwd:t.store.dir,accountId:'a',model:'claude-opus-5-5',effort:'xhigh' as const,permissionMode:'default' as const}
+      await t.sm.startSession({...input,byUser:true},'Mine',[]);expect(t.procs.at(-1)!.skipped).toEqual([false])
+      await t.sm.startSession(input,'Worker task',[]);expect(t.procs.at(-1)!.skipped).toEqual([true])
+    })
+    it('shows it when the turn is over, and drops it as soon as the conversation moves on',async()=>{
+      await byUser('Go')
+      say('too early');expect(await shown()).toBeUndefined()
+      t.procs[0].say(ok);say(' run the\n tests \u2014 all ')
+      expect(await shown()).toBe('run the tests - all')
+      expect(t.events.at(-1)).toMatchObject({event:{type:'suggestion',text:'run the tests - all'}})
+      await t.sm.send('s1','Something else')
+      expect(await shown()).toBeUndefined()
+      expect(t.events.filter(e=>e.type==='session' && e.event.type==='suggestion').at(-1)).toMatchObject({event:{text:null}})
+      t.procs[0].say(ok);say('again');t.procs[0].say({type:'system',subtype:'status',status:'requesting'}) // woken by background work
+      expect(await shown()).toBeUndefined()
+    })
+    it('ignores anything that is not a short reply',async()=>{
+      await byUser('Go');t.procs[0].say(ok)
+      for(const bad of ['x'.repeat(301),'  ',null,{text:'no'}]){say(bad);expect(await shown()).toBeUndefined()}
+    })
+    it('spends nothing when turned off or when the quota is almost used up',async()=>{
+      t.store.state.accounts[0].usage={status:'allowed',updatedAt:Date.now(),sevenDay:{utilization:0.97,resetsAt:Math.ceil(Date.now()/1000)+3600}}
+      await byUser('Go');expect(t.procs[0].skipped).toEqual([true])
+      t.procs[0].say(ok);t.store.state.accounts[0].usage=undefined
+      t.store.patchPrefs({promptSuggestions:false});await byUser('Off');expect(t.procs[0].skipped).toEqual([true,true])
+      const input={cwd:t.store.dir,accountId:'b',model:'claude-opus-5-5',effort:'xhigh' as const,permissionMode:'default' as const,byUser:true}
+      await t.sm.startSession(input,'Off from the start',[])
+      expect(t.procs.at(-1)!.spec.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION).toBeUndefined()
+      expect(t.procs.at(-1)!.requests[0].extra).toEqual({})
+    })
   })
   it('notifies a question, an approval, the end and a failure of a turn in a few words',async()=>{
     t.setNotify(true)
@@ -1156,6 +1206,261 @@ describe('SessionManager', () => {
     delta('y');proc.say({type:'assistant',uuid:'answer',message:{id:'m',content:[{type:'text',text:'x'.repeat(200)+'y'}]}})
     await tick(100);expect(drafts()).toEqual([`${'x'.repeat(200)}:false`,'null:false'])
     await t.sm.shutdown();t.store.flush()
+  })
+})
+
+describe('a conversation that stays available',()=>{
+  let t: Awaited<ReturnType<typeof setup>>
+  beforeEach(async () => {
+    t = await setup()
+  })
+  const byUser=(text:string,messageId?:string)=>t.sm.send('s1',text,[],false,[],undefined,messageId,true)
+  const moved=()=>t.procs[0].requests.filter(request=>request.subtype==='background_tasks').length
+  const started=(id:string,extra:Record<string,unknown>={})=>t.procs[0].say({type:'system',subtype:'task_started',task_id:id,is_backgrounded:false,...extra})
+  const handsWorkOver=(input:Record<string,unknown>={subagent_type:'fork',prompt:'Build it'},name='Agent')=>
+    t.procs[0].say({type:'assistant',uuid:`tool-${name}`,message:{id:`m-${name}`,content:[{type:'tool_use',id:`use-${name}`,name,input}]}})
+
+  it('moves a running command to the background when the user writes, and never for an agent or a routine',async()=>{
+    await byUser('Build the site')
+    started('build')
+    expect(moved()).toBe(0) // Nobody is waiting: the command keeps the foreground.
+    await t.sm.send('s1','Message from another conversation')
+    expect(moved()).toBe(0)
+    await byUser('Where are we?')
+    expect(moved()).toBe(1)
+    expect(t.procs[0].requests.some(request=>request.subtype==='interrupt')).toBe(false)
+    expect(t.procs[0].sent).toEqual(['Build the site','Message from another conversation','Where are we?'])
+  })
+
+  it('waits for the next command when the message arrives while Claude is writing, until the engine reads it',async()=>{
+    await byUser('Build the site')
+    const id='11111111-1111-4111-8111-111111111111'
+    await byUser('Where are we?',id)
+    expect(moved()).toBe(0)
+    t.procs[0].say({type:'command_lifecycle',command_uuid:id,state:'queued'})
+    t.procs[0].say({type:'stream_event',event:{type:'message_start',message:{id:'m1'}}})
+    started('build')
+    expect(moved()).toBe(1)
+    t.procs[0].say({type:'command_lifecycle',command_uuid:id,state:'started'})
+    started('tests')
+    expect(moved()).toBe(1)
+  })
+
+  it('without read reports from the engine, the next model step counts as the reading',async()=>{
+    await byUser('Build the site');started('build')
+    await byUser('Where are we?')
+    expect(moved()).toBe(1)
+    t.procs[0].say({type:'stream_event',event:{type:'message_start',message:{id:'m1'}}})
+    started('tests')
+    expect(moved()).toBe(1)
+  })
+
+  it('leaves alone what does not hold the message up: background tasks, steps of a fork, finished commands',async()=>{
+    await byUser('Build the site')
+    started('server',{is_backgrounded:true});started('step-of-fork',{parent_task_id:'fork'})
+    started('done');t.procs[0].say({type:'system',subtype:'task_notification',task_id:'done',status:'completed'})
+    started('moved');t.procs[0].say({type:'system',subtype:'background_tasks_changed',tasks:[{task_id:'moved'}]})
+    await byUser('Where are we?')
+    expect(moved()).toBe(0)
+  })
+
+  describe('during a local tool or a web page, which the engine lists nowhere',()=>{
+    /** This engine says when it reads a message, so one stays waiting until then. */
+    const init=(version='2.1.355')=>{t.procs[0].say({type:'system',subtype:'init',claude_code_version:version});t.procs[0].say({type:'command_lifecycle',command_uuid:'first',state:'completed'})}
+    const step=(type:string,id='m1')=>t.procs[0].say({type:'stream_event',event:{type,message:{id}}})
+    const call=(id:string,name='mcp__relais_browser__browser_wait')=>{
+      step('message_start',`m-${id}`)
+      t.procs[0].say({type:'assistant',uuid:`a-${id}`,message:{id:`m-${id}`,content:[{type:'tool_use',id,name,input:{}}]}})
+      step('message_stop')
+    }
+    /** Another call of the same step: the engine runs it after the first. */
+    const also=(id:string,name:string)=>t.procs[0].say({type:'assistant',uuid:`b-${id}`,message:{id:'same-step',content:[{type:'tool_use',id,name,input:{}}]}})
+    const answered=(id:string)=>t.procs[0].say({type:'user',uuid:`r-${id}`,message:{role:'user',content:[{type:'tool_result',tool_use_id:id,content:'done'}]}})
+    const cancels=()=>t.procs[0].requests.filter(request=>request.subtype==='cancel_async_message').map(request=>request.extra.message_uuid)
+    /** The engine's own record of its queue, which holds more than messages. */
+    const record=(operation:string)=>appendFileSync(join(t.dir,'x.jsonl'),`${JSON.stringify({type:'queue-operation',operation,content:'{"type":"queue-operation"'})}\n`)
+    /** What the engine answers when Apex takes a message back. It announces it first. */
+    const takesBack=(cancelled:boolean,meanwhile:()=>void=()=>{})=>{
+      const proc=t.procs[0],request=proc.request.bind(proc)
+      proc.request=async(subtype,extra)=>{
+        const reply=await request(subtype,extra);if(subtype!=='cancel_async_message')return reply
+        if(cancelled){record('dequeue');proc.say({type:'command_lifecycle',command_uuid:extra!.message_uuid,state:'cancelled'})}
+        meanwhile();return {cancelled}
+      }
+    }
+    const read=(id:string)=>{record('remove');t.procs[0].say({type:'command_lifecycle',command_uuid:id,state:'started'})}
+    beforeEach(async()=>{
+      vi.useFakeTimers({toFake:['setTimeout','clearTimeout','Date']});await byUser('Check the page')
+      const proc=t.procs[0],send=proc.sendUser.bind(proc);writeFileSync(join(t.dir,'x.jsonl'),'')
+      proc.sendUser=(...message)=>{const sent=send(...message);if(sent)record('enqueue');return sent}
+      proc.autoEcho=false;init();takesBack(true)
+    })
+    afterEach(()=>{vi.useRealTimers()})
+    const pass=(ms:number)=>vi.advanceTimersByTimeAsync(ms)
+
+    it('lets the message in after two seconds, once, and shows it once',async()=>{
+      call('wait');await byUser('Where are we?')
+      await pass(1500);expect(t.procs[0].now).toEqual([])
+      await pass(1500);expect(t.procs[0].now).toEqual(['Where are we?'])
+      const [,seen,native]=t.procs[0].ids
+      expect(cancels()).toEqual([seen]);expect(native).not.toBe(seen)
+      t.procs[0].say({type:'user',uuid:native,message:{role:'user',content:'Where are we?'}})
+      const shown=t.events.flatMap(e=>e.type==='session' && e.event.type==='items'?e.event.patches:[]).filter(p=>p.kind==='user' && p.text==='Where are we?')
+      expect(new Set(shown.map(p=>p.id))).toEqual(new Set([seen]));expect(shown.at(-1)!.delivery).toBe('sent')
+      await pass(5000);expect(t.procs[0].ids).toHaveLength(3)
+      expect(t.procs[0].requests.some(request=>request.subtype==='interrupt')).toBe(false)
+    })
+    it('never does it while Claude writes, beside a command that could be lost, for a short call or an unanswered request',async()=>{
+      await byUser('Where are we?')
+      step('message_start');await pass(4000)
+      call('build','Bash');also('wait2','mcp__x__y');await pass(4000);answered('build');answered('wait2')
+      call('wait');also('edit','Edit');await pass(4000);answered('wait');answered('edit')
+      call('short','WebFetch');await pass(1500);answered('short');await pass(4000)
+      call('asks');t.procs[0].say({type:'control_request',request_id:'q',request:{subtype:'can_use_tool',tool_name:'AskUserQuestion',input:{}}});await pass(4000)
+      expect(t.procs[0].now).toEqual([]);expect(cancels()).toEqual([])
+      t.sm.respond('s1','q',{behavior:'allow'});await pass(1000)
+      expect(t.procs[0].now).toEqual(['Where are we?'])
+    })
+    it('waits for the last call of a step: the engine could drop one still behind',async()=>{
+      call('wait');also('next','WebSearch');await byUser('Where are we?');await pass(5000);expect(cancels()).toEqual([])
+      answered('wait');await pass(1000);expect(t.procs[0].now).toEqual(['Where are we?'])
+    })
+    it('lets one message past at a time, the user first, and the others in order once it is read',async()=>{
+      call('wait');await t.sm.send('s1','From another conversation');await byUser('Where are we?');await byUser('And the tests?')
+      const [,other,first,second]=t.procs[0].ids
+      await pass(3000)
+      expect(cancels()).toEqual([second,first,other]);expect(t.procs[0].sent.slice(4)).toEqual(['Where are we?'])
+      const own='22222222-2222-4222-8222-222222222222'
+      await byUser('One more',own);await pass(3000);expect(t.procs[0].sent).toHaveLength(5) // Nothing else may reach the engine yet.
+      read(t.procs[0].ids[4])
+      expect(t.procs[0].sent.slice(5)).toEqual(['From another conversation','And the tests?','One more'])
+      expect(t.procs[0].now).toEqual(['Where are we?']);expect(t.procs[0].ids.at(-1)).toBe(own)
+      expect(new Set(t.procs[0].ids).size).toBe(8)
+    })
+    it('takes nothing back while the engine has anything else to read, such as a line of a Monitor',async()=>{
+      call('wait');record('enqueue');await byUser('Where are we?');await pass(6000)
+      expect(cancels()).toEqual([]);expect(t.procs[0].sent).toHaveLength(2)
+      record('dequeue');await pass(1000);expect(t.procs[0].now).toEqual(['Where are we?'])
+    })
+    it('cuts nothing when a task ends at that very moment',async()=>{
+      takesBack(true,()=>record('enqueue'));call('wait');await byUser('Where are we?');await pass(3000)
+      expect(t.procs[0].sent).toEqual(['Check the page','Where are we?','Where are we?']);expect(t.procs[0].now).toEqual([])
+      await pass(6000);expect(cancels()).toHaveLength(1)
+    })
+    it('sends again the one it took back when the turn ends at that very moment',async()=>{
+      let ended=false
+      takesBack(true,()=>{if(!ended){ended=true;answered('wait');t.procs[0].say({...ok,queued_turn_count:0})}})
+      call('wait');await byUser('Where are we?');await byUser('And the tests?');await pass(4000)
+      // The first one never left the engine's queue; the second, taken back, returns to it.
+      expect(cancels()).toEqual([t.procs[0].ids[2]]);expect(t.procs[0].sent.slice(3)).toEqual(['And the tests?']);expect(t.procs[0].now).toEqual([])
+      expect(t.sm.statusOf('s1')).toBe('running')
+    })
+    it('never sends again a message the engine has read meanwhile, nor on an engine that would cut the call',async()=>{
+      takesBack(false);call('wait');await byUser('Where are we?');await pass(5000)
+      expect(cancels()).toHaveLength(1);expect(t.procs[0].sent).toEqual(['Check the page','Where are we?'])
+      init('2.1.286');await byUser('And now?');await pass(5000)
+      expect(cancels()).toHaveLength(1);expect(t.procs[0].sent).toHaveLength(3)
+    })
+    it('puts the message back in the ordinary queue when the call ends at that very moment',async()=>{
+      takesBack(true,()=>answered('wait'));call('wait');await byUser('Where are we?');await pass(3000)
+      expect(t.procs[0].sent).toEqual(['Check the page','Where are we?','Where are we?']);expect(t.procs[0].now).toEqual([])
+    })
+    it('keeps the message visible as unconfirmed when the engine stops at that moment',async()=>{
+      takesBack(true,()=>{t.procs[0].stopRequested=true});call('wait');await byUser('Where are we?');await pass(3000)
+      expect(t.procs[0].sent).toHaveLength(2)
+      const last=t.events.flatMap(e=>e.type==='session' && e.event.type==='items'?e.event.patches:[]).filter(p=>p.id===t.procs[0].ids[1]).at(-1)
+      expect(last!.delivery).toBe('unconfirmed')
+    })
+  })
+
+  it('shows no suggested reply while the work it handed over goes on',async()=>{
+    await byUser('Build the site');handsWorkOver();started('fork',{is_backgrounded:true})
+    t.procs[0].say({...ok,uuid:'r1',result:'I am building the site.'})
+    const suggested=()=>t.events.flatMap(e=>e.type==='session' && e.event.type==='suggestion' && e.event.text?[e.event.text]:[])
+    t.procs[0].say({type:'prompt_suggestion',suggestion:'Show me'});expect(suggested()).toEqual([])
+    t.procs[0].say({...ok,uuid:'r2',result:'The site is ready.'});t.procs[0].say({type:'prompt_suggestion',suggestion:'Show me'})
+    expect(suggested()).toEqual(['Show me'])
+  })
+
+  it('keeps the message and the turn when the engine refuses to move the command',async()=>{
+    await byUser('Build the site')
+    const proc=t.procs[0],request=proc.request.bind(proc)
+    proc.request=async(subtype,extra)=>{if(subtype==='background_tasks')throw Error('Unknown request');return request(subtype,extra)}
+    started('build');await byUser('Where are we?');await tick(5)
+    expect(t.sm.statusOf('s1')).toBe('running')
+    expect(proc.sent).toHaveLength(2)
+  })
+
+  it('answers at once while only background work runs: not queued, and the conversation is responding',async()=>{
+    await byUser('Build the site');started('fork',{is_backgrounded:true});t.procs[0].say(ok)
+    expect(t.sm.statusOf('s1')).toBe('idle')
+    t.procs[0].autoEcho=false
+    await byUser('Where are we?')
+    expect(t.sm.statusOf('s1')).toBe('running')
+    const shown=t.events.flatMap(e=>e.type==='session' && e.event.type==='items'?e.event.patches:[]).filter(p=>p.kind==='user').pop()
+    expect(shown).toMatchObject({text:'Where are we?'});expect(shown!.delivery).toBeUndefined()
+  })
+
+  it('applies a new effort to the running engine instead of refusing the message, and still refuses when it cannot',async()=>{
+    await byUser('Build the site');started('fork',{is_backgrounded:true});t.procs[0].say(ok)
+    await t.sm.update('s1',{effort:'max'})
+    await byUser('Where are we?')
+    expect(t.procs).toHaveLength(1)
+    expect(t.procs[0].requests).toContainEqual({subtype:'apply_flag_settings',extra:{settings:{effortLevel:'max'}}})
+    expect(t.procs[0].sent).toEqual(['Build the site','Where are we?'])
+    const proc=t.procs[0],request=proc.request.bind(proc)
+    proc.request=async(subtype,extra)=>{if(subtype==='apply_flag_settings')throw Error('Unknown request');return request(subtype,extra)}
+    await t.sm.update('s1',{effort:'low'})
+    await expect(byUser('And now?')).rejects.toThrow('Le nouvel effort sera utilisé après la réponse en cours')
+    expect(proc.sent).toHaveLength(2)
+  })
+
+  it('goes back to rest after answering a request a fork made while the main thread was at rest',async()=>{
+    await byUser('Build the site');started('fork',{is_backgrounded:true});t.procs[0].say(ok)
+    const ask=(id:string)=>t.procs[0].say({type:'control_request',request_id:id,request:{subtype:'can_use_tool',tool_name:'AskUserQuestion',input:{}}})
+    ask('q1');expect(t.sm.statusOf('s1')).toBe('waiting')
+    t.sm.respond('s1','q1',{behavior:'allow'});expect(t.sm.statusOf('s1')).toBe('idle')
+    ask('q2');t.procs[0].say({type:'control_cancel_request',request_id:'q2'});expect(t.sm.statusOf('s1')).toBe('idle')
+    // The main thread wakes up while the request waits: it is still working once the request is answered.
+    ask('q3');t.procs[0].say({type:'stream_event',event:{type:'message_start',message:{id:'m1'}}})
+    t.sm.respond('s1','q3',{behavior:'allow'});expect(t.sm.statusOf('s1')).toBe('running')
+  })
+
+  it('does not announce « it is under way » as the end of the work',async()=>{
+    t.setNotify(true)
+    const ends=()=>t.events.flatMap(e=>e.type==='session' && e.event.type==='turn-done'?[e.event.underWay===true]:[])
+    await byUser('Build the site')
+    handsWorkOver();started('fork',{is_backgrounded:true});t.procs[0].say({...ok,uuid:'r1',result:'I am building the site.'})
+    expect(t.notes.map(note=>note.kind)).toEqual(['progress'])
+    // A question answered meanwhile is a real answer.
+    await byUser('Which colour?');t.procs[0].say({...ok,uuid:'r2',result:'Blue.'})
+    // A correction passed on to the same worker is not.
+    await byUser('Make it red');handsWorkOver({to:'fork',message:'Make it red'},'SendMessage');t.procs[0].say({...ok,uuid:'r3',result:'Changing it to red.'})
+    t.procs[0].say({type:'system',subtype:'task_notification',task_id:'fork',status:'completed'})
+    t.procs[0].say({...ok,uuid:'r4',result:'The site is ready.'})
+    expect(t.notes.map(note=>note.kind)).toEqual(['progress','result','progress','result'])
+    expect(ends()).toEqual([true,false,true,false])
+  })
+
+  it('still notifies a decision asked while work starts, and an ordinary subagent changes nothing',async()=>{
+    t.setNotify(true)
+    await byUser('Build the site');handsWorkOver();started('fork',{is_backgrounded:true})
+    t.procs[0].say({...ok,uuid:'r1',result:'[ATTENTION] Which domain should it use?'})
+    await byUser('Look for it');handsWorkOver({subagent_type:'Explore',prompt:'Look'});t.procs[0].say({...ok,uuid:'r2',result:'Looking.'})
+    expect(t.notes.map(note=>note.kind)).toEqual(['result','result'])
+  })
+
+  it('tells Claude to stay available by default, never in a grouped conversation, with the choice off or on an API account',async()=>{
+    const {AVAILABILITY_INSTRUCTIONS}=await import('../src/shared/availability')
+    const told=()=>t.procs.at(-1)!.spec.commonInstructions!.includes(AVAILABILITY_INSTRUCTIONS)
+    expect(t.store.state.prefs.stayAvailable).toBeUndefined() // Never chosen: on.
+    await byUser('Hello');t.procs[0].say(ok);expect(told()).toBe(true)
+    t.store.patchPrefs({stayAvailable:false});t.sm.stopIdleProcesses();await tick()
+    await byUser('Hello');t.procs[1].say(ok);expect(told()).toBe(false)
+    t.store.patchPrefs({stayAvailable:true});t.sm.stopIdleProcesses();await tick()
+    await byUser('Hello');t.procs[2].say(ok);expect(told()).toBe(true)
+    t.store.patchSession('s1',{coordinatorId:'organizer'});t.sm.stopIdleProcesses();await tick()
+    await byUser('Hello');expect(told()).toBe(false)
   })
 })
 

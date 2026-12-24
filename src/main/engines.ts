@@ -302,7 +302,7 @@ export class Engines {
     const dispatch=async()=>{
       const outcome=provider==='codex'?await this.deps.codex.send(id,text,images,valid,files,messageId)
         :provider==='antigravity' && this.deps.antigravity?await this.deps.antigravity.send(id,text,images,files,valid,messageId)
-        :await this.deps.claude.send(id,text,images,false,files,valid,messageId)
+        :await this.deps.claude.send(id,text,images,false,files,valid,messageId,interactive!==false)
       if(mission && this.deps.store.session(id).preparedMission===mission)this.deps.store.patchSession(id,{preparedMission:undefined})
       if(preserveUnread && outcome==='unconfirmed')throw Error('Le moteur n’a pas confirmé cet envoi. Vérifie le fil avant toute nouvelle tentative.')
     }

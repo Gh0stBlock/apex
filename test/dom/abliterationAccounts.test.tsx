@@ -59,7 +59,7 @@ it('keeps model and effort selectable while responding and identifies the next-m
   await act(async()=>dom.root.render(<Composer sessionId="s"/>))
   const models=dom.host.querySelector<HTMLSelectElement>('[aria-label="Abliteration models"]')!,effort=dom.host.querySelector<HTMLSelectElement>('[aria-label="Effort"]')!
   expect(models.disabled).toBe(false);expect(effort.disabled).toBe(false)
-  expect(dom.host.querySelector('textarea')?.placeholder).toBe('Queue follow-up…')
+  expect(dom.host.querySelector('textarea')?.placeholder).toBe('Write while it works…')
   expect(dom.host.querySelector('select')!.disabled).toBe(true)
   await act(async()=>{models.value='abliterated-model-large-v2';models.dispatchEvent(new Event('change',{bubbles:true}))})
   expect(mocks.update).toHaveBeenCalledWith('s',{model:'abliterated-model-large-v2'})

@@ -98,6 +98,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const { text, pending: sending, recovered } = useSyncExternalStore(textDrafts.subscribe, () => textDrafts.get(key))
   const images = useSyncExternalStore(imageDrafts.subscribe, () => imageDrafts.get(key))
   const files = useSyncExternalStore(fileDrafts.subscribe, () => fileDrafts.get(key))
+  const suggestion = useApp(s => sessionId ? s.convs?.[sessionId]?.suggestion : undefined)
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [fastChanging, setFastChanging] = useState<string | null>(null)
   const [slowSending, setSlowSending] = useState(false)
@@ -142,6 +143,10 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const fastPending = fastChanging === key
   const imagesPending = images.some(i => i.status === 'loading'), imagesFailed = images.some(i => i.status === 'error')
   const filesPending = files.some(f => f.status === 'loading'), filesFailed = files.some(f => f.status === 'error')
+
+  // Accepting only fills the box: the user reads it at full size, then sends it as any message.
+  const offered = suggestion && prefs.promptSuggestions !== false && !text && !busy && !sending && !stopping && !recovered && !mission ? suggestion : undefined
+  const acceptSuggestion = () => { if (offered) { textDrafts.edit(key, offered); ta.current?.focus() } }
 
   const change = (patch: { accountId?: string; accountRouting?: AccountRouting; model?: string; effort?: Effort; permissionMode?: PermissionMode }) => {
     if (sessionId) void updateSession(sessionId, patch)
@@ -274,18 +279,23 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
             ))}
           </div>
         )}
+        <div className="composer-input">
         <textarea
           ref={ta}
           rows={1}
           value={text}
-          placeholder={!sessionId ? t('Que veux-tu faire ?') : busy ? (google ? t('Orienter le tour en cours…', 'Steer active turn…') : t('Mettre un message en file…', 'Queue follow-up…')) : t('Répondre…')}
+          className={offered ? 'suggested' : undefined}
+          placeholder={offered ? offered : !sessionId ? t('Que veux-tu faire ?') : busy ? (google ? t('Orienter le tour en cours…', 'Steer active turn…') : t('Écrire pendant le travail…', 'Write while it works…')) : t('Répondre…')}
           onChange={e => textDrafts.edit(key, e.target.value)}
           onPaste={(e: ClipboardEvent) => { const pasted = [...e.clipboardData.files]; if (pasted.length) { e.preventDefault(); void addFiles(pasted) } }}
           onKeyDown={e => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!e.repeat) void submit(e.nativeEvent.isTrusted) }
+            if (offered && (e.key === 'Tab' || e.key === 'ArrowRight') && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.nativeEvent.isComposing) { e.preventDefault(); acceptSuggestion() }
+            else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!e.repeat) void submit(e.nativeEvent.isTrusted) }
             else if (e.key === 'Escape' && sessionId && busy && !stopping && !container.current?.closest('.apex-chats')) { e.preventDefault(); void interrupt(sessionId) }
           }}
         />
+        {offered && <button type="button" className="composer-suggestion" title={`${t('Reprendre cette réponse (Tab)', 'Use this reply (Tab)')}\n${offered}`} aria-label={`${t('Reprendre la réponse proposée :', 'Use the suggested reply:')} ${offered}`} onMouseDown={e => e.preventDefault()} onClick={acceptSuggestion}>Tab</button>}
+        </div>
         {slowSending && <div className="composer-send-status" role="status">{t('Envoi au moteur…', 'Sending to engine…')}</div>}
         {stopping === 'local' && <div className="composer-send-status" role="status">{t('Arrêt du travail local…', 'Stopping local work…')}</div>}
         {mission && <div className="composer-send-status">{t('Mission proposée. Relis-la et envoie-la avec le compte sélectionné.', 'Proposed task. Review it and send using the selected account.')}</div>}
@@ -395,7 +405,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
                 <IconStop width={14} height={14} />
               </button>
             )}
-            {(!sessionId || (!busy && stopping !== 'foreground') || (google && busy && !stopping && (!!text.trim() || !!images.length || !!files.length))) && (
+            {(!sessionId || (!busy && stopping !== 'foreground') || (busy && !stopping && (!!text.trim() || !!images.length || !!files.length))) && (
               <button type="button" className="send" data-jarvis-action="composer-send" title={t('Envoyer (Entrée)')} aria-label={t('Envoyer le message', 'Send message')} disabled={sending || stopping === 'local' || fastPending || imagesPending || imagesFailed || filesPending || filesFailed || (!text.trim() && !images.length && !files.length)} onClick={e => void submit(e.nativeEvent.isTrusted)}>
                 <IconArrowUp width={15} height={15} />
               </button>

@@ -1201,6 +1201,15 @@ input, textarea { font: inherit; color: inherit; }
   line-height: 1.5; padding: 2px 0 6px; max-height: 40vh; user-select: text;
 }
 .composer textarea::placeholder { color: var(--faint); }
+.composer-input { display: flex; align-items: flex-start; gap: 8px; }
+.composer-input textarea { flex: 1; min-width: 0; }
+.composer textarea.suggested { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer textarea.suggested::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.composer-suggestion {
+  flex: none; margin-top: 3px; padding: 1px 6px; border: 1px solid var(--border-strong); border-radius: 5px;
+  background: none; color: var(--muted); font-size: 11px; line-height: 16px;
+}
+.composer-suggestion:hover { color: var(--text); }
 .composer-bar { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; column-gap: 8px; row-gap: 6px; }
 .composer-folder { grid-column: 1 / -1; min-width: 0; }
 .new-folder-path { color: inherit; overflow-wrap: anywhere; }

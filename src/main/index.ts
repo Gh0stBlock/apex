@@ -441,7 +441,7 @@ function emit(e: RelaisEvent): void {
     store.flush()
   }
   projects?.observe(e)
-  if(e.type==='session' && e.event.type==='turn-done' && engines.summary(e.sessionId) && !focusedOn(e.sessionId)) setConversationUnread(e.sessionId,true)
+  if(e.type==='session' && e.event.type==='turn-done' && !e.event.underWay && engines.summary(e.sessionId) && !focusedOn(e.sessionId)) setConversationUnread(e.sessionId,true)
   if(e.type==='prefs') lastBroadcastPrefs=e.prefs
   if(e.type==='catalog' || (e.type==='session' && ['status','turn-done','background'].includes(e.event.type))) recovery?.sync()
   if(e.type==='accounts') recovery?.reconcile()
@@ -1677,6 +1677,7 @@ handle('start', async (input: NewSessionInput, text: string, images: ImageAttach
   return alerts.opened(id, () => engines.start(
     {
       id,
+      byUser: true,
       projectId:input.projectId,
       categoryOverride: clean.categoryOverride ?? undefined,
       cwd: input.cwd,
@@ -1699,8 +1700,9 @@ handle('apexChat', (target: unknown, preferredAccountId?: string) => {
   if (!isModuleEnabled(store.state.prefs, 'apexChats')) throw new Error('Active le module Chats dev Apex dans Réglages > Modules.')
   return apexChats.ensure(target, preferredAccountId)
 })
+// This window's messages are the user's own, spoken ones too; only a real click or key counts as `interactive`.
 handle('send', async (id: string, text: string, images: ImageAttachment[],files:MessageFile[]=[],interactive=false,messageId?:string) => {
-  await alerts.during(id, () => engines.send(id, text, validateImages(images),files,undefined,false,interactive===true,composerMessageId(messageId)))
+  await alerts.during(id, () => engines.send(id, text, validateImages(images),files,undefined,false,interactive===true || 'phone',composerMessageId(messageId)))
   recovery?.markManualContinuation(id)
 })
 handle('attachments:import',(paths:string[])=>attachments.import(paths))
@@ -1932,8 +1934,10 @@ handle('prefs', (patch: Partial<Prefs>) => {
   if(typeof patch.fallbackToChatGPT==='boolean') allowed.fallbackToChatGPT=patch.fallbackToChatGPT
   if (typeof patch.defaultAccountId === 'string') allowed.defaultAccountId = patch.defaultAccountId
   if (typeof patch.guardConnectors === 'boolean') allowed.guardConnectors = patch.guardConnectors
+  if (typeof patch.stayAvailable === 'boolean') allowed.stayAvailable = patch.stayAvailable
   if (patch.language === 'en' || patch.language === 'fr') allowed.language = patch.language
   if (patch.notifications === 'important' || patch.notifications === 'all') allowed.notifications = patch.notifications
+  if (typeof patch.promptSuggestions === 'boolean') allowed.promptSuggestions = patch.promptSuggestions
   if (patch.collapsedCategories !== undefined) allowed.collapsedCategories = sanitizeCollapsedCategories(patch.collapsedCategories,store.state.prefs.customFolders)
   if (patch.expandedOrganizers !== undefined) {
     if (!Array.isArray(patch.expandedOrganizers)) throw new Error('Groupes de conversations invalides.')
@@ -1944,6 +1948,8 @@ handle('prefs', (patch: Partial<Prefs>) => {
     sessions.stopIdleProcesses()
     remote?.guardChanged(allowed.guardConnectors)
   }
+  // Read when an engine process starts: the idle ones restart with their next message.
+  if (allowed.stayAvailable !== undefined || allowed.promptSuggestions !== undefined) sessions.stopIdleProcesses()
   emitPrefs(p)
   // Summaries show these defaults for conversations that have none of their own: send the list again.
   if (['defaultAccountId','defaultModel','defaultEffort','defaultMode','antigravityDefaultMode'].some(key => key in allowed)) catalogChanged()

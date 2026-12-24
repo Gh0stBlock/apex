@@ -6,6 +6,12 @@ const snapshot=(patch:Partial<ConversationSnapshot>={}):ConversationSnapshot=>({
 function deferred<T>() {let resolve!:(value:T)=>void;let reject!:(error:Error)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no});return {promise,resolve,reject}}
 
 describe('Conversation snapshot reconciliation',()=>{
+  it('restores a suggested reply on opening, unless it stopped applying meanwhile',()=>{
+    expect(mergeConversationSnapshot(snapshot(),undefined,[]).view.suggestion).toBeUndefined()
+    const open=(events:Parameters<typeof mergeConversationSnapshot>[2])=>mergeConversationSnapshot(snapshot({eventSequence:3,suggestion:'run the tests'}),undefined,events).view.suggestion
+    expect(open([{sequence:2,event:{type:'suggestion',text:null}}])).toBe('run the tests')
+    expect(open([{sequence:4,event:{type:'suggestion',text:null}}])).toBeUndefined()
+  })
   it('keeps later status, draft, permissions and background while ignoring covered events',()=>{
     const request={requestId:'approval',toolName:'Bash',input:{command:'test'}}
     const result=mergeConversationSnapshot(snapshot({eventSequence:10,draft:'Native draft',status:'running'}),undefined,[

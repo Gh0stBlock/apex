@@ -9,7 +9,7 @@
 //   usage covers the request), and only the prompt of that failed turn is ever sent again.
 
 import { randomUUID } from 'node:crypto'
-import { attentionText, doneText, errorText, type ConversationNotificationKind } from './notificationText'
+import { attentionText, doneText, errorText, isDecision, type ConversationNotificationKind } from './notificationText'
 import { existsSync,statSync } from 'node:fs'
 import {stat} from 'node:fs/promises'
 import { GUARDED_RULES } from '../shared/guard'
@@ -50,6 +50,8 @@ import { foreignHolders, type Holder } from './liveRegistry'
 import type { Store } from './store'
 import { readConversation,readConversationSince,type TranscriptMark } from './transcripts'
 import { sharedInstructions } from './instructions'
+import { EngineQueue } from './engineQueue'
+import {AVAILABILITY_INSTRUCTIONS,handsOver} from '../shared/availability'
 import { ImageStore } from './images'
 import {claudeModelTokens, claudeTokens, maxTokens, sumTokens, tokenDelta, zeroTokens, type TokenUsage} from '../shared/tokenUsage'
 import {fastModeAvailable, nativeFastMode, supportsFastMode, type FastModeStatus} from '../shared/fastMode'
@@ -66,6 +68,8 @@ import {DraftThrottle} from './draftThrottle'
 import {boundedAdd,boundedSet,Interruptions,pauseWindow,reserveDetail,reservePauseNotice,sentUserItem,type UserItem} from './engineRuntime'
 
 const IDLE_STOP_MS = 5 * 60 * 1000
+/** A suggested reply is a few words. Anything longer is not one, and could not be read in the empty composer. */
+const MAX_SUGGESTION = 300
 const VALID_MODES = new Set<string>(PERMISSION_MODES.map((m) => m.value))
 
 interface Prompt {
@@ -81,6 +85,20 @@ export interface ClaudeExhaustion {
   failedAccounts:ReadonlySet<string>
   prompt:{text:string;images:ImageAttachment[];files?:MessageFile[]}
   valid:()=>boolean
+}
+
+/** `fresh`: never written to the engine, so its own id is still free. */
+interface UnreadMessage {id:string;content:string|unknown[];skipSuggestion:boolean;byUser:boolean;fresh?:boolean}
+/** Calls the CLI can let go on without the turn, although it lists no task for them. */
+const DETACHABLE=/^(?:mcp__.+|WebFetch|WebSearch)$/
+/** Most local calls end sooner: only a longer one is worth moving. */
+const CALL_PATIENCE_MS=2000
+/** First CLI version that moves all of DETACHABLE to the background for a message to read `now`. */
+const DETACH_VERSION=[2,1,287]
+const detaches=(version:string|undefined):boolean=>{
+  const parts=(version ?? '').split('.').map(part=>parseInt(part,10) || 0)
+  for(let at=0;at<3;at++)if(parts[at]!==DETACH_VERSION[at])return (parts[at] ?? 0)>DETACH_VERSION[at]
+  return true
 }
 
 interface Runtime {
@@ -118,12 +136,39 @@ interface Runtime {
   pending: Map<string, PermissionRequest>
   draft: string | null
   thinking: boolean
+  /** The CLI's guess of the user's next message, valid until the conversation moves on. */
+  suggestion?: string
   lastActivity: number
   backgroundTasks: number
   backgroundTaskIds: Set<string>
   backgroundLabels?:Map<string,string>
   backgroundSignalAt?:number
   backgroundUnconfirmed?:boolean
+  /** The main thread has a turn under way; false while only background work runs. */
+  turnActive?:boolean
+  /** Messages the engine has not read yet, and the main thread's steps they would wait for. */
+  unread?:Map<string,UnreadMessage>
+  blocking?:Set<string>
+  /** Tool calls of the main thread without a result yet, by name, and when the latest one was asked for. */
+  calls?:Map<string,string>
+  callsAt?:number
+  /** The model is writing: nothing may cut it. */
+  writing?:boolean
+  unreadTimer?:ReturnType<typeof setTimeout>
+  /** One message is going past the running calls; `native` once it is on its way. No other may reach the engine then. */
+  passing?:{native?:string}
+  /** Messages kept here meanwhile, in order. */
+  kept?:UnreadMessage[]
+  queue?:EngineQueue
+  /** Messages sent again under a new native id, mapped to the one the user sees. */
+  resent?:Map<string,string>
+  engineVersion?:string
+  /** The engine says itself when it reads a message (`command_lifecycle`). */
+  reportsReads?:boolean
+  /** This turn gave its work to a background fork: its end is not the end of the work. */
+  handedOver?:boolean
+  /** The last turn ended that way: the reply it suggests would come too early. */
+  underWay?:boolean
   limit: LimitInfo | null
   /** Prompts sent by Relais whose turn has not ended yet. */
   outstanding: Prompt[]
@@ -304,7 +349,21 @@ export class SessionManager {
   private setStatus(r: Runtime, status: SessionStatus): void {
     if (r.status === status) return
     r.status = status
+    if (status === 'running') this.setSuggestion(r, undefined)
     this.ev(r.id, { type: 'status', status })
+  }
+
+  private setSuggestion(r: Runtime, text: string | undefined): void {
+    if (r.suggestion === text) return
+    r.suggestion = text
+    this.ev(r.id, { type: 'suggestion', text: text ?? null })
+  }
+
+  /** Suggested replies spend a little quota: only on a subscription that still has some to spare. */
+  private suggests(account: Account, model: string | undefined): boolean {
+    if (this.deps.store.state.prefs.promptSuggestions === false || isApiAccount(account)) return false
+    const { tier } = accountReserveState(account, model ?? 'default')
+    return tier === 'under_reserve' || tier === 'unknown'
   }
 
   private flushDraft(r: Runtime): void {
@@ -358,7 +417,9 @@ export class SessionManager {
     return !!(r.pendingVisible?.size || this.deps.store.session(r.id).outgoingMessages?.length)
   }
   private acknowledgeRead(r:Runtime,read:{items:Item[];userIds:readonly string[]},awaiting:UserItem[]):void {
-    this.acknowledgeVisible(r,confirmedMessageReceipts(read.items,read.userIds,awaiting,[...(r.sentMessages?.values() ?? awaiting)]))
+    const again=read.userIds.flatMap(nativeId=>{const clientId=r.resent?.get(nativeId);return clientId && awaiting.some(item=>item.id===clientId)?[{clientId,nativeId}]:[]})
+    const others=awaiting.filter(item=>!again.some(receipt=>receipt.clientId===item.id))
+    this.acknowledgeVisible(r,[...again,...confirmedMessageReceipts(read.items,read.userIds,others,[...(r.sentMessages?.values() ?? awaiting)])])
   }
   private acknowledgeVisible(r:Runtime,receipts:readonly MessageReceipt[]):void {
     let changed=false
@@ -461,7 +522,8 @@ export class SessionManager {
       status: r.status,
       draft: r.draft,
       pending: [...r.pending.values()],
-      limit: r.limit
+      limit: r.limit,
+      ...(r.suggestion ? { suggestion: r.suggestion } : {})
     }
   }
 
@@ -508,7 +570,7 @@ export class SessionManager {
     this.deps.store.rememberCwd(input.cwd)
     this.deps.catalogChanged()
     try {
-      await this.send(id, text, images,false,files,valid,messageId)
+      await this.send(id, text, images,false,files,valid,messageId,input.byUser)
     } catch (e) {
       if (!this.deps.catalog.transcriptPath(id) && !this.deps.store.session(id).outgoingMessages?.length) {
         this.runtimes.get(id)?.proc?.kill()
@@ -522,7 +584,7 @@ export class SessionManager {
     return id
   }
 
-  async send(id: string, text: string, images: ImageAttachment[] = [],automatic=false,files:MessageFile[]=[],valid?:()=>boolean,messageId?:string): Promise<void|'unconfirmed'> {
+  async send(id: string, text: string, images: ImageAttachment[] = [],automatic=false,files:MessageFile[]=[],valid?:()=>boolean,messageId?:string,byUser=false): Promise<void|'unconfirmed'> {
     await this.interruptions.afterLocalStop(id)
     if(valid && !valid())throw new Error('Envoi annulé.')
     const r = this.rt(id)
@@ -605,7 +667,8 @@ export class SessionManager {
       throw new Error('Reprise automatique annulée.')
     }
     const uuid = messageId ?? randomUUID()
-    const queued=r.outstanding.length>0 || r.backgroundTasks>0 || r.status==='running' || r.status==='waiting'
+    // Background work alone holds nothing up: the engine starts on this message at once.
+    const queued=r.outstanding.length>0 || r.status==='running' || r.status==='waiting'
     if(valid && !valid()) {
       if(!r.outstanding.length)this.setStatus(r,'idle')
       throw new Error('Envoi annulé.')
@@ -630,7 +693,11 @@ export class SessionManager {
     this.scheduleReceiptCheck()
     boundedSet(r.sentMessages ??=new Map(),uuid,item,128)
     this.items(id, [item])
-    if (!proc.sendUser(content, uuid)) {
+    this.setSuggestion(r, undefined)
+    // Nobody reads the suggestion of a turn an agent or a routine started: do not pay for it.
+    const skipSuggestion=!byUser || !this.suggests(currentAccount, this.meta(id).model)
+    const keep=!!r.passing
+    if (!keep && !proc.sendUser(content, uuid, skipSuggestion)) {
       r.pendingVisible.set(uuid,{...item,delivery:'unconfirmed'})
       this.items(id,[{id:uuid,delivery:'unconfirmed'}])
       if(!r.outstanding.length && !r.pending.size && !r.backgroundTasks)this.setStatus(r,'idle')
@@ -638,8 +705,14 @@ export class SessionManager {
     }
     r.outstanding.push({ id: uuid, text, images,files,startedAt:item.timestamp })
     r.turn++
+    r.turnActive=true
     r.lastActivity = Date.now()
     if (!queued && r.status !== 'waiting') this.setStatus(r, 'running')
+    if(keep)(r.kept ??=[]).push({id:uuid,content,skipSuggestion,byUser,fresh:true})
+    else if(queued) {
+      (r.unread ??=new Map()).set(uuid,{id:uuid,content,skipSuggestion,byUser})
+      this.letThrough(r)
+    }
     const rec = this.deps.store.session(id)
     this.deps.store.patchSession(id, { lastActivityAt: Date.now(), firstPrompt: rec.firstPrompt ?? text.slice(0, 500), handoffContext: undefined })
     this.deps.catalogChanged()
@@ -659,7 +732,7 @@ export class SessionManager {
     const busy = r.status === 'running' || r.status === 'waiting' || r.outstanding.length>0 || r.backgroundTasks>0 || [...(r.pendingVisible?.values() ?? [])].some(item=>item.delivery==='queued')
     if(r.fastModeUncertain && this.isBusy(r)) return Promise.reject(new Error('État du mode rapide non confirmé. Attends la fin des tâches en cours avant de réessayer.'))
     if(r.nativeSettingsUncertain && this.isBusy(r))return Promise.reject(new Error('Réglage du moteur non confirmé. Attends la fin de la réponse avant de réessayer.'))
-    if(!isApiAccount(account) && r.proc?.usable && r.procEffort!==meta.effort && busy)return Promise.reject(new Error('Le nouvel effort sera utilisé après la réponse en cours. Attends sa fin avant d’envoyer le prochain message.'))
+    if(!isApiAccount(account) && r.proc?.usable && r.procAccountId===account.id && r.procEffort!==meta.effort && busy)return this.applyEffort(r,r.proc,meta.effort)
     if (r.proc?.usable) {
       if(isApiAccount(account) && r.procAccountId===account.id && (r.procModel!==meta.model || r.procEffort!==meta.effort) && busy)return Promise.reject(Error('Le nouveau modèle sera utilisé après la réponse en cours. Attends sa fin avant d’envoyer le prochain message.'))
       const matches=!isApiAccount(account) || r.procModel===meta.model
@@ -674,6 +747,117 @@ export class SessionManager {
     }
     p.then(clear, clear)
     return p
+  }
+
+  /** Work is running and must not be restarted: the running engine takes the new effort, so the message can leave. */
+  private async applyEffort(r:Runtime,proc:ClaudeProcess,effort:Effort|undefined):Promise<ClaudeProcess> {
+    try {
+      if(!effort)throw new Error('No effort chosen')
+      await proc.request('apply_flag_settings',{settings:{effortLevel:effort}},15000)
+    } catch {throw new Error('Le nouvel effort sera utilisé après la réponse en cours. Attends sa fin avant d’envoyer le prochain message.')}
+    if(r.proc===proc)r.procEffort=effort
+    return proc
+  }
+
+  /**
+   * The engine reads a new message between two steps, so one typed during a long command would wait for its end. Moving
+   * that step to the background (Ctrl+B in the CLI) ends the wait at once: the command goes on and nothing is
+   * interrupted. An engine that refuses leaves the message waiting, as before.
+   */
+  private letThrough(r:Runtime):void {
+    if(!this.userWaits(r) || !r.proc?.usable)return
+    this.watchCalls(r)
+    if(r.blocking?.size && !r.pending.size)void r.proc.request('background_tasks',{},10000).catch(()=>undefined)
+  }
+
+  private userWaits(r:Runtime):boolean {return [...(r.unread?.values() ?? [])].some(message=>message.byUser)}
+
+  /** A local tool or a web page is no task, so nothing announces one that lasts: look while a message waits. */
+  private watchCalls(r:Runtime):void {
+    if(r.unreadTimer)return
+    r.unreadTimer=setTimeout(()=>{
+      r.unreadTimer=undefined
+      if(!this.userWaits(r) || !r.proc?.usable || this.closing)return
+      if(!r.passing && this.waitsOnCalls(r) && (this.engineQueue(r) ?? Infinity)<=r.unread!.size)void this.passCalls(r,r.proc)
+      this.watchCalls(r)
+    },500)
+    r.unreadTimer.unref()
+  }
+
+  /**
+   * Such a call runs and is the last of its step. The engine would drop a reply being written, a shell command just
+   * starting (it has its `task_started` for that) and, while a hook checks it, any call still behind this one.
+   */
+  private waitsOnCalls(r:Runtime):boolean {
+    const [running,behind]=r.calls?.values() ?? []
+    return r.reportsReads===true && !r.writing && !r.pending.size && !!running && !behind && DETACHABLE.test(running)
+      && Date.now()-(r.callsAt ?? 0)>=CALL_PATIENCE_MS && detaches(r.engineVersion)
+  }
+
+  private engineQueue(r:Runtime):number|undefined {return r.queue?.waiting(this.deps.catalog.transcriptPath(r.id))}
+
+  /** Its record follows the fact by a moment. */
+  private async queueEmpties(r:Runtime):Promise<boolean> {
+    for(let look=0;look<10;look++) {
+      if(this.engineQueue(r)===0)return true
+      await new Promise(done=>setTimeout(done,50))
+    }
+    return false
+  }
+
+  /**
+   * Sends the user's oldest waiting message to be read now: the calls go on in the background and their results still
+   * come. The engine drops them instead when anything else waits in its queue, so every waiting message is taken back
+   * first and the others follow once that one is read. A message the engine no longer holds was read meanwhile, and is
+   * never sent twice.
+   */
+  private async passCalls(r:Runtime,proc:ClaudeProcess):Promise<void> {
+    const pass:{native?:string}={}
+    r.passing=pass
+    // The latest first, so that what is read meanwhile is always older than what is sent again.
+    for(const [uuid,message] of [...r.unread!].reverse()) {
+      const reply=await proc.request('cancel_async_message',{message_uuid:uuid},30000).catch(()=>undefined)
+      if(r.proc!==proc)return
+      if(reply?.cancelled===true)(r.kept ??=[]).unshift(message)
+      if(reply)r.unread?.delete(uuid)
+      else r.engineVersion=undefined // This engine cannot take a message back: it stays in the queue, as before.
+      if(!reply || r.passing!==pass)break
+    }
+    const first=await this.queueEmpties(r) && r.passing===pass && this.waitsOnCalls(r)?r.kept?.find(message=>message.byUser):undefined
+    if(r.proc!==proc || (r.passing && r.passing!==pass))return
+    if(!first)return this.passed(r)
+    r.kept=r.kept!.filter(message=>message!==first)
+    pass.native=this.sendAgain(r,first,true)
+    if(!pass.native)this.passed(r)
+  }
+
+  /** That message is read, or its turn is over: the ones kept meanwhile join the ordinary queue. */
+  private passed(r:Runtime):void {
+    r.passing=undefined
+    const kept=r.kept ?? []
+    r.kept=undefined
+    for(const message of kept) {
+      const native=this.sendAgain(r,message)
+      if(native)(r.unread ??=new Map()).set(native,{...message,fresh:false})
+    }
+    this.letThrough(r)
+  }
+
+  /** Under a new native id, since the CLI drops one it has cancelled. */
+  private sendAgain(r:Runtime,message:UnreadMessage,now=false):string|undefined {
+    const native=message.fresh?message.id:randomUUID()
+    if(native!==message.id)boundedSet(r.resent ??=new Map(),native,message.id,128)
+    if(r.proc?.sendUser(message.content,native,message.skipSuggestion,now))return native
+    const pending=r.pendingVisible?.get(message.id)
+    if(pending)r.pendingVisible!.set(message.id,{...pending,delivery:'unconfirmed'})
+    this.items(r.id,[{id:message.id,delivery:'unconfirmed'}])
+    this.deps.catalogChanged()
+    return undefined
+  }
+
+  /** Off for a grouped conversation (its organizer writes to it, not the user) and for an account billed by use. */
+  private staysAvailable(id:string,apiAccount:boolean):boolean {
+    return !apiAccount && this.deps.store.state.prefs.stayAvailable!==false && !this.deps.store.session(id).coordinatorId
   }
 
   private async restart(r: Runtime): Promise<ClaudeProcess> {
@@ -705,6 +889,9 @@ export class SessionManager {
       let env=await this.envFor(account.configDir)
       if(apiAccount)env=this.deps.accounts.apiService(account)!.environment(account,spawnedModel!,env)
       Object.assign(env,this.deps.loadEnv?.(r.id))
+      // The CLI needs both this variable and the initialize option below.
+      const suggestions=!apiAccount && this.deps.store.state.prefs.promptSuggestions!==false
+      if(suggestions)env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION='true'
       const mcp=await this.deps.browserMcp?.(r.id,account.id)
       if(this.closing)throw new Error('Apex est en cours de fermeture.')
       const proc = this.spawnProc({
@@ -720,7 +907,7 @@ export class SessionManager {
         mode: spawnedMode,
         settings: {...processSettings(account, this.deps.store.state.prefs.guardConnectors, meta.fastMode===true && supportsFastMode(account,meta.model ?? 'default')),...(account.provider==='experiential'?{availableModels:[spawnedModel]}:{})},
         browserMcp: mcp, browserConversationId: r.id,
-        commonInstructions: sharedInstructions()+(apiAccount?`\nInference provider: ${PROVIDER_LABELS[providerOf(account)]} API. Selected model: ${spawnedModel}. This is a separate API account, not an Anthropic subscription account. Use only the tools actually exposed in this session.`:'')
+        commonInstructions: sharedInstructions()+(apiAccount?`\nInference provider: ${PROVIDER_LABELS[providerOf(account)]} API. Selected model: ${spawnedModel}. This is a separate API account, not an Anthropic subscription account. Use only the tools actually exposed in this session.`:'')+(this.staysAvailable(r.id,apiAccount)?AVAILABILITY_INSTRUCTIONS:'')
       })
       created = proc
       r.proc = proc
@@ -730,6 +917,10 @@ export class SessionManager {
       r.backgroundTasks = 0
       r.backgroundTaskIds.clear()
       r.backgroundLabels?.clear();r.backgroundUnconfirmed=false
+      r.turnActive=false;r.handedOver=false;r.reportsReads=false;r.engineVersion=undefined
+      const mark=this.transcriptMark(r.id)
+      r.queue=new EngineQueue(mark?.path,mark?.size ?? 0)
+      this.nothingWaits(r)
       if(r.backgroundSignalAt)this.backgroundChanged(r)
       this.resetStreaming(r)
       proc.on('message', (m: Record<string, any>) => this.onMessage(r, proc, m))
@@ -737,7 +928,7 @@ export class SessionManager {
       proc.start()
       let init: Record<string, unknown>
       try {
-        init = await proc.request('initialize', {}, 45000)
+        init = await proc.request('initialize', suggestions ? { promptSuggestions: true } : {}, 45000)
       } catch (e) {
         const detail = proc.stderr.trim().split('\n').slice(-3).join(' ')
         throw new Error(`claude n’a pas démarré${detail ? ' : ' + detail : ''} (${(e as Error).message})`)
@@ -792,6 +983,11 @@ export class SessionManager {
       case 'assistant': {
         if (m.parent_tool_use_id) break
         const patches = this.images.enrich(normalizeEntry(m, this.images.native))
+        for(const patch of patches)if(patch.kind==='tool') {
+          (r.calls ??=new Map()).set(patch.id,String(patch.name))
+          r.callsAt=Date.now()
+          if(handsOver(patch.name,patch.input))r.handedOver=true
+        }
         r.finalCandidateIds=patches.some(patch=>patch.kind==='tool')?[]:patches.filter(patch=>patch.kind==='text' && patch.phase!=='progress').map(patch=>patch.id)
         if (m.error === 'rate_limit' || m.error==='billing_error') r.limitHit = true
         const clearDraft=patches.some((p) => p.kind === 'text' || p.kind === 'notice')
@@ -801,7 +997,7 @@ export class SessionManager {
         }
         this.items(r.id, patches,clearDraft)
         if(clearDraft)this.flushDraft(r) // Legacy phone clients still receive the ordinary draft event.
-        if (r.status !== 'waiting' && !r.starting) this.setStatus(r, 'running')
+        this.mainTurn(r)
         break
       }
       case 'user':
@@ -809,7 +1005,13 @@ export class SessionManager {
         if (!m.parent_tool_use_id) {
           const patches=this.images.enrich(normalizeEntry(m, this.images.native))
           let pendingChanged=false
-          for(const patch of patches)if(patch.kind==='user'){pendingChanged=!!r.pendingVisible?.delete(patch.id) || pendingChanged;this.rememberConfirmed(r,patch.id);patch.delivery='sent'}
+          for(const patch of patches) {
+            if(patch.done===true)r.calls?.delete(patch.id)
+            if(patch.kind!=='user')continue
+            const nativeId=patch.id
+            patch.id=r.resent?.get(nativeId) ?? nativeId
+            pendingChanged=!!r.pendingVisible?.delete(patch.id) || pendingChanged;this.rememberConfirmed(r,patch.id,nativeId);patch.delivery='sent'
+          }
           this.items(r.id,patches)
           if(pendingChanged)this.deps.catalogChanged()
         }
@@ -824,13 +1026,27 @@ export class SessionManager {
       case 'control_cancel_request':
         if (typeof m.request_id === 'string' && r.pending.delete(m.request_id)) {
           this.ev(r.id, { type: 'permission-cleared', requestId: m.request_id })
-          if (!r.pending.size && r.status === 'waiting') this.setStatus(r, 'running')
+          if (!r.pending.size && r.status === 'waiting') this.afterAnswer(r)
         }
         break
       case 'result':
         this.onResult(r, m)
         break
+      case 'command_lifecycle':
+        r.reportsReads=true
+        // Taken back by `passCalls`, which hears of it a moment later: still waiting, not read.
+        if(m.state==='queued' || (m.state==='cancelled' && r.passing))break
+        r.unread?.delete(m.command_uuid)
+        if(r.passing?.native===m.command_uuid)this.passed(r)
+        break
+      case 'prompt_suggestion': {
+        // It can cross a message or a wake-up that already moved the conversation on.
+        const text = typeof m.suggestion === 'string' ? m.suggestion.replace(/\u2014/g, '-').replace(/\s+/g, ' ').trim() : ''
+        if (text && text.length <= MAX_SUGGESTION && r.status === 'idle' && !r.outstanding.length && !r.underWay) this.setSuggestion(r, text)
+        break
+      }
       case 'conversation_reset':
+        this.setSuggestion(r, undefined)
         r.modelUsageLast = zeroTokens()
         this.resetStreaming(r)
         r.lastUsagePromptId = undefined
@@ -843,6 +1059,25 @@ export class SessionManager {
     }
   }
 
+  /** The turn or the engine ended: no message waits any more, and nothing holds one up. */
+  private nothingWaits(r:Runtime):void {
+    clearTimeout(r.unreadTimer);r.unreadTimer=undefined
+    r.unread?.clear();r.blocking?.clear();r.calls?.clear();r.writing=false
+    r.passing=undefined;r.kept=undefined
+  }
+
+  /** The main thread is working, whatever a background fork does. */
+  private mainTurn(r:Runtime):void {
+    r.turnActive=true
+    if(r.status!=='waiting' && !r.starting)this.setStatus(r,'running')
+  }
+
+  /** The last pending request is settled. A fork can have asked it while the main thread was at rest. */
+  private afterAnswer(r:Runtime):void {
+    this.setStatus(r,r.turnActive===false?'idle':'running')
+    this.letThrough(r)
+  }
+
   private onStream(r: Runtime, ev: Record<string, any> | undefined): void {
     if (!ev) return
     if (ev.type === 'message_start') {
@@ -850,7 +1085,11 @@ export class SessionManager {
       r.streamingModel=typeof ev.message?.model==='string'?ev.message.model:undefined
       r.streamingUsage = claudeTokens(ev.message?.usage,r.streamingModel)
       this.emitStreamingUsage(r)
-      if (r.status !== 'waiting' && !r.starting) this.setStatus(r, 'running')
+      r.writing=true;r.calls?.clear()
+      if(!r.reportsReads)r.unread?.clear()
+      this.mainTurn(r)
+    } else if (ev.type === 'message_stop') {
+      r.writing=false
     } else if (ev.type === 'message_delta') {
       const usage = claudeTokens(ev.usage,r.streamingModel)
       if (usage) { r.streamingUsage = maxTokens(r.streamingUsage ?? zeroTokens(), usage); this.emitStreamingUsage(r) }
@@ -961,7 +1200,12 @@ export class SessionManager {
     }
     r.streamingTotals?.clear()
     // Messages queued during a turn can be answered in that same turn: trust the CLI's count.
-    if (typeof m.queued_turn_count !== 'number' || m.queued_turn_count === 0) r.outstanding = []
+    // It does not know the ones Apex keeps, or is taking back.
+    if (typeof m.queued_turn_count !== 'number' || m.queued_turn_count === 0) {
+      const kept=new Set(r.passing?[r.resent?.get(r.passing.native ?? ''),...[...(r.kept ?? []),...(r.unread?.values() ?? [])].map(message=>message.id)]:[])
+      r.outstanding = r.outstanding.filter(prompt=>kept.has(prompt.id ?? ''))
+    }
+    if(r.passing)this.passed(r)
     const hitLimit = m.is_error === true && (m.api_error_status === 429 || m.api_error_status===402 || r.limitHit)
     r.limitHit = false
     let failure: string | undefined
@@ -987,11 +1231,20 @@ export class SessionManager {
       // The conversation already shows the API's own message: only the notification needs the reason.
       failure = typeof m.result === 'string' && m.result ? m.result : 'l’API a refusé la demande'
     }
+    if(!r.outstanding.length) {
+      r.turnActive=false
+      this.nothingWaits(r)
+    }
+    const body=!r.reservePausing && !m.is_error && typeof m.result === 'string' && m.result?doneText(m.result):undefined
+    // « It is under way » is not the end of what the user asked for: the end comes with the fork's result.
+    const underWay=!!body && r.handedOver===true && r.backgroundTasks>0 && !isDecision(body)
+    r.handedOver=false
+    r.underWay=underWay
     if (!r.pending.size && !r.outstanding.length) this.setStatus(r, 'idle')
     this.deps.store.patchSession(r.id, { lastActivityAt: Date.now() })
-    this.ev(r.id, { type: 'turn-done', isError: m.is_error === true && !r.reservePausing })
+    this.ev(r.id, { type: 'turn-done', isError: m.is_error === true && !r.reservePausing, ...(underWay?{underWay:true}:{}) })
     this.deps.catalogChanged()
-    if (!r.reservePausing && !m.is_error && typeof m.result === 'string' && m.result) this.notify(r.id, doneText(m.result), 'result')
+    if (body) this.notify(r.id, body, underWay?'progress':'result')
     else if (!r.reservePausing && failure && !r.manuallyInterrupted) this.notify(r.id, errorText(failure), 'result')
     if (!r.reservePausing) {
       this.tryAutomaticResume(r)
@@ -1148,8 +1401,11 @@ export class SessionManager {
       }
     }
     switch (m.subtype) {
+      case 'init':
+        if(typeof m.claude_code_version==='string')r.engineVersion=m.claude_code_version
+        break
       case 'status':
-        if (m.status === 'requesting' && r.status !== 'waiting' && !r.starting) this.setStatus(r, 'running')
+        if (m.status === 'requesting') this.mainTurn(r)
         break
       case 'compact_boundary':
         this.items(r.id, normalizeEntry(m))
@@ -1166,12 +1422,17 @@ export class SessionManager {
         break
       case 'background_tasks_changed':
         r.backgroundTaskIds = new Set(Array.isArray(m.tasks) ? m.tasks.map((task: any, index: number) => typeof task === 'string' ? task : String(task.task_id ?? task.id ?? `legacy-${index}`)) : [])
+        for(const id of r.backgroundTaskIds)r.blocking?.delete(id)
         this.tasksChanged(r, true)
         break
       case 'task_started':
       case 'task_progress':
         if (typeof m.task_id === 'string') {
           r.backgroundTaskIds.add(m.task_id)
+          if(m.subtype==='task_started' && m.is_backgrounded===false && !m.parent_task_id) {
+            (r.blocking ??=new Set()).add(m.task_id)
+            this.letThrough(r)
+          }
           if (m.subtype === 'task_started' && typeof m.description === 'string') (r.backgroundLabels ??= new Map()).set(m.task_id, m.description.replace(/\u2014/g, '-').slice(0, 240))
         }
         this.tasksChanged(r, false)
@@ -1180,7 +1441,9 @@ export class SessionManager {
         if (typeof m.task_id === 'string') {
           r.backgroundTaskIds.delete(m.task_id)
           r.backgroundLabels?.delete(m.task_id)
+          r.blocking?.delete(m.task_id)
         }
+        r.callsAt=Date.now() // The engine's queue takes this notice: look again once its record is written.
         this.tasksChanged(r, true)
         break
       default:
@@ -1239,6 +1502,8 @@ export class SessionManager {
     for (const id of r.pending.keys()) this.ev(r.id, { type: 'permission-cleared', requestId: id })
     r.pending.clear()
     r.outstanding = []
+    r.turnActive=false
+    this.nothingWaits(r)
     r.draft = null
     this.flushDraft(r)
     const wasBusy = r.status === 'running' || r.status === 'waiting'
@@ -1301,6 +1566,7 @@ export class SessionManager {
     setTimeout(() => {
       if (r.proc === proc && r.turn === turn && r.status === 'running' && !r.pending.size) {
         r.outstanding = []
+        r.turnActive=false
         this.setStatus(r, 'idle')
       }
     }, 8000)
@@ -1341,7 +1607,7 @@ export class SessionManager {
     }
     r.pending.delete(requestId)
     this.ev(id, { type: 'permission-cleared', requestId })
-    if (!r.pending.size) this.setStatus(r, 'running')
+    if (!r.pending.size) this.afterAnswer(r)
   }
 
   async update(id: string, patch: SessionPatch,valid?:()=>boolean): Promise<void> {

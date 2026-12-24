@@ -348,4 +348,26 @@ describe('Composer provider-first account selector', () => {
     await render('s-open')
     expect(dom.host.querySelector('.composer-account .picker-trigger')?.getAttribute('aria-label')).toContain('c1@example.com')
   })
+
+  it('offers a click to send as soon as something is typed while Claude works, and keeps Stop beside it', async () => {
+    mocks.state.sessions = [{
+      id: 's-busy', title: 'Busy chat', cwd: '/work/apex', provider: 'claude', accountId: 'claude-weekly', model: 'claude-opus-5-5',
+      effort: 'xhigh', permissionMode: 'bypassPermissions', pinned: false, archived: false,
+      lastActivityAt: Date.now(), source: 'relais', hasTranscript: true, status: 'running', heldElsewhere: false
+    }]
+    mocks.state.statuses = { 's-busy': 'running' }
+    const send = () => dom.host.querySelector<HTMLButtonElement>('[aria-label="Send message"]')
+    await render('s-busy')
+    const box = dom.host.querySelector('textarea')!
+    expect(box.placeholder).toBe('Write while it works…')
+    expect(send()).toBeNull()
+    expect(dom.host.querySelector('[aria-label="Stop response"]')).not.toBeNull()
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Where are we?')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(dom.host.querySelector('[aria-label="Stop response"]')).not.toBeNull()
+    await click(send()!)
+    expect(mocks.send).toHaveBeenCalledWith('Where are we?', [], [], 's-busy')
+  })
 })

@@ -52,6 +52,13 @@ describe('Jarvis controller',()=>{
     expect(t.utterances()).toHaveLength(1)
     expect(t.utterances()[0]).toMatchObject({text:'ouvre le navigateur',context:{wake:false,followUp:false,alwaysListening:true}})
   })
+  it('does not say a conversation is done when its turn only started background work',()=>{
+    const t=setup();t.listen()
+    t.c.observe({type:'session',sessionId:'a',sequence:1,event:{type:'turn-done',isError:false,underWay:true}} as RelaisEvent);t.advance(10_000)
+    expect(t.spoken()).toEqual([])
+    t.turnDone('a',2);t.advance(10_000)
+    expect(t.spoken()).toHaveLength(1)
+  })
   it('forwards natural speech without a local classification gate',()=>{
     const t=setup({prefs:CONTINUOUS});t.listen()
     t.utter('on pourrait retrouver la discussion onboarding')

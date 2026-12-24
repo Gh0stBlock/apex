@@ -408,6 +408,20 @@ export function AccountsPanel() {
                   </ToggleRow>
                   <div className="muted small">{t('Les échanges entre agents et les réveils en arrière-plan gardent leur point non lu dans la barre latérale.', 'Agents messaging each other and background wake-ups keep their unread dot in the sidebar.')}</div>
                 </section>
+                <section className="security">
+                  <h3>{t('Réponses proposées', 'Suggested replies')}</h3>
+                  <ToggleRow small checked={prefs.promptSuggestions !== false} onChange={promptSuggestions => void run(api.setPrefs({ promptSuggestions }))}>
+                    {t('Proposer ta prochaine réponse dans le champ vide (Claude) : Tab pour la reprendre, Entrée pour l’envoyer', 'Suggest your next reply in the empty message box (Claude): Tab to use it, Enter to send it')}
+                  </ToggleRow>
+                  <div className="muted small">{t('Utilise un peu de quota, seulement après tes propres messages. Jamais sur un compte facturé à l’usage ni quand le quota est presque épuisé.', 'Uses a little quota, only after your own messages. Never on an account billed by use or when the quota is almost used up.')}</div>
+                </section>
+                <section className="security">
+                  <h3>{t('Pendant le travail', 'While work is running')}</h3>
+                  <ToggleRow small checked={prefs.stayAvailable !== false} onChange={stayAvailable => void run(api.setPrefs({ stayAvailable }))}>
+                    {t('Garder la conversation disponible : le travail long se fait en arrière-plan, avec le même modèle', 'Keep the conversation available: long work runs in the background, with the same model')}
+                  </ToggleRow>
+                  <div className="muted small">{t('Pour les comptes Claude. Rien ne s’ajoute dans la barre latérale. S’applique au prochain message.', 'For Claude accounts. Nothing is added to the sidebar. Applies from the next message.')}</div>
+                </section>
                 <section className="security settings-permissions-grid">
                   <h3>{t('Permissions par défaut', 'Default permissions')}</h3>
                   <p className="muted small">{t('Mode appliqué par défaut à chaque nouvelle conversation (modifiable à tout moment dans le composeur).', 'Mode applied by default to new conversations (adjustable anytime in the composer).')}</p>

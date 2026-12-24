@@ -225,7 +225,7 @@ describe('Every way the user can act on a conversation',()=>{
     expect(calls('respond')).toHaveLength(2)
     for(const line of calls('respond'))expect(line).toMatch(/engines\.respond\(.*\); alerts\.asked\(id\)/)
     expect(source.match(/alerts\.opened\(id, \(\) => engines\.start\(/g)).toHaveLength(2)
-    expect(source.match(/byUser:/g)).toHaveLength(2)
+    expect(source.match(/recovery!\.resume\(target,\{byUser:/g)).toHaveLength(2)
     expect(source).toContain('byUser && !engines.listed(id)?.coordinatorId?alerts.during(id,send):send()')
     expect(source).toMatch(/alerts\.during\(checked, async \(\) => limitManager\?\.override/)
     expect(source).toContain('alerts.during(target,resume)')

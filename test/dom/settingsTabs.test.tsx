@@ -105,6 +105,12 @@ describe('Tabbed 6-tab Settings dialog', () => {
     await act(async () => { googlePerm.value = 'bypassPermissions'; googlePerm.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(mocks.prefs).toHaveBeenCalledWith({ antigravityDefaultMode: 'bypassPermissions' })
 
+    // Staying available: on while nothing was ever chosen, one click turns it off.
+    const available = [...dom.host.querySelectorAll('label')].find((label) => label.textContent?.includes('Keep the conversation available'))!.querySelector('input')!
+    expect(available.checked).toBe(true)
+    await act(async () => available.click())
+    expect(mocks.prefs).toHaveBeenCalledWith({ stayAvailable: false })
+
     const checkNowBtn = [...dom.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Check now')!
     await act(async () => checkNowBtn.click())
     expect(mocks.checkPublicUpdates).toHaveBeenCalledTimes(1)

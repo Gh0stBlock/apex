@@ -8,7 +8,7 @@ export interface ConversationView {
   preparedMission?:string
   items:Item[];index:Map<string,number>;hiddenBefore:number;draft:string|null;thinking:boolean
   pending:PermissionRequest[];limit:LimitInfo|null;loaded:boolean;loadedAt:number;loading:boolean
-  history:HistoryState;loadError?:string;actionError?:string
+  history:HistoryState;loadError?:string;actionError?:string;suggestion?:string
 }
 export interface BufferedSessionEvent {event:SessionEvent;sequence?:number}
 export function emptyConversation(loaded=false):ConversationView {return {items:[],index:new Map(),hiddenBefore:0,draft:null,thinking:false,pending:[],limit:null,loaded,loadedAt:Date.now(),loading:false,history:{limit:DEFAULT_HISTORY_ITEMS,hasMore:false}}}
@@ -38,6 +38,7 @@ export function applyConversationEvent(view:ConversationView,event:SessionEvent)
     case 'permission':next.pending=[...view.pending.filter(request=>request.requestId!==event.request.requestId),event.request];break
     case 'permission-cleared':next.pending=view.pending.filter(request=>request.requestId!==event.requestId);break
     case 'limit':next.limit=event.limit;break
+    case 'suggestion':next.suggestion=event.text ?? undefined;break
     case 'turn-done':next.draft=null;next.thinking=false;break
   }
   return next
@@ -45,7 +46,7 @@ export function applyConversationEvent(view:ConversationView,event:SessionEvent)
 
 /** Native history stays canonical; later stream events fill read races without regressing final/tool state. */
 export function mergeConversationSnapshot(snapshot:ConversationSnapshot,previous:ConversationView|undefined,events:BufferedSessionEvent[]):{view:ConversationView;status:SessionStatus;background?:BackgroundWorkState} {
-  let view:ConversationView={...emptyConversation(true),preparedMission:snapshot.preparedMission,items:snapshot.items.slice(),index:buildIndex(snapshot.items),hiddenBefore:snapshot.hiddenBefore,draft:snapshot.draft,thinking:snapshot.thinking ?? false,pending:snapshot.pending,limit:snapshot.limit,history:snapshot.history ?? {limit:previous?.history.limit ?? DEFAULT_HISTORY_ITEMS,hasMore:snapshot.hiddenBefore>0},actionError:previous?.actionError}
+  let view:ConversationView={...emptyConversation(true),preparedMission:snapshot.preparedMission,items:snapshot.items.slice(),index:buildIndex(snapshot.items),hiddenBefore:snapshot.hiddenBefore,draft:snapshot.draft,thinking:snapshot.thinking ?? false,pending:snapshot.pending,limit:snapshot.limit,suggestion:snapshot.suggestion,history:snapshot.history ?? {limit:previous?.history.limit ?? DEFAULT_HISTORY_ITEMS,hasMore:snapshot.hiddenBefore>0},actionError:previous?.actionError}
   const committed=new Set(snapshot.committedUserIds ?? [])
   if(previous)view.items=mergeTimelineTail(view.items,previous.items,committed,!snapshot.hiddenBefore && !snapshot.history?.limited)
   view.items=insertPendingUsers(view.items,(previous?.items ?? []).filter((item):item is Extract<Item,{kind:'user'}>=>item.kind==='user' && (item.delivery==='queued' || item.delivery==='unconfirmed')),committed)

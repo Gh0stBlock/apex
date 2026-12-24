@@ -187,8 +187,13 @@ export class ClaudeProcess extends EventEmitter {
     this.write({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error } })
   }
 
-  sendUser(content: string | unknown[], uuid: string): boolean {
-    return this.write({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null, session_id: '' })
+  /**
+   * `skipSuggestion`: the CLI makes no request for a suggested reply when the turn of this message ends.
+   * `now`: read at once. Tool calls that can go on without the turn move to the background; anything else is cut.
+   */
+  sendUser(content: string | unknown[], uuid: string, skipSuggestion = false, now = false): boolean {
+    return this.write({ type: 'user', uuid, message: { role: 'user', content }, parent_tool_use_id: null, session_id: '',
+      ...(skipSuggestion ? { skip_prompt_suggestion: true } : {}), ...(now ? { priority: 'now', origin: { kind: 'human' } } : {}) })
   }
 
   /** Graceful stop: close stdin so the CLI ends after its turn, then signal if it lingers. */

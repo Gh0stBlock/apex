@@ -577,7 +577,7 @@ export class JarvisController {
       if(this.announcedTurns.get(id)===sequence)return
       this.announcedTurns.set(id,sequence)
       if(this.announcedTurns.size>500)this.announcedTurns.delete(this.announcedTurns.keys().next().value!)
-      if(inner.isError?announce.error:announce.done)this.announce(inner.isError?'error':'done',id)
+      if(inner.isError?announce.error:announce.done && !inner.underWay)this.announce(inner.isError?'error':'done',id)
     } else if(inner.type==='permission') {
       const key=`${id}:${inner.request.requestId}`
       if(this.announcedRequests.has(key))return

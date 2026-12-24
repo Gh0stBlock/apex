@@ -1,4 +1,5 @@
-// Drives the real built app in a throwaway home: sends a message, reads the streamed reply, answers a question from
+// Drives the real built app in a throwaway home: sends a message, reads the streamed reply, writes while a long command
+// runs, answers a question from
 // the Activity panel, opens a group, types a login an agent asked for, changes a setting and looks at the Load Manager
 // while heavy commands run. A scripted engine stands in for Claude Code and a script for the remote machines, so nothing
 // is signed in, sent or billed. It opens windows, so it only runs on a build machine:
@@ -42,6 +43,26 @@ function engine(args) {
     say({ ...entry, session_id: session })
     say({ type: 'result', subtype: 'success', is_error: false, result: text, queued_turn_count: 0, uuid: uuid(), session_id: session })
   }
+  /** A command that never ends by itself: a message sent meanwhile is only read once Apex has it moved to the background. */
+  let waiting = null
+  const command = { task_id: 'long', task_type: 'local_bash', description: 'The long command' }
+  const long = () => {
+    waiting = []
+    say({ type: 'assistant', uuid: uuid(), session_id: session, parent_tool_use_id: null, message: { id: `msg_${uuid()}`, model: 'claude-opus-5-6', role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_long', name: 'Bash', input: { command: 'sleep 600', description: command.description } }] } })
+    say({ type: 'system', subtype: 'task_started', ...command, tool_use_id: 'toolu_long', is_backgrounded: false, session_id: session })
+  }
+  const moved = () => {
+    const texts = waiting
+    waiting = null
+    say({ type: 'system', subtype: 'background_tasks_changed', tasks: [command], session_id: session })
+    say({ type: 'user', uuid: uuid(), session_id: session, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_long', content: 'Moved to the background.' }] } })
+    answer(`Answered while it runs: ${texts.join(', ')}`)
+  }
+  const ended = () => {
+    say({ type: 'system', subtype: 'task_notification', task_id: command.task_id, status: 'completed', session_id: session })
+    say({ type: 'system', subtype: 'background_tasks_changed', tasks: [], session_id: session })
+    answer('The long command ended.')
+  }
   /** What an agent does when a site is not in the vault: calls Apex's local tool, then says what came back. */
   const askLogin = async () => {
     const config = flag('--mcp-config'), server = JSON.parse(config.startsWith('{') ? config : readFileSync(config, 'utf8')).mcpServers.relais_browser
@@ -68,12 +89,16 @@ function engine(args) {
     if (message.type === 'control_request') {
       const response = message.request.subtype === 'initialize' ? { account: { email: 'smoke@example.com' }, models: [], commands: [] } : {}
       say({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } })
+      if (message.request.subtype === 'background_tasks' && waiting) moved()
     } else if (message.type === 'control_response') {
       answer(`You chose ${message.response.response.updatedInput.answers['Which branch?']}.`)
     } else if (message.type === 'user') {
       const content = message.message.content, text = typeof content === 'string' ? content : content.map((part) => part.text ?? '').join('')
       record({ type: 'user', uuid: message.uuid, message: message.message })
-      if (text.includes('Ask me')) say({ type: 'control_request', request_id: uuid(), request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: question } })
+      if (waiting) waiting.push(text)
+      else if (text.includes('Run the long command')) long()
+      else if (text.includes('Ask me')) say({ type: 'control_request', request_id: uuid(), request: { subtype: 'can_use_tool', tool_name: 'AskUserQuestion', input: question } })
+      else if (text.includes('End it now')) ended()
       else if (text.includes('Check everything')) void heavy()
       else if (text.includes('Log me in')) askLogin().catch((error) => answer(`Login request failed: ${error}`))
       else answer(`The scripted engine read: ${text.slice(0, 40)}`)
@@ -181,6 +206,20 @@ esac
       await send('Hello from the smoke run')
       await until('the reply', page('The scripted engine read: Hello from the smoke run'), 60_000)
       await until('the end of the turn', `window.relais.boot().then((b) => b.sessions.length === 3 && b.sessions.every((s) => s.status === 'idle'))`)
+      await until('the interface to show the end of the turn', `!document.querySelector('.composer .stop')`)
+    })
+    await step('a message gets its answer while a long command runs', async () => {
+      await send('Run the long command')
+      await until('the command under way', `!!document.querySelector('.composer .stop')`)
+      await send('Where are we?')
+      await until('the answer', page('Answered while it runs: Where are we?'))
+      await until('the command still running, in the background', `window.relais.boot().then((b) => b.sessions.some((s) => s.status === 'idle' && s.background?.count === 1))`)
+      await until('its name above the composer', page('The long command'))
+    })
+    await step('the long command ends', async () => {
+      await send('End it now')
+      await until('its end', page('The long command ended.'))
+      await until('nothing left in the background', `window.relais.boot().then((b) => b.sessions.every((s) => s.status === 'idle' && !s.background?.count))`)
       await until('the interface to show the end of the turn', `!document.querySelector('.composer .stop')`)
     })
     await step('a question shows in its conversation', async () => {

@@ -243,10 +243,14 @@ export interface Prefs {
   lastCwd?: string
   recentCwds: string[]
   autoSwitch: boolean
+  /** Claude hands long work to a background fork of the conversation and stays free to answer. Missing: on. */
+  stayAvailable?: boolean
   /** Ask before connector actions that send, share or delete (see shared/guard.ts). */
   guardConnectors: boolean
   /** Missing or `important`: questions, errors, decisions and what the user asked for. `all`: every finished turn. */
   notifications?: 'important' | 'all'
+  /** Suggested replies in the empty composer (Claude subscriptions). Missing: on. */
+  promptSuggestions?: boolean
   /** Voice control (spec 2026-11-12-jarvis). Absent in old profiles: off with defaults. */
   jarvis?: import('./jarvis/types').JarvisPrefs
   /** Load Manager queue and remote-machine settings. */
@@ -303,7 +307,10 @@ export type SessionEvent =
   | { type: 'permission'; request: PermissionRequest }
   | { type: 'permission-cleared'; requestId: string }
   | { type: 'limit'; limit: LimitInfo | null }
-  | { type: 'turn-done'; isError: boolean }
+  /** The engine's guess of the user's next message, shown in the empty composer. Null once it no longer applies. */
+  | { type: 'suggestion'; text: string | null }
+  /** `underWay`: the turn only started background work; what the user asked for is still to come. */
+  | { type: 'turn-done'; isError: boolean; underWay?: true }
 
 export interface ConversationSnapshot {
   preparedMission?: string
@@ -321,6 +328,7 @@ export interface ConversationSnapshot {
   draft: string | null
   pending: PermissionRequest[]
   limit: LimitInfo | null
+  suggestion?: string
 }
 
 export type PermissionDecision =
@@ -332,6 +340,8 @@ export interface NewSessionInput {
   coordinatorId?:string
   autoTitle?:string
   projectId?:string
+  /** Written by the user in the Mac composer, not by an agent or a routine: its turn may end with a suggested reply. */
+  byUser?:boolean
   fastMode?: boolean
   /** Chosen by the window so it can listen to the conversation before it starts. */
   id?: string
