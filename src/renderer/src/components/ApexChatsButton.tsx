@@ -9,6 +9,7 @@ import { shortPath } from '../util'
 import { Badge } from './Badge'
 import { Conversation } from './Conversation'
 import { IconExternal, IconPen, IconX } from './icons'
+import { isFullQuotaActive } from '../../../shared/quota'
 import { resolveDisplayAccount } from './pickerOptions'
 import { ResumeInterrupted } from './ResumeInterrupted'
 import { errorText, reducedMotion, usePopoverDismiss } from './ui'
@@ -47,7 +48,7 @@ export function ApexChatsButton() {
   const account = useApp(s => {
     if (!summary) return undefined
     const st = s.statuses[summary.id] ?? summary.status
-    return resolveDisplayAccount(s.accounts, summary, st === 'running' || st === 'starting' || st === 'waiting' || !!s.backgrounds[summary.id]?.count)
+    return resolveDisplayAccount(s.accounts, summary, st === 'running' || st === 'starting' || st === 'waiting' || !!s.backgrounds[summary.id]?.count, undefined, isFullQuotaActive(s.prefs))
   })
   const unread = useApp(s => id ? s.unread[id] : false), statuses = useApp(s => s.statuses)
 

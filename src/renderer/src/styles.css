@@ -150,13 +150,16 @@ input, textarea { font: inherit; color: inherit; }
 .sidebar-tool:disabled { opacity: 0.5; }
 .sidebar-tools-popover .test-wallet { margin: 0; border: 0; padding: 6px 8px; }
 .sidebar-tools-popover .test-wallet-error { margin: 6px 8px; }
-.sidebar-shortcuts { display: flex; gap: 3px; min-width: 0; }
+/* Quick access: stays in view above the list, on as many lines as it needs. */
+.sidebar-shortcuts { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .sidebar-shortcuts button {
-  display: flex; align-items: center; gap: 5px; min-width: 0; height: 24px; padding: 0 6px;
-  border-radius: 5px; color: var(--muted); font-size: 11px;
+  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 180px; height: 26px; padding: 0 8px;
+  border-radius: 6px; background: color-mix(in srgb, var(--hover) 65%, transparent); color: var(--text); font-size: 11.5px;
 }
-.sidebar-shortcuts svg { flex-shrink: 0; }
-.sidebar-shortcuts span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-shortcuts button[aria-current] { background: var(--active); }
+.sidebar-shortcuts svg { flex-shrink: 0; color: var(--muted); }
+.sidebar-shortcuts .dot { flex-shrink: 0; }
+.shortcut-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .sidebar-navigation {
   display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 2px 10px 4px;
@@ -230,7 +233,6 @@ input, textarea { font: inherit; color: inherit; }
 }
 @container sidebar (max-width: 264px) {
   .sidebar-search kbd { display: none; }
-  .sidebar-shortcuts:has(button:nth-child(3)) span { display: none; }
 }
 
 .folder-editor {
@@ -670,6 +672,11 @@ input, textarea { font: inherit; color: inherit; }
 .accounts-head[aria-expanded="false"] .accounts-chevron { transform: rotate(-90deg); }
 #sidebar-account-details[hidden] { display: none; }
 #sidebar-account-details { max-height: min(240px, 25vh); overflow-y: auto; overscroll-behavior: contain; }
+.sidebar-accounts .accounts-full-quota { padding: 3px 8px 6px; font-size: 12px; color: var(--muted); }
+.accounts-full-quota-copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; }
+.accounts-head > svg { flex-shrink: 0; }
+.accounts-full-quota-on { min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 5px; border: 1px solid currentColor; border-radius: 999px; color: var(--accent); font-size: 10px; line-height: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.accounts-full-quota-until { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .account-line { display: flex; align-items: center; gap: 7px; font-size: 12.5px; }
 .account-line-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account-line-usage { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -737,9 +744,12 @@ input, textarea { font: inherit; color: inherit; }
 .routines-text { display: grid; gap: 2px; flex: 1; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
 /* Lines up with the text under it. */
 .routines-text .activity-conversation { padding: 0; }
-.routines-bad { color: var(--danger); }
+.routines-name { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.routines-name .activity-conversation { flex: 0 1 auto; }
+.routines-state { flex-shrink: 0; color: var(--muted); font-size: 11px; }
+.routines-bad, .routines-state.bad { color: var(--danger); }
 .routines-history { display: flex; gap: 4px; }
-.routines-badge, .sidebar-tools-toggle .routines-badge {
+.routines-badge {
   display: inline-flex; align-items: center; justify-content: center; min-width: 16px; height: 16px; padding: 0 4px;
   border-radius: 999px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 600; line-height: 1;
 }
@@ -1388,7 +1398,21 @@ input, textarea { font: inherit; color: inherit; }
 .account-secondary-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .account-card .account-actions { font-size: 11px; }
 .account-options-toggle[aria-expanded='true'] { background: var(--active); }
-.pinned-group > h3 { display: flex; align-items: center; gap: 6px; }
+.pinned-group > h3 { margin: 6px 0 2px; }
+.pinned-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 26px; padding: 2px 8px; border-radius: 7px;
+  color: var(--muted); text-align: left;
+}
+.pinned-toggle:hover { background: var(--hover); color: var(--text); }
+.pinned-toggle[aria-expanded="true"] .category-chevron { transform: rotate(90deg); }
+.pinned-count { color: var(--faint); font-variant-numeric: tabular-nums; }
+/* The heading already says these are pinned. */
+.pinned-rows > .row .pin { display: none; }
+/* Two columns once a title still reads well in half the width: many pins then leave room for the folders. */
+@container sidebar (min-width: 380px) {
+  .pinned-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 4px; }
+  .pinned-rows > .row:only-child, .pinned-rows > .organizer-children, .pinned-rows > .row:has(+ .organizer-children) { grid-column: 1 / -1; }
+}
 .field-row { display: flex; gap: 8px; align-items: center; }
 .field {
   flex: 1; border: 1px solid var(--border); border-radius: 7px; padding: 5px 9px; background: var(--bg);
@@ -1472,7 +1496,7 @@ input, textarea { font: inherit; color: inherit; }
 .sidebar-actions button:focus-visible, .sidebar-navigation button:focus-visible,
 .folder-chip:focus-visible, .folder-editor button:focus-visible,
 .conv-find-nav:focus-visible, .conv-find-more:focus-visible,
-.process-head:focus-visible, .category-toggle:focus-visible,
+.process-head:focus-visible, .category-toggle:focus-visible, .pinned-toggle:focus-visible,
 .bubble-disclosure-trigger:focus-visible, .bubble-disclosure-footer button:focus-visible,
 .bubble-long-toggle:focus-visible,
 .row-select:focus-visible, .row-more:focus-visible,

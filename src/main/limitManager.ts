@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { RESUME_INTERRUPTED_PROMPT } from '../shared/recovery'
-import { providerReserveStatus, supportsAutoRouting, type AutoRoutedProvider } from '../shared/quota'
+import { isFullQuotaActive, providerReserveStatus, supportsAutoRouting, type AutoRoutedProvider, type ProviderReserveStatus } from '../shared/quota'
 import { providerOf, type LimitInfo, type RelaisEvent, type SessionSummary } from '../shared/types'
 import type { ConversationNotificationKind } from './notificationText'
 import type { Store } from './store'
@@ -53,15 +53,31 @@ const STALE_REFRESH_MS = 20_000
 const isBusy = (s: SessionSummary): boolean =>
   s.status === 'running' || s.status === 'starting' || s.status === 'waiting' || !!s.background?.count || !!s.pendingMessages?.queued
 
-function formatPauseMessage(pause: LimitPause, accountLabel?: string): string {
+const canWakeStatus = (
+  status: ProviderReserveStatus,
+  fullQuotaForRow: boolean
+): status is ProviderReserveStatus & { available: NonNullable<ProviderReserveStatus['available']> } => {
+  const tier = status.available?.tier
+  return tier === 'under_reserve' || (fullQuotaForRow && tier === 'reserve')
+}
+
+function formatPauseMessage(pause: LimitPause, accountLabel?: string, lang: 'fr' | 'en' = 'fr'): string {
   const who = accountLabel ? ` (${accountLabel})` : ''
   if (pause.reason === 'reserve') {
+    if (lang === 'en') {
+      const detail = pause.windowLabel && typeof pause.usedPercent === 'number' && typeof pause.limitPercent === 'number'
+        ? `: ${pause.windowLabel} at ${Math.round(pause.usedPercent)}% (${pause.limitPercent}% cap)`
+        : ''
+      return `Reserve protected${who}${detail}. Resumes automatically when credits reopen, or turn on Use full quota under Accounts.`
+    }
     const detail = pause.windowLabel && typeof pause.usedPercent === 'number' && typeof pause.limitPercent === 'number'
       ? ` : ${pause.windowLabel} à ${Math.round(pause.usedPercent)} % (seuil ${pause.limitPercent} %)`
       : ''
-    return `Marge préservée${who}${detail}. Reprise automatique dès que les crédits se libèrent.`
+    return `Marge préservée${who}${detail}. Reprise automatique dès que les crédits se libèrent, ou active « Utiliser tout le quota » sous Comptes.`
   }
-  return `Limite atteinte sur tous les comptes${who}. Reprise automatique dès que les crédits se libèrent.`
+  return lang === 'en'
+    ? `Usage limit reached on every account${who}. Resumes automatically when credits reopen.`
+    : `Limite atteinte sur tous les comptes${who}. Reprise automatique dès que les crédits se libèrent.`
 }
 
 export function savedLimitPauses(input: unknown): Record<string, LimitPause> {
@@ -159,11 +175,12 @@ export class LimitManager {
     const row = this.get(id)
     if (!row) return undefined
     const account = this.deps.store.account(row.accountId)
+    const lang = this.deps.store.state.prefs.language === 'en' ? 'en' : 'fr'
     const resumeSec = row.dueAt ? Math.round(row.dueAt / 1000) : undefined
     return {
       accountId: row.accountId,
       model: row.model,
-      message: formatPauseMessage(row, account?.label),
+      message: formatPauseMessage(row, account?.label, lang),
       resetsAt: resumeSec,
       resumeAt: resumeSec,
       lastPrompt: row.pendingPrompt,
@@ -230,6 +247,15 @@ export class LimitManager {
     await this.deps.resumeSend(id, prompt, () => !this.stopped && !this.deps.store.session(id).deleted)
   }
 
+  /**
+   * Use full quota for this row: `on` is the switch, `wakes` whether the last points may resume it. After a real 100 %
+   * stop they may only once the reset it waits for has passed, so an account that refuses them is never asked in a loop.
+   */
+  private fullQuota(row: LimitPause, now: number): { on: boolean; wakes: boolean } {
+    const on = isFullQuotaActive(this.deps.store.state.prefs, now)
+    return { on, wakes: on && (row.reason === 'reserve' || (row.dueAt !== null && row.dueAt <= now)) }
+  }
+
   private staleFailedIds(row: LimitPause): Set<string> | undefined {
     if (row.reason !== 'limit') return undefined
     const ids = new Set<string>([row.accountId, ...(row.failedAccounts ?? [])])
@@ -255,11 +281,12 @@ export class LimitManager {
       const model = summary?.model ?? row.model
       const excludeIds = this.staleFailedIds(row)
       const active = this.deps.activeAccounts?.(row.id)
-      const status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, excludeIds, active, stayOnPreferred: true })
-      const resetStatus = excludeIds
-        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, active, stayOnPreferred: true })
+      const fullQuota = this.fullQuota(row, now)
+      const status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, excludeIds, active, stayOnPreferred: true, fullQuota: fullQuota.wakes })
+      const resetStatus = excludeIds || fullQuota.on !== fullQuota.wakes
+        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary?.accountId ?? row.accountId, active, stayOnPreferred: true, fullQuota: fullQuota.on })
         : status
-      if (status.available && status.available.tier === 'under_reserve') {
+      if (canWakeStatus(status, fullQuota.wakes)) {
         row.nextCheckAt = now
         wakeNow = true
         updated = true
@@ -364,16 +391,19 @@ export class LimitManager {
     const now = Date.now()
     let excludeIds = this.staleFailedIds(row)
     const active = this.deps.activeAccounts?.(id)
-    let status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary.accountId, excludeIds, active, stayOnPreferred: true })
-    if (!status.available || status.available.tier !== 'under_reserve') {
+    let fullQuota = this.fullQuota(row, now)
+    let status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now, preferredId: summary.accountId, excludeIds, active, stayOnPreferred: true, fullQuota: fullQuota.wakes })
+    if (!canWakeStatus(status, fullQuota.wakes)) {
       await this.refreshStaleProviderAccounts(row.provider, Date.now(), excludeIds)
       if (this.stopped || this.records[id] !== row || row.state !== 'paused') return
       excludeIds = this.staleFailedIds(row)
-      status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId, excludeIds, active: this.deps.activeAccounts?.(id), stayOnPreferred: true })
+      const afterNow = Date.now()
+      fullQuota = this.fullQuota(row, afterNow)
+      status = providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: afterNow, preferredId: summary.accountId, excludeIds, active: this.deps.activeAccounts?.(id), stayOnPreferred: true, fullQuota: fullQuota.wakes })
     }
-    if (!status.available || status.available.tier !== 'under_reserve') {
-      const resetStatus = excludeIds
-        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId, active: this.deps.activeAccounts?.(id), stayOnPreferred: true })
+    if (!canWakeStatus(status, fullQuota.wakes)) {
+      const resetStatus = excludeIds || fullQuota.on !== fullQuota.wakes
+        ? providerReserveStatus(this.deps.store.state.accounts, row.provider, model, { now: Date.now(), preferredId: summary.accountId, active: this.deps.activeAccounts?.(id), stayOnPreferred: true, fullQuota: fullQuota.on })
         : status
       this.scheduleRetry(row, resetStatus.nextResetAtMs)
       return
@@ -405,15 +435,16 @@ export class LimitManager {
         this.deps.changed()
         return
       }
+      const lang = this.deps.store.state.prefs.language === 'en' ? 'en' : 'fr'
       this.limitEvent(id, null)
-      this.notice(id, 'info', `Crédits de nouveau disponibles sur ${targetAccount.label} : reprise automatique.`)
+      this.notice(id, 'info', lang === 'en' ? `Credits available again on ${targetAccount.label}: resuming automatically.` : `Crédits de nouveau disponibles sur ${targetAccount.label} : reprise automatique.`)
       const prompt = row.pendingPrompt ?? RESUME_INTERRUPTED_PROMPT
       await this.deps.resumeSend(id, prompt, valid)
       if (this.records[id] === row) {
         delete this.records[id]
         this.deps.store.flush()
         this.deps.changed()
-        this.deps.notify?.(id, live.title, `Reprise automatique sur ${targetAccount.label}`, 'progress')
+        this.deps.notify?.(id, live.title, lang === 'en' ? `Resumed automatically on ${targetAccount.label}` : `Reprise automatique sur ${targetAccount.label}`, 'progress')
       }
     } catch {
       // Never blindly retry an ambiguous dispatch after crossing the engine boundary.
@@ -421,7 +452,8 @@ export class LimitManager {
         delete this.records[id]
         this.deps.store.flush()
       }
-      this.notice(id, 'warn', 'Reprise automatique après pause réserve non confirmée. Vérifie le fil avant de relancer.')
+      const lang = this.deps.store.state.prefs.language === 'en' ? 'en' : 'fr'
+      this.notice(id, 'warn', lang === 'en' ? 'Automatic resume after reserve pause was not confirmed. Check the thread before sending again.' : 'Reprise automatique après pause réserve non confirmée. Vérifie le fil avant de relancer.')
       this.deps.changed()
     }
   }

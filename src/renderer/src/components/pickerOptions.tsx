@@ -40,7 +40,7 @@ export function buildModelOptions(
 }
 
 export function buildAccountPickerData({
-  accounts, rawProvider, rawAccountId, model, defaultModel, hasSession, busy, google, accountRouting, detailed, badgeSize, active, t
+  accounts, rawProvider, rawAccountId, model, defaultModel, hasSession, busy, google, accountRouting, detailed, badgeSize, active, fullQuota = false, t
 }: {
   accounts: Account[]
   rawProvider: Provider
@@ -54,6 +54,7 @@ export function buildAccountPickerData({
   detailed: boolean
   badgeSize: number
   active?: ReadonlyMap<string, number>
+  fullQuota?: boolean
   t: Translate
 }) {
   const labelCounts = new Map<string, number>()
@@ -116,7 +117,7 @@ export function buildAccountPickerData({
     const targetModel = providerModelFor(provider, list)
     const preferredId = provider === rawProvider ? rawAccountId : null
     const stayOnPreferred = hasSession && provider === rawProvider
-    const route = routeProviderAccount(accounts, provider, targetModel, { preferredId, includeBlocked: true, active, stayOnPreferred })
+    const route = routeProviderAccount(accounts, provider, targetModel, { preferredId, includeBlocked: true, active, stayOnPreferred, fullQuota })
     const hasLoggedIn = list.some(a => a.loggedIn && !a.loginPending)
     const chosen = route?.account ?? list.find(a => a.loggedIn) ?? list[0]
     const autoValue = provider === 'claude' ? 'auto:claude' : 'auto:antigravity'
@@ -132,7 +133,7 @@ export function buildAccountPickerData({
       }
     }
 
-    const reserveStatus = providerReserveStatus(accounts, provider, targetModel, { preferredId, active, stayOnPreferred })
+    const reserveStatus = providerReserveStatus(accounts, provider, targetModel, { preferredId, active, stayOnPreferred, fullQuota })
     const disabled = !hasLoggedIn || (hasSession && busy && !google && provider !== 'antigravity' && provider !== rawProvider)
     const snippet = route ? quotaSnippet(route.account, targetModel) : ''
     const nextReset = reserveStatus.nextResetAtMs ? ` · ${t('reprise auto', 'auto-resumes')} ${clockTime(Math.round(reserveStatus.nextResetAtMs / 1000))}` : ''
@@ -145,7 +146,7 @@ export function buildAccountPickerData({
           : route?.tier === 'blocked'
             ? `${t('Tous les comptes à leur limite', 'All accounts at their limit')}${nextReset || (route.quota.blockedUntil ? `, ${t('reprise', 'resets')} ${clockTime(Math.round(Date.parse(route.quota.blockedUntil) / 1000))}` : '')}`
             : reserveStatus.allConstrained
-              ? `${t('Pause réserve (90 % / 95 %)', 'Reserve pause (90% / 95%)')}${nextReset}`
+              ? `${fullQuota ? t('Tous les quotas inclus à 100 %', 'All included quotas at 100%') : t('Pause réserve (90 % / 95 %)', 'Reserve pause (90% / 95%)')}${nextReset}`
               : route
                 ? `${t('Retenu', 'Selected')} : ${accountDisplayName(route.account)}${snippet ? ` · ${snippet}` : ''}`
                 : ''
@@ -196,7 +197,7 @@ export function buildAccountPickerData({
       const provider: AutoRoutedProvider = value === 'auto:claude' ? 'claude' : 'antigravity'
       const targetModel = providerModelFor(provider, provider === 'claude' ? claudeAccounts : googleAccounts)
       const stayOnPreferred = hasSession && provider === rawProvider
-      const routed = routeProviderAccount(accounts, provider, targetModel, { preferredId: provider === rawProvider ? rawAccountId : null, includeBlocked: true, active, stayOnPreferred })
+      const routed = routeProviderAccount(accounts, provider, targetModel, { preferredId: provider === rawProvider ? rawAccountId : null, includeBlocked: true, active, stayOnPreferred, fullQuota })
       return routed ? { accountId: routed.account.id, accountRouting: 'auto' } : null
     }
     return { accountId: value, accountRouting: 'manual' }
@@ -214,13 +215,14 @@ export function resolveDisplayAccount(
   accounts: readonly Account[],
   summary: { accountId: string | null; provider?: Provider; accountRouting?: AccountRouting; model?: string } | undefined,
   busy: boolean,
-  active?: ReadonlyMap<string, number>
+  active?: ReadonlyMap<string, number>,
+  fullQuota = false
 ): Account | undefined {
   if (!summary) return undefined
   const raw = accounts.find(a => a.id === summary.accountId)
   const provider = summary.provider ?? providerOf(raw)
   if (summary.accountRouting === 'auto' && !busy && supportsAutoRouting(provider)) {
-    return routeProviderAccount([...accounts], provider, summary.model ?? 'default', { preferredId: summary.accountId, includeBlocked: true, active, stayOnPreferred: true })?.account ?? raw
+    return routeProviderAccount([...accounts], provider, summary.model ?? 'default', { preferredId: summary.accountId, includeBlocked: true, active, stayOnPreferred: true, fullQuota })?.account ?? raw
   }
   return raw
 }

@@ -45,7 +45,7 @@ export function RecurrencesPanel({ close }: { close: () => void }) {
   return (
     <dialog ref={dialog} className="modal recurrences-modal" aria-labelledby="recurrences-title" onCancel={(event) => {if (creating) event.preventDefault(); else close()}} onClick={(e) => { if (!creating && e.target === dialog.current) close() }}>
       <div className="modal-head">
-        <h2 id="recurrences-title">{createOpen ? t('Nouvelle routine', 'New routine') : t('Tâches planifiées', 'Scheduled tasks')}</h2>
+        <h2 id="recurrences-title">{createOpen ? t('Nouvelle routine', 'New routine') : 'Routines'}</h2>
         <button type="button" className="icon-button" disabled={creating} aria-label={t('Fermer')} onClick={close}><IconX /></button>
       </div>
       {createOpen ? <>

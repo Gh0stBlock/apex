@@ -1,5 +1,7 @@
+import {useEffect,useState} from 'react'
+import {sanitizeFullQuotaUntil} from '../../../shared/quota'
 import {currentUtilization,providerOf,type Account} from '../../../shared/types'
-import {openAccounts,setSidebarAccountsCollapsed,useApp} from '../store'
+import {openAccounts,setFullQuota,setSidebarAccountsCollapsed,useApp} from '../store'
 import {clockTime,isLimited,limitResetsAt,percent} from '../util'
 import {Badge,UsageBar} from './Badge'
 import {AbliterationBalanceSummary} from './AbliterationBilling'
@@ -8,15 +10,38 @@ import {IconChevronDown,IconUsers} from './icons'
 import {useI18n} from '../i18n'
 import {accountScopedWindows,primaryAccountUsage} from '../../../shared/accountUsage'
 import {ResetGift,ResetGiftSummary} from './ResetCredits'
+import {ToggleRow} from './ui'
 
 export function SidebarAccounts() {
-  const {t}=useI18n(),accounts=useApp(state=>state.accounts),collapsed=useApp(state=>state.prefs.sidebarAccountsCollapsed!==false)
+  const {t}=useI18n()
+  const accounts=useApp(state=>state.accounts)
+  const collapsed=useApp(state=>state.prefs.sidebarAccountsCollapsed!==false)
+  const rawFullQuotaUntil=useApp(state=>state.prefs?.fullQuotaUntil)
+  const [,setTick]=useState(0)
+  const activeUntil=sanitizeFullQuotaUntil(rawFullQuotaUntil)
+
+  useEffect(()=>{
+    if(activeUntil===undefined)return
+    const delay=Math.min(60_000,Math.max(250,activeUntil-Date.now()+50))
+    const timer=window.setTimeout(()=>setTick(n=>n+1),delay)
+    return ()=>window.clearTimeout(timer)
+  },[activeUntil])
+
+  const until=activeUntil===undefined?'':`${t('jusqu’à','until')} ${clockTime(Math.round(activeUntil/1000))}`
   const title=collapsed?t(`Afficher les ${accounts.length} comptes`,`Show ${accounts.length} accounts`):t('Replier les comptes','Collapse accounts')
   return <section className="sidebar-accounts">
     <button type="button" className="accounts-head" aria-expanded={!collapsed} aria-controls="sidebar-account-details" title={title} onClick={()=>void setSidebarAccountsCollapsed(!collapsed)}>
-      <IconUsers width={14} height={14} aria-hidden="true"/><span>{t('Comptes')}</span><ResetGiftSummary/><span className="accounts-count" aria-hidden="true">{accounts.length}</span><IconChevronDown className="accounts-chevron" width={13} height={13} aria-hidden="true"/>
+      <IconUsers width={14} height={14} aria-hidden="true"/><span>{t('Comptes')}</span>{collapsed && until && <span className="accounts-full-quota-on" title={`${t('Utiliser tout le quota','Use full quota')} ${until}`}><span aria-hidden="true">{`100 % · ${until.slice(-5)}`}</span><span className="visually-hidden">{`${t('Utiliser tout le quota','Use full quota')} ${until}`}</span></span>}<ResetGiftSummary/><span className="accounts-count" aria-hidden="true">{accounts.length}</span><IconChevronDown className="accounts-chevron" width={13} height={13} aria-hidden="true"/>
     </button>
     <div id="sidebar-account-details" hidden={collapsed}>
+      {accounts.length>0 && (
+        <ToggleRow small rowClassName="accounts-full-quota" checked={activeUntil!==undefined} onChange={value=>void setFullQuota(value)}>
+          <span className="accounts-full-quota-copy">
+            <span>{t('Utiliser tout le quota','Use full quota')}</span>
+            {until && <span className="accounts-full-quota-until muted small">{until}</span>}
+          </span>
+        </ToggleRow>
+      )}
       <button type="button" className="accounts-button" aria-label={t('Gérer les comptes','Manage accounts')} title={t('Gérer les comptes','Manage accounts')} onClick={()=>openAccounts(true)}>
         {accounts.map(account=><AccountLine key={account.id} account={account}/>)}
         {!accounts.length && <span className="muted small">{t('Ajouter un compte','Add an account')}</span>}

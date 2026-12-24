@@ -1,6 +1,6 @@
 // Drives the real built app in a throwaway home: sends a message, reads the streamed reply, writes while a long command
-// runs, answers a question from
-// the Activity panel, opens a group, types a login an agent asked for, changes a setting and looks at the Load Manager
+// runs, answers a question from the Activity panel, opens a group, types a login an agent asked for, keeps a
+// conversation in quick access, reads the routines, changes a setting and looks at the Load Manager
 // while heavy commands run. A scripted engine stands in for Claude Code and a script for the remote machines, so nothing
 // is signed in, sent or billed. It opens windows, so it only runs on a build machine:
 //   npx electron-vite build && CI=1 npx electron scripts/smoke.cjs
@@ -162,6 +162,9 @@ esac
       loadManager: { connector: machines, allowedProjects: [{ folder: realpathSync(work), origin: null }] } }
   }))
 
+  // Never due during the run: three days from now, armed now.
+  writeFileSync(join(data, 'routines.json'), JSON.stringify({ routines: [{ id: 'weekly', name: 'Weekly backup check', targetId: LEAD, prompt: 'Check the backup.', cron: `10 3 * * ${(new Date().getDay() + 3) % 7}`, enabled: true, after: now, rank: 0, runs: [] }] }))
+
   const steps = [], rendererErrors = []
   let win, shots = 0
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -263,7 +266,20 @@ esac
       const readable = files.filter((file) => readFileSync(file).includes(SECRET))
       if (readable.length) throw Error(`The password is readable in ${readable.join(', ')}`)
     })
+    await step('a conversation stays in quick access', async () => {
+      await click('the grouped conversation', `document.querySelector('.row[data-session-id="${WORKER}"]')`)
+      await until('the grouped conversation opened', `!!document.querySelector('.row.active[data-session-id="${WORKER}"]')`)
+      await js(`(() => { const row = document.querySelector('.row[data-session-id="${LEAD}"]'), box = row.getBoundingClientRect(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.x + 40, clientY: box.y + 10 })) })()`)
+      await click('Add to quick access', byText('[role="menuitem"]', 'Add to quick access'))
+      await click('its button', byText('.sidebar-shortcuts button', 'Organizer'))
+      await until('the conversation opened', `!!document.querySelector('.row.active[data-session-id="${LEAD}"]') && document.querySelector('.shortcut-conversation').getAttribute('aria-current') === 'page'`)
+    })
+    await step('the routines and their state', async () => {
+      await click('Routines', byText('.sidebar-shortcuts button', 'Routines'))
+      await until('the routine and its state', `['Weekly backup check', 'Not run yet'].every((text) => document.querySelector('.recurrences-modal .routines')?.innerText.includes(text))`)
+    })
     await step('change a setting', async () => {
+      await click('Close', `document.querySelector('.recurrences-modal .modal-head .icon-button')`)
       await click('Settings', `document.querySelector('.settings-button')`)
       await click('General', `document.querySelector('[data-settings-tab="general"]')`)
       const toggle = `${byText('label.toggle-row', 'Only what matters')}?.querySelector('input')`

@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest'
-import {activeAccountCounts,sharedQuota,modelQuota,conversationQuota,routeProviderAccount,accountReserveState,accountUnblockAtMs,providerReserveStatus} from '../src/shared/quota'
+import {activeAccountCounts,FIVE_HOUR_RESERVE_PERCENT,FULL_QUOTA_MAX_MS,isFullQuotaActive,OTHER_WINDOW_RESERVE_PERCENT,sanitizeFullQuotaUntil,sharedQuota,modelQuota,conversationQuota,routeProviderAccount,accountReserveState,accountUnblockAtMs,providerReserveStatus} from '../src/shared/quota'
 import {codexUsage} from '../src/main/codexAccounts'
 import type {Account} from '../src/shared/types'
 
@@ -204,5 +204,43 @@ describe('shared account and model quotas',()=>{
       's1'
     )
     expect([...counts.entries()]).toEqual([['cur',1]])
+  })
+  it('validates fullQuotaUntil (<= 24 h, missing/damaged/past = off), keeps 90/95 margins, prefers under-margin then in-margin up to 100%, and excludes paid overage',()=>{
+    const t0=Date.parse('2026-12-24T12:00:00.000Z')
+    const sec=(ms:number)=>Math.round(ms/1000)
+    expect([FIVE_HOUR_RESERVE_PERCENT,OTHER_WINDOW_RESERVE_PERCENT]).toEqual([90,95])
+    for(const off of [undefined,null,0,-1,Number.NaN,Number.POSITIVE_INFINITY,'tomorrow',{},t0-1,t0]){
+      expect(sanitizeFullQuotaUntil(off,t0)).toBeUndefined()
+      expect(isFullQuotaActive({fullQuotaUntil:off},t0)).toBe(false)
+    }
+    expect(sanitizeFullQuotaUntil(t0+3_600_000,t0)).toBe(t0+3_600_000)
+    expect(sanitizeFullQuotaUntil(t0+99*3_600_000,t0)).toBe(t0+FULL_QUOTA_MAX_MS)
+    expect(isFullQuotaActive({fullQuotaUntil:t0+1},t0)).toBe(true)
+
+    const mk=(id:string,usage:Account['usage'],provider:'claude'|'antigravity'='claude'):Account=>({
+      ...a,id,label:id,provider,models:[{value:'opus',label:'Opus',resolvedModel:'claude-opus-5-6'},{value:'gemini-pro',label:'Gemini'}],usage
+    })
+    const underMargin=mk('under',{status:'allowed',updatedAt:t0,fiveHour:{utilization:.80,resetsAt:sec(t0+7_200_000)}})
+    const inMargin=mk('margin',{status:'allowed',updatedAt:t0,fiveHour:{utilization:.94,resetsAt:sec(t0+3_600_000)},sevenDay:{utilization:.98,resetsAt:sec(t0+86_400_000)}})
+    const unknown=mk('cold',undefined)
+    const paidOverage=mk('paid',{status:'rejected',isUsingOverage:true,resetsAt:sec(t0+5_400_000),updatedAt:t0,fiveHour:{utilization:1,resetsAt:sec(t0+5_400_000)}})
+    const hardFull=mk('full',{status:'rejected',resetsAt:sec(t0+9_000_000),updatedAt:t0,fiveHour:{utilization:1,resetsAt:sec(t0+9_000_000)}})
+
+    // Full quota on: prefers under_reserve first, then unknown, then reserve up to 100%, and never paid overage or blocked.
+    expect(providerReserveStatus([inMargin,underMargin,paidOverage],'claude','opus',{now:t0,fullQuota:true}).available?.account.id).toBe('under')
+    expect(providerReserveStatus([inMargin,paidOverage,hardFull],'claude','opus',{now:t0,fullQuota:false}).allConstrained).toBe(true)
+    expect(providerReserveStatus([inMargin,paidOverage,hardFull],'claude','opus',{now:t0,fullQuota:true}).available?.account.id).toBe('margin')
+    expect(providerReserveStatus([unknown],'claude','opus',{now:t0,fullQuota:true}).available?.tier).toBe('unknown')
+    const exhaustedStatus=providerReserveStatus([paidOverage,hardFull],'claude','opus',{now:t0,fullQuota:true})
+    expect(exhaustedStatus.available).toBeUndefined()
+    expect(exhaustedStatus.allConstrained).toBe(true)
+    expect(exhaustedStatus.nextResetAtMs).toBe(sec(t0+5_400_000)*1000)
+
+    // Google follows the same full-quota routing and 100% unblock calculation.
+    const gMargin=mk('g-margin',{status:'observed',updatedAt:t0,fiveHour:{utilization:.96,resetsAt:sec(t0+3_600_000)},sevenDay:{utilization:.97,resetsAt:sec(t0+300_000_000)}},'antigravity')
+    const gFull5h=mk('g-full',{status:'rejected',resetsAt:sec(t0+3_600_000),updatedAt:t0,fiveHour:{utilization:1,resetsAt:sec(t0+3_600_000)},sevenDay:{utilization:.97,resetsAt:sec(t0+300_000_000)}},'antigravity')
+    expect(providerReserveStatus([gMargin],'antigravity','gemini-pro',{now:t0,fullQuota:false}).allConstrained).toBe(true)
+    expect(providerReserveStatus([gMargin],'antigravity','gemini-pro',{now:t0,fullQuota:true}).available?.account.id).toBe('g-margin')
+    expect(accountUnblockAtMs(gFull5h,'gemini-pro',t0,true)).toBe(sec(t0+3_600_000)*1000)
   })
 })

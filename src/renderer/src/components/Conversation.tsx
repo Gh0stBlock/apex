@@ -6,7 +6,7 @@ import { EXPERIENTIAL_CONSOLE } from '../../../shared/experiential'
 import { knownFileIndex, knownMediaPaths } from '../../../shared/knownFiles'
 import { isModuleEnabled } from '../../../shared/modules'
 import { conversationTurns, deferredUserTurn, stabilizeTurns, type ConversationTurn } from '../../../shared/process'
-import { accountReserveState, supportsAutoRouting } from '../../../shared/quota'
+import { accountReserveState, isFullQuotaActive, supportsAutoRouting } from '../../../shared/quota'
 import { isApiAccount, providerOf, PROVIDER_NAMES, type Account, type LimitInfo, type SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { api, cancelLimitPause, continueOn, dismissActionError, dismissSearchJump, forkSession, loadEarlier, openAccounts, overrideReserve, refreshConversation, updateSession, useApp } from '../store'
@@ -38,6 +38,7 @@ import './jarvis.css'
 
 function LimitBanner({ sessionId, limit, accounts }: { sessionId: string; limit: LimitInfo; accounts: Account[] }) {
   const { t } = useI18n()
+  const fullQuota = useApp(st => isFullQuotaActive(st.prefs))
   const from = accounts.find(a => a.id === limit.accountId)
   const targetModel = limit.model ?? 'default'
   const others = accounts.filter(a => {
@@ -45,7 +46,7 @@ function LimitBanner({ sessionId, limit, accounts }: { sessionId: string; limit:
     const p = providerOf(a)
     if (!supportsAutoRouting(p)) return true
     const tier = accountReserveState(a, targetModel).tier
-    return tier === 'under_reserve' || tier === 'unknown'
+    return tier === 'under_reserve' || tier === 'unknown' || (fullQuota && tier === 'reserve')
   })
   const resets = limit.resumeAt ?? limitResetsAt(from) ?? limit.resetsAt
   const heading = limit.reserve
@@ -166,7 +167,8 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
   const prevTurns = useRef<ConversationTurn[]>([])
   const working = status === 'running' || status === 'starting' || status === 'waiting'
   const turns = useMemo(() => (prevTurns.current = stabilizeTurns(prevTurns.current, conversationTurns(conv?.items ?? [], working))), [conv?.items, working])
-  const account = resolveDisplayAccount(accounts, summary, working || !!background?.count)
+  const fullQuota = useApp(st => isFullQuotaActive(st.prefs))
+  const account = resolveDisplayAccount(accounts, summary, working || !!background?.count, undefined, fullQuota)
   const loadEarlierPage = useCallback(() => loadEarlier(sessionId), [sessionId])
   const scroll = useConversationScroll(sessionId, !!conv && (conv.loaded || conv.items.length > 0), [conv?.items, conv?.draft, conv?.pending, conv?.limit, status, sendingItems], {
     hasMore: !!conv?.history.hasMore, loading: !!conv?.loading, auto: !conv?.loadError && !jump?.pending, load: loadEarlierPage

@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { accountMode, accountModel, defaultAccountMode, permissionModesFor } from '../../../shared/accountModels'
-import { activeAccountCountsKey, loadManagerEnabled, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
+import { activeAccountCountsKey, isFullQuotaActive, loadManagerEnabled, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
 import { EFFORTS, isApiAccount, PERMISSION_MODES, providerOf, type AccountRouting, type Effort, type PermissionMode, type SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useApp } from '../store'
@@ -36,8 +36,9 @@ export function AgentChatPickers({ session, busy = false, onChange }: { session?
   const rawProvider = session?.provider ?? providerOf(rawAccount)
   const accountRouting: AccountRouting = ((session ? session.accountRouting : (supportsAutoRouting(rawProvider) ? 'auto' : 'manual')) === 'auto') && supportsAutoRouting(rawProvider) ? 'auto' : 'manual'
   const model = session?.model ?? accountModel(rawAccount, prefs?.defaultModel)
+  const fullQuota = isFullQuotaActive(prefs)
   const activeRoute = accountRouting === 'auto' && supportsAutoRouting(rawProvider)
-    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active: activeAccounts, stayOnPreferred: !!session })
+    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active: activeAccounts, stayOnPreferred: !!session, fullQuota })
     : undefined
   const account = accountRouting === 'auto' && (!session || !busy) ? activeRoute?.account ?? rawAccount : rawAccount
   const accountId = account?.id ?? rawAccountId
@@ -52,8 +53,8 @@ export function AgentChatPickers({ session, busy = false, onChange }: { session?
 
   const modelOptions = useMemo(() => buildModelOptions(account, model, prefs?.defaultModel, t), [account, model, language, prefs?.defaultModel])
   const { accountOptions, resolveAccountPick } = useMemo(
-    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs?.defaultModel, hasSession: !!session, busy, google, accountRouting, detailed: false, badgeSize: 15, active: activeAccounts, t }),
-    [accounts, rawProvider, rawAccountId, model, prefs?.defaultModel, session, busy, google, accountRouting, activeAccounts, language]
+    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs?.defaultModel, hasSession: !!session, busy, google, accountRouting, detailed: false, badgeSize: 15, active: activeAccounts, fullQuota, t }),
+    [accounts, rawProvider, rawAccountId, model, prefs?.defaultModel, session, busy, google, accountRouting, activeAccounts, fullQuota, language]
   )
   if (!accounts.length) return null
 

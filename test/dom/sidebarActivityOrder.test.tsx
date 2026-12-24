@@ -6,13 +6,13 @@ import type {SessionSummary} from '../../src/shared/types'
 import {Sidebar} from '../../src/renderer/src/components/Sidebar'
 import {spendingWeek} from '../../src/shared/apiSpending'
 
-const mocks=vi.hoisted(()=>({state:{} as any,move:vi.fn(),select:vi.fn(),setUnread:vi.fn(),setPrefs:vi.fn(),resume:vi.fn(),update:vi.fn(),expand:vi.fn(),rendered:[] as string[]}))
+const mocks=vi.hoisted(()=>({state:{} as any,move:vi.fn(),select:vi.fn(),setUnread:vi.fn(),setPrefs:vi.fn(),resume:vi.fn(),update:vi.fn(),expand:vi.fn(),toast:vi.fn(),rendered:[] as string[]}))
 vi.mock('../../src/renderer/src/store',()=>({
   useApp:(select:any)=>select(mocks.state),getState:()=>mocks.state,select:mocks.select,
   api:{resumeInterrupted:mocks.resume,setPrefs:mocks.setPrefs,moveConversation:mocks.move,setUnread:mocks.setUnread,pullRequests:async()=>({pullRequests:[],unavailable:0})},
   forkSession:vi.fn(),newSession:vi.fn(),newProjectConversation:vi.fn(),openConversations:vi.fn(),openProjects:vi.fn(),openAccounts:vi.fn(),openActivity:vi.fn(),placeConversation:vi.fn(),
   setCategoryCollapsed:(id:string,value:boolean)=>{const prefs=mocks.state.prefs;prefs.collapsedCategories={...prefs.collapsedCategories,[id]:value}},
-  setOrganizerExpanded:mocks.expand,setSearch:vi.fn(),toast:vi.fn(),toggleArchived:vi.fn(),updateSession:mocks.update
+  setOrganizerExpanded:mocks.expand,setPinnedCollapsed:(value:boolean)=>{mocks.state.prefs={...mocks.state.prefs,pinnedCollapsed:value}},setSearch:vi.fn(),toast:mocks.toast,toggleArchived:vi.fn(),updateSession:mocks.update
 }))
 vi.mock('../../src/renderer/src/i18n',()=>({useI18n:()=>({language:'en',t:(fr:string,en?:string)=>en ?? fr}),translate:(text:string)=>text}))
 vi.mock('../../src/renderer/src/components/TestWallet',()=>({TestWallet:()=>null}))
@@ -183,12 +183,52 @@ it('pins Tools shortcuts in selection order and moves them with Option and an ar
   const click=async(label:string)=>{
     await act(async()=>dom.host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click());await render()
   }
-  await click('Pin Artifacts');await click('Pin Scheduled tasks')
-  expect(pins()).toEqual(['Artifacts','Scheduled tasks'])
+  await click('Pin Artifacts');await click('Pin Routines')
+  expect(pins()).toEqual(['Artifacts','Routines'])
   await act(async()=>dom.host.querySelector('.sidebar-shortcuts button')!.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',altKey:true,bubbles:true})))
-  await render();expect(pins()).toEqual(['Scheduled tasks','Artifacts'])
-  await click('Unpin Scheduled tasks');await click('Unpin Artifacts')
+  await render();expect(pins()).toEqual(['Routines','Artifacts'])
+  await click('Unpin Routines');await click('Unpin Artifacts')
   expect(dom.host.querySelector('.sidebar-shortcuts')).toBeNull()
+})
+
+const item=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(button=>button.textContent?.trim()===label)
+const quick=()=>[...dom.host.querySelectorAll('.sidebar-shortcuts button')].map(button=>button.getAttribute('aria-label'))
+it('keeps chosen conversations in quick access with their live state, up to a few, and lets go of removed ones',async()=>{
+  mocks.setPrefs.mockImplementation(async patch=>Object.assign(mocks.state.prefs,patch));mocks.toast.mockReset()
+  mocks.state.sessions=[session('manager'),...['a','b','c','d'].map(id=>session(id))]
+  mocks.state.prefs.sidebarShortcuts=['conversation:gone','artifacts']
+  await render();expect(quick()).toEqual(['Artifacts'])
+  const choose=async(id:string,label:string)=>{
+    await act(async()=>dom.host.querySelector<HTMLButtonElement>(`[data-session-id="${id}"] .row-more`)!.click())
+    await act(async()=>item(label)!.click());await render()
+  }
+  await choose('manager','Add to quick access')
+  expect(mocks.state.prefs.sidebarShortcuts).toEqual(['conversation:manager','artifacts']);expect(quick()).toEqual(['manager','Artifacts'])
+  mocks.state.statuses={manager:'waiting'};await render();expect(quick()[0]).toBe('manager · Action needed')
+  mocks.state.statuses={manager:'running'};await render();expect(quick()[0]).toBe('manager · Responding')
+  mocks.state.statuses={};mocks.state.unread={manager:true};await render();expect(quick()[0]).toBe('manager · New reply')
+  const button=dom.host.querySelector<HTMLButtonElement>('.shortcut-conversation')!
+  await act(async()=>button.click());expect(mocks.select).toHaveBeenCalledWith('manager')
+  for(const id of ['a','b','c'])await choose(id,'Add to quick access')
+  await choose('d','Add to quick access')
+  expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('Quick access holds 4 conversations at most. Remove one first.')
+  expect(quick()).toEqual(['manager · New reply','a','b','c','Artifacts'])
+  await act(async()=>dom.host.querySelector('.shortcut-conversation')!.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true})))
+  await act(async()=>item('Remove from quick access')!.click());await render()
+  expect(quick()).toEqual(['a','b','c','Artifacts'])
+})
+it('folds the pinned section to one line that still says what needs the user',async()=>{
+  mocks.state.sessions=[session('pin-a',{pinned:true}),session('pin-b',{pinned:true}),session('child',{coordinatorId:'pin-b'}),session('other')]
+  await render();expect(rows('.pinned-group')).toEqual(['pin-a','pin-b'])
+  const toggle=()=>dom.host.querySelector<HTMLButtonElement>('.pinned-toggle')!
+  expect(toggle().textContent).toBe('Pinned conversations2');expect(toggle().getAttribute('aria-expanded')).toBe('true')
+  await act(async()=>toggle().click());await render()
+  expect(rows('.pinned-group')).toEqual([]);expect(rows()).toEqual(['other']);expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  expect(toggle().querySelector('[role="img"]')).toBeNull()
+  const signals=()=>[...toggle().querySelectorAll('[role="img"]')].map(node=>node.getAttribute('aria-label'))
+  mocks.state.unread={child:true};await render();expect(signals()).toEqual(['New reply'])
+  mocks.state.statuses={'pin-a':'running',child:'waiting'};await render();expect(signals()).toEqual(['Work in progress in pinned conversations','Attention needed'])
+  await act(async()=>toggle().click());await render();expect(rows('.pinned-group')).toContain('pin-a')
 })
 
 it('keeps the mark-all-seen action available to Jarvis and disabled in Tools when there is nothing to clear',async()=>{

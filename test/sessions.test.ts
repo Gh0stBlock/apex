@@ -1207,6 +1207,87 @@ describe('SessionManager', () => {
     await tick(100);expect(drafts()).toEqual([`${'x'.repeat(200)}:false`,'null:false'])
     await t.sm.shutdown();t.store.flush()
   })
+
+  it('waits for the reset with Use full quota on when every account refuses, instead of a send that could start paid extra usage', async () => {
+    const future = Math.ceil(Date.now() / 1000) + 3600
+    const pauses: any[] = []
+    ;(t.sm as any).deps.onReservePause = (input: any) => pauses.push(input)
+    t.store.patchPrefs({ fullQuotaUntil: Date.now() + 3_600_000, autoSwitch: true })
+    // Full and refused, paid extra usage not seen yet: the next message would be the one that starts it.
+    t.store.patchAccount('a', { usage: { status: 'rejected', resetsAt: future, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future } } })
+    t.store.patchAccount('b', { usage: { status: 'rejected', resetsAt: future + 600, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future + 600 } } })
+    await t.sm.update('s1', { accountId: 'a', accountRouting: 'auto' })
+    await t.sm.send('s1', 'Must wait')
+    expect(t.procs).toHaveLength(0)
+    expect(pauses).toEqual([expect.objectContaining({ id: 's1', accountId: 'a', reason: 'limit', pendingPrompt: 'Must wait', dueAt: future * 1000 })])
+    await t.sm.shutdown()
+  })
+
+  it('supports temporary Use full quota up to 100%, clears expired end times on restart, restores 90/95 when turned off mid-turn, and stops or moves on paid extra usage at 100%', async () => {
+    const future = Math.ceil(Date.now() / 1000) + 3600
+    const pauses: any[] = []
+    ;(t.sm as any).deps.onReservePause = (input: any) => pauses.push(input)
+
+    // Fresh profile: fullQuotaUntil was never saved.
+    expect(t.store.state.prefs.fullQuotaUntil).toBeUndefined()
+    t.store.state.prefs.autoSwitch = true
+    t.store.state.prefs.language = 'en'
+
+    // Expiry while closed: a past timestamp on disk loads back as undefined (off) after restart.
+    t.store.patchPrefs({ fullQuotaUntil: Date.now() + 99 * 3_600_000 })
+    expect(t.store.state.prefs.fullQuotaUntil! <= Date.now() + 24 * 3_600_000 + 5_000).toBe(true)
+    t.store.state.prefs.fullQuotaUntil = Date.now() - 5_000
+    t.store.close()
+    const { Store } = await import('../src/main/store')
+    const reopened = new Store(t.store.dir)
+    expect(reopened.state.prefs.fullQuotaUntil).toBeUndefined()
+
+    // Both accounts in 90%/95% reserve margin: turning full quota on runs past 90%/95% up to 100%.
+    t.store.patchPrefs({ fullQuotaUntil: Date.now() + 3_600_000, language: 'en', autoSwitch: true })
+    t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.93, resetsAt: future }, sevenDay: { utilization: 0.4, resetsAt: future + 86400 } } })
+    t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.96, resetsAt: future + 600 }, sevenDay: { utilization: 0.97, resetsAt: future + 86400 } } })
+    await t.sm.update('s1', { accountId: 'a', accountRouting: 'auto' })
+    await t.sm.send('s1', 'Use remaining margin')
+    expect(pauses).toHaveLength(0)
+    expect(t.procs).toHaveLength(1)
+    const proc1 = t.procs[0]
+    t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.98, resetsAt: future }, sevenDay: { utilization: 0.4, resetsAt: future + 86400 } } })
+    t.sm.onAccountUsageUpdated('a')
+    await tick(30)
+    expect(proc1.requests.some(r => r.subtype === 'interrupt')).toBe(false)
+
+    // Turned off in the middle of the turn: today's reserve cut applies again at the next quota update.
+    t.store.patchPrefs({ fullQuotaUntil: null })
+    expect(t.store.state.prefs.fullQuotaUntil).toBeUndefined()
+    t.sm.onAccountUsageUpdated('a')
+    await vi.waitFor(() => expect(proc1.requests.some(r => r.subtype === 'interrupt')).toBe(true))
+    proc1.say(ok)
+    await vi.waitFor(() => expect(pauses).toHaveLength(1))
+    expect(pauses[0]).toMatchObject({ id: 's1', provider: 'claude', accountId: 'a', reason: 'reserve' })
+
+    // Turn full quota back on: reaching 100% where paid extra usage is active moves to B's included quota, then pauses at 100% without ever staying in paid overage.
+    pauses.length = 0
+    proc1.requests.length = 0
+    t.store.patchPrefs({ fullQuotaUntil: Date.now() + 3_600_000 })
+    await t.sm.send('s1', 'Included quota only')
+    expect(proc1.sent).toEqual(['Use remaining margin', 'Included quota only'])
+    t.store.patchAccount('a', { usage: { status: 'rejected', isUsingOverage: true, resetsAt: future, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future }, sevenDay: { utilization: 0.4, resetsAt: future + 86400 } } })
+    t.sm.onAccountUsageUpdated('a')
+    await vi.waitFor(() => expect(proc1.requests.some(r => r.subtype === 'interrupt')).toBe(true))
+    proc1.say({ ...ok, is_error: true, subtype: 'error_during_execution' })
+    await vi.waitFor(() => expect(t.procs).toHaveLength(2))
+    expect(t.store.session('s1').accountId).toBe('b')
+
+    const procB = t.procs[1]
+    t.store.patchAccount('b', { usage: { status: 'rejected', isUsingOverage: true, resetsAt: future + 600, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future + 600 }, sevenDay: { utilization: 0.97, resetsAt: future + 86400 } } })
+    t.sm.onAccountUsageUpdated('b')
+    await vi.waitFor(() => expect(procB.requests.some(r => r.subtype === 'interrupt')).toBe(true))
+    procB.say(ok)
+    await vi.waitFor(() => expect(pauses).toHaveLength(1))
+    expect(pauses[0]).toMatchObject({ id: 's1', provider: 'claude', accountId: 'b', reason: 'limit', dueAt: future * 1000 })
+    expect(t.events.some(e => e.type === 'session' && e.event.type === 'items' && e.event.patches.some(p => String((p as any).text ?? '').includes('paid extra usage is not used')))).toBe(true)
+    await t.sm.shutdown()
+  })
 })
 
 describe('a conversation that stays available',()=>{

@@ -32,38 +32,44 @@ export function RoutinesList({close}: {close: () => void}) {
     try {await api.routineAction(id, action)} catch (error) {toast(error instanceof Error ? error.message : String(error))} finally {setPending('')}
   }
   const label = (health: RoutineHealth) => t(...LABELS[health])
+  // `off` covers two cases: the user switched it off, or a one-time routine has done its run.
+  const stateText = (item: RoutineView) => item.health === 'off' && item.enabled ? t('Terminée', 'Finished') : label(item.health)
   const routines = [...view.routines].sort((a, b) => ORDER[a.health] - ORDER[b.health] || (a.next ?? Infinity) - (b.next ?? Infinity))
+  const live = routines.filter(item => item.health !== 'off'), rest = routines.filter(item => item.health === 'off')
+  const running = routines.filter(item => item.health === 'running').length
   const needed = routinesNeedingUser(view), unsure = routines.filter(item => item.health === 'unsure').length, next = Math.min(...routines.map(item => item.next ?? Infinity))
   const detail = (item: RoutineView) => {
     const last = item.runs.at(-1)
     return [sessions.find(session => session.id === item.targetId)?.title, item.at === undefined ? scheduleText(item, english) : t('Une fois', 'Once'),
-      item.next && `${t('prochaine', 'next')} ${when(item.next)}`, last && !routineOpen(last) && `${t('dernière', 'last')} ${when(last.endedAt ?? last.at)}`].filter(Boolean).join(' · ')
+      item.next && `${t('prochaine', 'next')} ${when(item.next)}`, last && !routineOpen(last) && `${t('dernière', 'last')} ${when(last.endedAt ?? last.at)}`, last?.resumed && t('relancée après une coupure', 'relaunched after an interruption')].filter(Boolean).join(' · ')
   }
+  const row = (item: RoutineView) => <li key={item.id} className={item.health === 'off' ? 'off' : undefined}>
+    <span className={`dot ${item.health}`} aria-hidden="true" />
+    <div className="routines-text">
+      <span className="routines-name"><button type="button" className="activity-conversation" title={t('Ouvrir la conversation', 'Open the conversation')} onClick={() => open(item.targetId)}>{item.name}</button><span className={`routines-state ${item.health}`}>{stateText(item)}</span></span>
+      <span className="small muted">{detail(item)}</span>
+      {item.note && <span className={`small ${item.health === 'bad' ? 'routines-bad' : 'muted'}`}>{item.note}</span>}
+    </div>
+    <span className="routines-history" aria-hidden="true">{item.runs.map(run => <span key={run.at} className={`dot ${run.noVerdict ? 'unsure' : run.state === 'ko' ? 'bad' : routineOpen(run) ? 'running' : 'ok'}`} title={[when(run.at), run.note].filter(Boolean).join(' · ')} />)}</span>
+    <button type="button" className="btn small" disabled={pending === item.id || item.health === 'running'} onClick={() => void act(item.id, 'run')}>{t('Lancer', 'Run now')}</button>
+    <input type="checkbox" role="switch" className="switch-input switch-sm" checked={item.enabled} disabled={pending === item.id} aria-label={t(`Activer ${item.name}`, `Turn on ${item.name}`)} onChange={event => void act(item.id, event.target.checked ? 'on' : 'off')} />
+  </li>
   const named = new Map(view.names?.map(item => [item.label, item])), elsewhere = (view.names ?? []).filter(item => item.when && !services.some(service => service.label === item.label))
   if (!routines.length && !view.launch.length && !view.problem && !services.length && !elsewhere.length)
     return <div className="recurrences-empty">{t('Aucune routine. Demande à un agent, par exemple : « tous les jours à 16:30, vérifie… ».', 'No routines. Ask an agent, for example: “every day at 16:30, check…”.')}</div>
   return <div className="routines">
     <p className="routines-summary" role="status"><span className={`dot ${needed ? 'bad' : unsure ? 'unsure' : 'ok'}`} aria-hidden="true" />
       <strong>{needed ? t(`${needed} à vérifier`, `${needed} need${needed === 1 ? 's' : ''} you`) : unsure ? t(`${unsure} sans verdict`, `${unsure} without a verdict`) : t('Tout va bien', 'All good')}</strong>
-      <span className="muted">{[routines.length && `${routines.length} routine${routines.length > 1 ? 's' : ''}`, Number.isFinite(next) && `${t('prochaine', 'next')} ${when(next)}`].filter(Boolean).join(' · ')}</span></p>
+      <span className="muted">{[live.length && t(`${live.length} routine${live.length > 1 ? 's' : ''} active${live.length > 1 ? 's' : ''}`, `${live.length} active routine${live.length > 1 ? 's' : ''}`), running && t(`${running} en cours`, `${running} running`), Number.isFinite(next) && `${t('prochaine', 'next')} ${when(next)}`].filter(Boolean).join(' · ')}</span></p>
     {view.problem && <div role="alert" className="notice error">{view.problem}</div>}
-    {routines.length > 0 && <ul className="routines-rows">{routines.map(item => <li key={item.id} className={item.enabled ? undefined : 'off'}>
-      <span className={`dot ${item.health}`} role="img" aria-label={label(item.health)} title={label(item.health)} />
-      <div className="routines-text">
-        <button type="button" className="activity-conversation" title={t('Ouvrir la conversation', 'Open the conversation')} onClick={() => open(item.targetId)}>{item.name}</button>
-        <span className="small muted">{detail(item)}</span>
-        {(item.note || item.health === 'running') && <span className={`small ${item.health === 'bad' ? 'routines-bad' : 'muted'}`}>{item.note ?? label('running')}</span>}
-      </div>
-      <span className="routines-history" aria-hidden="true">{item.runs.map(run => <span key={run.at} className={`dot ${run.noVerdict ? 'unsure' : run.state === 'ko' ? 'bad' : routineOpen(run) ? 'running' : 'ok'}`} title={[when(run.at), run.note].filter(Boolean).join(' · ')} />)}</span>
-      <button type="button" className="btn small" disabled={pending === item.id || item.health === 'running'} onClick={() => void act(item.id, 'run')}>{t('Lancer', 'Run now')}</button>
-      <input type="checkbox" role="switch" className="switch-input switch-sm" checked={item.enabled} disabled={pending === item.id} aria-label={t(`Activer ${item.name}`, `Turn on ${item.name}`)} onChange={event => void act(item.id, event.target.checked ? 'on' : 'off')} />
-    </li>)}</ul>}
+    {live.length > 0 && <ul className="routines-rows">{live.map(row)}</ul>}
     {view.launch.length > 0 && <section><h3>{t('À chaque ouverture d’Apex', 'Every time Apex opens')}</h3>
       <ul className="routines-rows">{view.launch.map(item => <li key={item.id}>
         <span className={`dot ${item.health}`} role="img" aria-label={label(item.health)} />
         <div className="routines-text"><button type="button" className="activity-conversation" onClick={() => open(item.id)}>{item.title}</button>
           <span className={`small ${item.note ? 'routines-bad' : 'muted'}`}>{item.note ?? (item.at ? `${t('relancée', 'relaunched')} ${when(item.at)}` : label('new'))}</span></div>
       </li>)}</ul></section>}
+    {rest.length > 0 && <details><summary>{t(`Terminées ou désactivées (${rest.length})`, `Finished or off (${rest.length})`)}</summary><ul className="routines-rows">{rest.map(row)}</ul></details>}
     {services.length + elsewhere.length > 0 && <details open><summary>{t(`Hors d’Apex (${services.length + elsewhere.length}), lancés par macOS ou un serveur`, `Outside Apex (${services.length + elsewhere.length}), run by macOS or a server`)}</summary>
       <ul className="routines-rows">{services.map(item => <li key={item.label} className={item.health === 'off' ? 'off' : undefined}>
         <span className={`dot ${item.health === 'bad' ? 'unsure' : item.health}`} role="img" aria-label={item.health === 'off' ? label('off') : item.note ?? 'OK'} />

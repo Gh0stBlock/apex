@@ -10,7 +10,7 @@ import { DEFAULT_EFFORT,isApiAccount, providerOf, PROVIDER_LABELS, type Account,
 import {buildIndex,applyPatches} from '../shared/transcript'
 import {mergeTimelineTail} from '../shared/timeline'
 import {accountModel,accountMode,capPermissionMode,defaultAccountMode,modelEffort} from '../shared/accountModels'
-import {accountReserveState,providerReserveStatus,routeProviderAccount,supportsAutoRouting,type AccountRouteCandidate,type ProviderReserveStatus} from '../shared/quota'
+import {accountReserveState,isFullQuotaActive,providerReserveStatus,routeProviderAccount,supportsAutoRouting,type AccountRouteCandidate,type ProviderReserveStatus} from '../shared/quota'
 import type { Accounts } from './accounts'
 import type { Catalog } from './catalog'
 import type { CodexSessions } from './codexSessions'
@@ -24,9 +24,7 @@ import {validateMessageFiles,type MessageFile,type LocalMessageFile} from '../sh
 import {historyLimit,MAX_HISTORY_ITEMS,type ConversationOpenOptions} from '../shared/history'
 import type { ConversationMailbox } from './conversationMailbox'
 import {automaticTitle} from '../shared/titles'
-import {Interruptions,newConversationId,pauseWindow,reservePauseNotice} from './engineRuntime'
-
-const GOOGLE_RESERVE_ATTACHMENTS = 'Tous les comptes Google sont dans leur marge de réserve (90 % / 95 %). Retire les pièces jointes pour mettre l’envoi en pause automatique, ou choisis un compte manuellement.'
+import {fullQuotaOverageNotice,Interruptions,newConversationId,pauseWindow,reserveAttachmentsError,reservePauseNotice} from './engineRuntime'
 
 interface Deps {
   store: Store
@@ -211,8 +209,9 @@ export class Engines {
       const p = providerOf(a)
       if (supportsAutoRouting(p)) {
         const active = this.deps.activeAccounts?.()
-        const pool = providerReserveStatus(this.deps.accounts.list(), p, input.model, { preferredId: a.id, active })
-        const routed = pool.available ?? routeProviderAccount(this.deps.accounts.list(), p, input.model, { preferredId: a.id, includeBlocked: true, active })
+        const fullQuota = this.fullQuota()
+        const pool = providerReserveStatus(this.deps.accounts.list(), p, input.model, { preferredId: a.id, active, fullQuota })
+        const routed = pool.available ?? routeProviderAccount(this.deps.accounts.list(), p, input.model, { preferredId: a.id, includeBlocked: true, active, fullQuota })
         if (routed) {
           a = routed.account
           input = { ...input, accountId: a.id, accountRouting: 'auto' }
@@ -224,12 +223,13 @@ export class Engines {
     if (providerOf(a) === 'antigravity') {
       if (!this.deps.antigravity) throw new Error('Moteur Antigravity indisponible.')
       const canAuto = input.accountRouting === 'auto' || (input.accountRouting !== 'manual' && this.deps.store.state.prefs.autoSwitch)
+      const fullQuota = this.fullQuota()
       const reserve = canAuto && this.deps.onReservePause ? this.googleReserve(a, input.model, input.accountRouting) : undefined
-      if (reserve?.pool.allConstrained && reserve.state.tier !== 'overage') {
+      if (reserve?.pool.allConstrained && (fullQuota || reserve.state.tier !== 'overage')) {
         if (!isAbsolute(input.cwd) || !statSync(input.cwd, { throwIfNoEntry: false })?.isDirectory()) {
           throw new Error('Choisis un dossier de travail existant.')
         }
-        if (images.length || files.length) throw new Error(GOOGLE_RESERVE_ATTACHMENTS)
+        if (images.length || files.length) throw new Error(reserveAttachmentsError('Google', fullQuota, this.lang()))
         const id = newConversationId(input.id, id => !!this.deps.store.state.sessions[id])
         const now = Date.now()
         this.deps.store.patchSession(id, {
@@ -242,7 +242,7 @@ export class Engines {
           coordinatorId: input.coordinatorId, firstPrompt: text.slice(0, 500)
         })
         this.deps.store.rememberCwd(input.cwd)
-        this.pauseGoogleSend(id, a.id, input.model, text, reserve)
+        this.pauseGoogleSend(id, a, input.model, text, reserve, fullQuota)
         return Promise.resolve(id)
       }
       return this.deps.antigravity.startSession(input,text,images,files,valid,messageId)
@@ -286,14 +286,15 @@ export class Engines {
       const currentAccount = current?.accountId ? this.deps.accounts.get(current.accountId) : undefined
       if (current && currentAccount) {
         const model = current.model ?? ''
+        const fullQuota = this.fullQuota()
         const reserve = this.googleReserve(currentAccount, model, routing, id)
         if (reserve?.pool.available) {
           if (reserve.pool.available.account.id !== current.accountId) {
             await this.update(id, { accountId: reserve.pool.available.account.id, ...(routing === 'auto' ? { accountRouting: 'auto' } : {}) }, true, valid, true)
           }
-        } else if (reserve?.pool.allConstrained && reserve.state.tier !== 'overage' && this.deps.onReservePause) {
-          if (images.length || files.length) throw new Error(GOOGLE_RESERVE_ATTACHMENTS)
-          this.pauseGoogleSend(id, currentAccount.id, model, text, reserve)
+        } else if (reserve?.pool.allConstrained && (fullQuota || reserve.state.tier !== 'overage') && this.deps.onReservePause) {
+          if (images.length || files.length) throw new Error(reserveAttachmentsError('Google', fullQuota, this.lang()))
+          this.pauseGoogleSend(id, currentAccount, model, text, reserve, fullQuota)
           return
         }
       }
@@ -319,11 +320,15 @@ export class Engines {
     return this.interruptions.run(id,scope,()=>this.provider(id)==='antigravity' && this.deps.antigravity?this.deps.antigravity.interrupt(id,scope):this.provider(id)==='codex'?this.deps.codex.interrupt(id):this.deps.claude.interrupt(id,scope))
   }
 
+  private fullQuota():boolean {return isFullQuotaActive(this.deps.store.state.prefs)}
+  private lang():'fr'|'en' {return this.deps.store.state.prefs.language==='en'?'en':'fr'}
+
   /** When a Google account routes automatically or reached its reserve: the pool its conversation may move to. */
   private googleReserve(account:Account,model:string,routing:AccountRouting|undefined,excludeId?:string):{state:AccountRouteCandidate;pool:ProviderReserveStatus}|undefined {
+    const fullQuota=this.fullQuota()
     const state=accountReserveState(account,model)
-    if(routing!=='auto' && state.tier!=='reserve' && state.tier!=='blocked')return undefined
-    return {state,pool:providerReserveStatus(this.deps.accounts.list(),'antigravity',model,{preferredId:account.id,active:this.deps.activeAccounts?.(excludeId),stayOnPreferred:!!excludeId})}
+    if(routing!=='auto' && state.tier!=='reserve' && state.tier!=='blocked' && !(fullQuota && state.tier==='overage'))return undefined
+    return {state,pool:providerReserveStatus(this.deps.accounts.list(),'antigravity',model,{preferredId:account.id,active:this.deps.activeAccounts?.(excludeId),stayOnPreferred:!!excludeId,fullQuota})}
   }
 
   /** A send now would only be parked until the quota reserve reopens. Same rule as the two sends that park (here and in sessions.ts). */
@@ -332,19 +337,22 @@ export class Engines {
     if(!summary || !account || !supportsAutoRouting(provider))return false
     const routing=this.deps.store.session(id).accountRouting,model=summary.model ?? ''
     if(routing==='manual' || (routing!=='auto' && !this.deps.store.state.prefs.autoSwitch))return false
+    const fullQuota=isFullQuotaActive(this.deps.store.state.prefs)
     const {tier}=accountReserveState(account,model)
-    if(tier==='overage' || (routing!=='auto' && tier!=='reserve' && tier!=='blocked'))return false
-    const pool=providerReserveStatus(this.deps.accounts.list(),provider,model,{preferredId:account.id,active:this.deps.activeAccounts?.(id),stayOnPreferred:true})
+    if((!fullQuota && tier==='overage') || (routing!=='auto' && tier!=='reserve' && tier!=='blocked' && !(fullQuota && tier==='overage')))return false
+    const pool=providerReserveStatus(this.deps.accounts.list(),provider,model,{preferredId:account.id,active:this.deps.activeAccounts?.(id),stayOnPreferred:true,fullQuota})
     return !pool.available && pool.allConstrained
   }
 
-  /** Every Google account is in its reserve: the send waits, and resumes by itself once credits reopen. */
-  private pauseGoogleSend(id:string,accountId:string,model:string,text:string,{state,pool}:{state:AccountRouteCandidate;pool:ProviderReserveStatus}):void {
+  /** Every Google account is in its reserve (or reached 100 % of included quota): the send waits, and resumes by itself once credits reopen. */
+  private pauseGoogleSend(id:string,account:Account,model:string,text:string,{state,pool}:{state:AccountRouteCandidate;pool:ProviderReserveStatus},fullQuota=false):void {
     const window=pool.reserveWindow ?? state.reserveWindow
-    const notice:ItemPatch={id:`n-${randomUUID()}`,kind:'notice',tone:'info',text:reservePauseNotice(window)}
+    const lang=this.lang()
+    const noticeText=fullQuota?fullQuotaOverageNotice(account.label,lang):reservePauseNotice(window,lang)
+    const notice:ItemPatch={id:`n-${randomUUID()}`,kind:'notice',tone:'info',text:noticeText}
     this.deps.journal.append(id,[notice])
     this.deps.emit({type:'session',sessionId:id,event:{type:'items',patches:[notice]}})
-    this.deps.onReservePause!({id,provider:'antigravity',accountId,model,reason:'reserve',...pauseWindow(window),pendingPrompt:text,dueAt:pool.nextResetAtMs})
+    this.deps.onReservePause!({id,provider:'antigravity',accountId:account.id,model,reason:fullQuota?'limit':'reserve',...pauseWindow(window),pendingPrompt:text,dueAt:pool.nextResetAtMs ?? state.earliestResetMs})
   }
   respond(id: string, requestId: string, decision: PermissionDecision): void { return this.engine(id).respond(id, requestId, decision) }
   /** The engine's own pending request object (read only; the iPhone checks it has not been replaced). */

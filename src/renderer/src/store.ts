@@ -18,7 +18,7 @@ import { isModuleEnabled, withModuleEnabled, type PrefModuleId } from '../../sha
 import type { LoadSettings, LoadView } from '../../shared/loadManager'
 import type { VaultRequest } from '../../shared/passwordVault'
 import type { ApexProject } from '../../shared/projects'
-import { activeAccountCounts, loadManagerEnabled, routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
+import { activeAccountCounts, FULL_QUOTA_MAX_MS, isFullQuotaActive, loadManagerEnabled, routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
 import { RECENT_CONVERSATION_DWELL_MS, recentConversationIds, rememberRecentConversation } from '../../shared/recentConversations'
 import type { RecoveryView } from '../../shared/recovery'
 import { EMPTY_ROUTINES, type RoutinesView } from '../../shared/localRoutines'
@@ -218,11 +218,11 @@ function draftActive(prefs: Prefs, sessions: SessionSummary[], statuses?: Record
   return loadManagerEnabled(prefs) ? activeAccountCounts(sessions, statuses) : undefined
 }
 
-function resolveDraftRoute(draft: NewDraft, accounts: Account[], active?: ReadonlyMap<string, number>): NewDraft {
+function resolveDraftRoute(draft: NewDraft, accounts: Account[], active?: ReadonlyMap<string, number>, fullQuota = isFullQuotaActive(state.prefs)): NewDraft {
   if (draft.accountRouting !== 'auto') return draft
   const current = accountById(accounts, draft.accountId), provider = current ? providerOf(current) : undefined
   if (!current || !provider || !supportsAutoRouting(provider)) return { ...draft, accountRouting: 'manual' }
-  const routed = routeProviderAccount(accounts, provider, draft.model, { preferredId: current.id, includeBlocked: true, active })
+  const routed = routeProviderAccount(accounts, provider, draft.model, { preferredId: current.id, includeBlocked: true, active, fullQuota })
   if (!routed || routed.account.id === draft.accountId) return draft
   const next = routed.account
   return { ...draft, accountId: next.id, effort: modelEffort(next, draft.model, draft.effort), fastMode: draft.fastMode && fastModeAvailable(next, draft.model) ? true : false }
@@ -383,8 +383,9 @@ async function doBoot(): Promise<void> {
     const defaultRouting: AccountRouting = defaultAccount && supportsAutoRouting(defaultProvider) ? 'auto' : 'manual'
     const initialModel = accountModel(defaultAccount, b.prefs.defaultModel)
     const bootActive = draftActive(b.prefs, b.sessions)
+    const bootFullQuota = isFullQuotaActive(b.prefs)
     const routed = defaultAccount && supportsAutoRouting(defaultProvider)
-      ? routeProviderAccount(b.accounts, defaultProvider, initialModel, { preferredId: defaultAccount.id, includeBlocked: true, active: bootActive })?.account ?? defaultAccount
+      ? routeProviderAccount(b.accounts, defaultProvider, initialModel, { preferredId: defaultAccount.id, includeBlocked: true, active: bootActive, fullQuota: bootFullQuota })?.account ?? defaultAccount
       : defaultAccount
     const bootModel = accountModel(routed, b.prefs.defaultModel)
     const restored = restoredNewDraft({
@@ -401,7 +402,7 @@ async function doBoot(): Promise<void> {
       accounts: b.accounts, prefs: b.prefs, sessions: b.sessions, projects: b.projects ?? [], ...sessionMaps(b.sessions),
       claudeVersion: b.claudeVersion, dataDir: b.dataDir, commonRulesPath: b.commonRulesPath ?? '',
       testWallet: b.testWallet, testWalletError: b.testWalletError,
-      newDraft: resolveDraftRoute(restored, b.accounts, bootActive), defaultCwd: b.newConversationCwd ?? null
+      newDraft: resolveDraftRoute(restored, b.accounts, bootActive, bootFullQuota), defaultCwd: b.newConversationCwd ?? null
     })
     const buffered = bootEvents
     bootEvents = []
@@ -466,6 +467,7 @@ export async function revealConversation(id: string, strict = true, foreground =
     set({ showArchived: summary.archived, search: '' })
     const folder = conversationFolder(root, state.prefs.customFolders)
     if (state.prefs.collapsedCategories?.[folder]) void setCategoryCollapsed(folder, false)
+    if (root.pinned && state.prefs.pinnedCollapsed) void setPinnedCollapsed(false)
     const parents = new Map(visible.flatMap(item => item.coordinatorId ? [[item.id, item.coordinatorId] as const] : [])), seen = new Set([id])
     for (let parent = parents.get(id); parent && !seen.has(parent) && seen.size < 16; parent = parents.get(parent)) {
       seen.add(parent)
@@ -721,6 +723,22 @@ export async function setModuleEnabled(id: PrefModuleId, value: boolean): Promis
 export function setSidebarAccountsCollapsed(value: boolean): Promise<void> {
   const prev = state.prefs.sidebarAccountsCollapsed !== false
   return optimisticPref('sidebar:accounts', p => ({ ...p, sidebarAccountsCollapsed: value }), p => ({ ...p, sidebarAccountsCollapsed: prev }), () => api.setPrefs({ sidebarAccountsCollapsed: value }))
+}
+
+export function setPinnedCollapsed(value: boolean): Promise<void> {
+  return optimisticPref('sidebar:pinned', p => ({ ...p, pinnedCollapsed: value }), p => ({ ...p, pinnedCollapsed: !value }), () => api.setPrefs({ pinnedCollapsed: value }))
+}
+
+export function setFullQuota(enabled: boolean): Promise<void> {
+  const prev = state.prefs.fullQuotaUntil
+  const next = enabled ? Date.now() + FULL_QUOTA_MAX_MS : null
+  const withUntil = (p: Prefs, until: number | null | undefined): Prefs => {
+    const copy = { ...p }
+    if (typeof until === 'number' && until > 0) copy.fullQuotaUntil = until
+    else delete copy.fullQuotaUntil
+    return copy
+  }
+  return optimisticPref('accounts:fullQuota', p => withUntil(p, next), p => withUntil(p, prev), () => api.setPrefs({ fullQuotaUntil: next }))
 }
 
 /** Manual correction of an organizer group. The main process rejects cycles and missing conversations. */

@@ -40,8 +40,28 @@ it('puts what failed first with its reason, and opens, switches off or runs a ro
   await act(async()=>second.querySelector<HTMLButtonElement>('.activity-conversation')!.click())
   expect(close).toHaveBeenCalled();expect(mocks.select).toHaveBeenCalledWith('Health-conversation')
 })
-it('counts problems on the Tools button, and shows nothing when all is well or before the first load',async()=>{
-  const badge=async(routines?:RoutinesView)=>{mocks.state={prefs:{},routines};await act(async()=>dom.root.render(<SidebarTools onSchedule={()=>{}}>{()=>null}</SidebarTools>));return dom.host.querySelector('.sidebar-tools-toggle .routines-badge')?.textContent}
+it('says the state of each routine in words, and folds away the ones that are finished or off',async()=>{
+  const run={slot:1,state:'ok' as const,at:1,endedAt:2}
+  await show({routines:[routine('Health',{runs:[{...run,resumed:true}]}),routine('Radar',{health:'running',runs:[{slot:1,state:'running',at:1}]}),routine('Fresh',{health:'new',runs:[]}),
+    routine('Once',{cron:undefined,at:1,health:'off',next:undefined}),routine('Paused',{enabled:false,health:'off',next:undefined})],launch:[]})
+  const states=(selector:string)=>[...dom.host.querySelectorAll(selector)].map(node=>node.textContent)
+  expect(states('.routines > ul .routines-name')).toEqual(['RadarRunning','HealthOK','FreshNot run yet'])
+  const folded=[...dom.host.querySelectorAll('details')].find(node=>node.textContent!.includes('Finished or off (2)'))!
+  expect(folded.open).toBe(false);expect([...folded.querySelectorAll('.routines-name')].map(node=>node.textContent)).toEqual(['OnceFinished','PausedOff'])
+  expect(dom.host.querySelector('.routines-summary')!.textContent).toContain('3 active routines · 1 running')
+  expect(dom.host.textContent).toContain('relaunched after an interruption')
+})
+it('keeps Routines in view with their state as soon as Apex runs one, without pinning it',async()=>{
+  const open=vi.fn(),shown=async(routines?:RoutinesView)=>{mocks.state={prefs:{},routines};await act(async()=>dom.root.render(<SidebarTools onSchedule={open}>{()=>null}</SidebarTools>));return [...dom.host.querySelectorAll<HTMLButtonElement>('.sidebar-shortcuts button')]}
+  expect(await shown()).toEqual([]);expect(await shown({routines:[],launch:[]})).toEqual([])
+  expect((await shown({routines:[routine('Health')],launch:[]})).map(button=>button.getAttribute('aria-label'))).toEqual(['Routines · all good'])
+  expect((await shown({routines:[routine('Health',{health:'unsure'})],launch:[]}))[0].getAttribute('aria-label')).toBe('Routines · 1 without a verdict')
+  const [button]=await shown({routines:[routine('Health',{health:'bad'}),routine('Radar',{health:'running'})],launch:[]})
+  expect(button.getAttribute('aria-label')).toBe('Routines · 1 to check · 1 running');expect(dom.host.querySelector('[aria-label="Pin Routines"]')).toBeNull()
+  await act(async()=>button.click());expect(open).toHaveBeenCalledOnce()
+})
+it('counts problems on the Routines button, and shows nothing when all is well or before the first load',async()=>{
+  const badge=async(routines?:RoutinesView)=>{mocks.state={prefs:{},routines};await act(async()=>dom.root.render(<SidebarTools onSchedule={()=>{}}>{()=>null}</SidebarTools>));return dom.host.querySelector('.sidebar-shortcuts .routines-badge')?.textContent}
   expect(await badge()).toBeUndefined();expect(await badge({routines:[routine('Health')],launch:[]})).toBeUndefined()
   expect(await badge({routines:[routine('Health',{health:'bad'}),routine('Quiet',{health:'unsure'})],launch:[],problem:'Unreadable.'})).toBe('2')
 })

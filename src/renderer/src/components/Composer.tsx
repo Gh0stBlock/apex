@@ -4,7 +4,7 @@ import { accountMode, defaultAccountMode, permissionModesFor } from '../../../sh
 import { conversationActivity } from '../../../shared/activity'
 import { ANTIGRAVITY_REMOTE } from '../../../shared/antigravity'
 import { fileSizeLabel, MAX_MESSAGE_FILES, type MessageFile } from '../../../shared/fileAttachments'
-import { activeAccountCountsKey, loadManagerEnabled, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
+import { activeAccountCountsKey, isFullQuotaActive, loadManagerEnabled, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
 import {
   EFFORTS, isApiAccount, PERMISSION_MODES, providerOf,
   type AccountRouting, type Effort, type ImageAttachment, type PermissionMode
@@ -128,8 +128,9 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   // chooses Stop local work, but they still prevent an account change until stopped or finished.
   const busy = status === 'running' || status === 'waiting' || status === 'starting'
   const localWork = !!summary && conversationActivity(summary, { status, background }).canStopLocal
+  const fullQuota = isFullQuotaActive(prefs)
   const activeRoute = accountRouting === 'auto' && supportsAutoRouting(rawProvider)
-    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active: activeAccounts, stayOnPreferred: !!sessionId })
+    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active: activeAccounts, stayOnPreferred: !!sessionId, fullQuota })
     : undefined
   const account = accountRouting === 'auto' && (!sessionId || (!busy && !localWork)) ? activeRoute?.account ?? rawAccount : rawAccount
   const pendingAutoAccount = sessionId && accountRouting === 'auto' && (busy || localWork) && activeRoute && activeRoute.tier !== 'blocked' && activeRoute.account.id !== rawAccountId
@@ -217,8 +218,8 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const ModeIcon = mode === 'plan' ? IconPen : mode === 'bypassPermissions' ? IconShieldOff : IconShield
 
   const { accountDisplayName, accountOptions, anyAccountEnabled, resolveAccountPick } = useMemo(
-    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs.defaultModel, hasSession: !!sessionId, busy, google, accountRouting, detailed: true, badgeSize: 16, active: activeAccounts, t }),
-    [accounts, rawProvider, rawAccountId, model, prefs.defaultModel, sessionId, busy, google, accountRouting, activeAccounts, language]
+    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs.defaultModel, hasSession: !!sessionId, busy, google, accountRouting, detailed: true, badgeSize: 16, active: activeAccounts, fullQuota, t }),
+    [accounts, rawProvider, rawAccountId, model, prefs.defaultModel, sessionId, busy, google, accountRouting, activeAccounts, fullQuota, language]
   )
   const cloudAction = '__google_remote__'
   const openGoogleCloud = async () => {

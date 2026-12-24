@@ -19,6 +19,7 @@ import type {TokenUsage} from '../shared/tokenUsage'
 import {automaticTitle} from '../shared/titles'
 import {savedQuotaResumes,type QuotaResume} from './quotaResumes'
 import {savedLimitPauses,type LimitPause} from './limitManager'
+import {sanitizeFullQuotaUntil} from '../shared/quota'
 import {recoveryAfterUpdate, recoveryRecords, type RecoveryAfterUpdate, type RecoveryRecord} from '../shared/recovery'
 import {planSteps,type PlanStep} from '../shared/progress'
 import {conversationOrderKey,moveConversationOrder,sanitizeConversationOrders,type DropPlacement} from '../shared/conversationOrder'
@@ -329,11 +330,15 @@ export class Store {
     prefs.conversationOrders=sanitizeConversationOrders(prefs.conversationOrders,prefs.customFolders)
     prefs.sidebarWidth=storedSidebarWidth(prefs.sidebarWidth)
     prefs.sidebarShortcuts=storedSidebarShortcuts(prefs.sidebarShortcuts)
+    if(typeof prefs.pinnedCollapsed!=='boolean')delete prefs.pinnedCollapsed
     if(typeof prefs.sidebarAccountsCollapsed!=='boolean')prefs.sidebarAccountsCollapsed=true
     prefs.expandedOrganizers=sanitizeExpandedOrganizers(prefs.expandedOrganizers)
     prefs.collapsedOrganizers=sanitizeExpandedOrganizers(prefs.collapsedOrganizers)
     prefs.expandedOrganizers=prefs.expandedOrganizers.filter(id=>!prefs.collapsedOrganizers!.includes(id))
     if(typeof prefs.fallbackToChatGPT!=='boolean') prefs.fallbackToChatGPT=false
+    const fullQuotaUntil=sanitizeFullQuotaUntil(prefs.fullQuotaUntil,this.now())
+    if(fullQuotaUntil!==undefined)prefs.fullQuotaUntil=fullQuotaUntil
+    else delete prefs.fullQuotaUntil
     if(prefs.notifications!=='all')delete prefs.notifications
     if(prefs.jarvis!==undefined) prefs.jarvis=sanitizeJarvisPrefs(prefs.jarvis)
     if ((raw.prefsVersion ?? 1) < 2) {
@@ -707,13 +712,17 @@ export class Store {
     if(customFolders!==undefined)throw Error('Utilise les actions de création, renommage ou suppression de dossier.')
     const closed=collapsedOrganizers===undefined?this.state.prefs.collapsedOrganizers:sanitizeExpandedOrganizers(collapsedOrganizers)
     const currentModules=sanitizeModules(this.state.prefs.modules)
-    this.state.prefs = { ...this.state.prefs, ...rest,
+    const nextPrefs: Prefs = { ...this.state.prefs, ...rest,
       modules:modules===undefined?currentModules:sanitizeModules(modules,currentModules),
       collapsedOrganizers:closed,
       expandedOrganizers:(expandedOrganizers===undefined?this.state.prefs.expandedOrganizers:sanitizeExpandedOrganizers(expandedOrganizers))?.filter(id=>!closed?.includes(id)),
       collapsedCategories: { ...sanitizeCollapsedCategories(this.state.prefs.collapsedCategories,this.state.prefs.customFolders), ...sanitizeCollapsedCategories(collapsedCategories,this.state.prefs.customFolders) },
       conversationOrders:conversationOrders===undefined?this.state.prefs.conversationOrders:sanitizeConversationOrders(conversationOrders,this.state.prefs.customFolders),
       sidebarWidth:sidebarWidth===undefined?this.state.prefs.sidebarWidth:storedSidebarWidth(sidebarWidth) }
+    const fullQuotaUntil=sanitizeFullQuotaUntil(nextPrefs.fullQuotaUntil,this.now())
+    if(fullQuotaUntil!==undefined)nextPrefs.fullQuotaUntil=fullQuotaUntil
+    else delete nextPrefs.fullQuotaUntil
+    this.state.prefs = nextPrefs
     this.save()
     return this.state.prefs
   }

@@ -112,6 +112,12 @@ describe('Canonical reading state and project navigation',()=>{
       vi.mocked(window.relais.setPrefs).mockRejectedValueOnce(Error('Save unavailable'))
       await s.setSidebarAccountsCollapsed(false)
       expect(s.getState().prefs.sidebarAccountsCollapsed).toBe(true);expect(s.getState().toast?.text).toBe('Save unavailable')
+      vi.mocked(window.relais.setPrefs).mockRejectedValueOnce(Error('Full quota unavailable'))
+      const asked=s.setFullQuota(true)
+      expect(s.getState().prefs.fullQuotaUntil).toBe(Date.now()+24*3_600_000)
+      expect(window.relais.setPrefs).toHaveBeenLastCalledWith({fullQuotaUntil:Date.now()+24*3_600_000})
+      await asked
+      expect(s.getState().prefs.fullQuotaUntil).toBeUndefined();expect(s.getState().toast?.text).toBe('Full quota unavailable')
     }finally{vi.clearAllTimers();vi.useRealTimers()}
   })
   it('opens an archived/project link, reveals its group and clears search without sending a message',async()=>{

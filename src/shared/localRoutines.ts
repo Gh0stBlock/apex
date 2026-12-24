@@ -57,7 +57,7 @@ export interface RoutineView {
   next?: number
   /** Why it needs a look, or why it is waiting. */
   note?: string
-  runs: Pick<RoutineRun, 'slot' | 'state' | 'at' | 'endedAt' | 'note' | 'noVerdict'>[]
+  runs: Pick<RoutineRun, 'slot' | 'state' | 'at' | 'endedAt' | 'note' | 'noVerdict' | 'resumed'>[]
 }
 /** A conversation relaunched at each opening, with how the last opening went. */
 export interface LaunchView {id: string; title: string; at?: number; health: 'ok' | 'bad' | 'new'; note?: string}

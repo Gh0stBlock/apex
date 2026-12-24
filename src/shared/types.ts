@@ -226,7 +226,10 @@ export interface Prefs {
   fallbackToChatGPT?:boolean
   sidebarWidth?:number
   sidebarAccountsCollapsed?:boolean
+  /** Quick access above the conversation list: tools and a few conversations. */
   sidebarShortcuts?:SidebarShortcut[]
+  /** The Pinned section is folded. Missing: open. */
+  pinnedCollapsed?:boolean
   /** Modular opt-in feature toggles (all off on a fresh installation). */
   modules?:ModulePrefs
   conversationOrders?:ConversationOrders
@@ -245,6 +248,8 @@ export interface Prefs {
   autoSwitch: boolean
   /** Claude hands long work to a background fork of the conversation and stays free to answer. Missing: on. */
   stayAvailable?: boolean
+  /** Epoch ms until which automatic routing may use included quota up to 100 % (now + 24 h at most; missing/null/past = off). */
+  fullQuotaUntil?: number | null
   /** Ask before connector actions that send, share or delete (see shared/guard.ts). */
   guardConnectors: boolean
   /** Missing or `important`: questions, errors, decisions and what the user asked for. `all`: every finished turn. */

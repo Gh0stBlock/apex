@@ -1807,4 +1807,70 @@ describe('Antigravity transcript reader', () => {
     await vi.waitFor(() => expect(f.provider.summary(id)?.status).toBe('idle'))
     f.store.flush()
   })
+
+  it('routes Google conversations up to 100% when Use full quota is on, prefers accounts under margin, handles unknown quota, and stops before paid overage', async () => {
+    const f = fixture(), second = f.provider.add({ label: 'Google 2', letter: 'H', color: '#4285F4' }), secondId = second.id
+    const future = Math.ceil(Date.now() / 1000) + 3600
+    await f.provider.login(f.account.id)
+    await f.provider.login(secondId)
+    const pauses: any[] = []
+    const engines = new Engines({
+      store: f.store, journal: f.journal, antigravity: f.provider,
+      accounts: { get: (accountId: string) => f.store.account(accountId), list: () => f.store.state.accounts } as never,
+      codex: { owns: () => false, workingIds: () => [], busyIds: () => [] } as never,
+      claude: { workingIds: () => [], busyIds: () => [] } as never,
+      catalog: {} as never, onReservePause: input => pauses.push(input), changed: () => {}, emit: () => {}
+    })
+
+    // Unknown quota ("nothing ever read yet"): starts immediately without pausing.
+    f.store.patchAccount(f.account.id, { usage: undefined })
+    f.store.patchAccount(secondId, { usage: undefined })
+    const coldId = await engines.start({ ...f.input, accountRouting: 'auto' }, 'Cold start', [])
+    await f.finish(coldId)
+    expect(pauses).toHaveLength(0)
+
+    // Both Google accounts in 90%/95% margin with switch off -> pauses with reason 'reserve' and bilingual EN notice.
+    f.store.patchPrefs({ language: 'en' })
+    f.store.patchAccount(f.account.id, { usage: { status: 'observed', updatedAt: Date.now(), fiveHour: { utilization: 0.93, resetsAt: future } } })
+    f.store.patchAccount(secondId, { usage: { status: 'observed', updatedAt: Date.now(), sevenDay: { utilization: 0.96, resetsAt: future + 7200 } } })
+    const pausedId = await engines.start({ ...f.input, accountRouting: 'auto' }, 'Wait for quota', [])
+    expect(pauses).toHaveLength(1)
+    expect(pauses[0]).toMatchObject({ id: pausedId, provider: 'antigravity', reason: 'reserve' })
+    expect(f.journal.read(pausedId).some(item => item.kind === 'notice' && item.text.includes('Use full quota'))).toBe(true)
+    expect(engines.reserved(pausedId)).toBe(true)
+
+    // Turning Use full quota on: reserved() clears, prefers under-margin when available, otherwise uses margin up to 100%.
+    f.store.patchPrefs({ fullQuotaUntil: Date.now() + 3_600_000 })
+    expect(engines.reserved(pausedId)).toBe(false)
+    const sentBefore = f.requests.filter(([m]) => m === 'session/prompt').length
+    await engines.send(pausedId, 'Spend remaining Google margin', [])
+    await f.finish(pausedId)
+    expect(f.requests.filter(([m]) => m === 'session/prompt')).toHaveLength(sentBefore + 1)
+
+    f.store.patchAccount(secondId, { usage: { status: 'observed', updatedAt: Date.now(), fiveHour: { utilization: 0.30, resetsAt: future + 1800 } } })
+    await engines.send(pausedId, 'Prefer under margin', [])
+    await f.finish(pausedId)
+    expect(f.store.session(pausedId).accountId).toBe(secondId)
+
+    // Paid extra usage at 100% on both Google accounts: pauses with reason 'limit' instead of entering paid usage.
+    pauses.length = 0
+    f.store.patchAccount(f.account.id, { usage: { status: 'rejected', isUsingOverage: true, resetsAt: future, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future } } })
+    f.store.patchAccount(secondId, { usage: { status: 'rejected', isUsingOverage: true, resetsAt: future + 600, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future + 600 } } })
+    expect(engines.reserved(pausedId)).toBe(true)
+    await engines.send(pausedId, 'Never enter paid overage', [])
+    expect(pauses).toHaveLength(1)
+    expect(pauses[0]).toMatchObject({ id: pausedId, provider: 'antigravity', reason: 'limit', dueAt: future * 1000 })
+
+    // Full on both accounts with paid extra usage not seen yet: a send and a new conversation wait too.
+    pauses.length = 0
+    f.store.patchAccount(f.account.id, { usage: { status: 'rejected', resetsAt: future, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future } } })
+    f.store.patchAccount(secondId, { usage: { status: 'rejected', resetsAt: future + 600, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future + 600 } } })
+    const sentAtLimit = f.requests.filter(([m]) => m === 'session/prompt').length
+    expect(engines.reserved(pausedId)).toBe(true)
+    await engines.send(pausedId, 'Wait at 100%', [])
+    const fullId = await engines.start({ ...f.input, accountRouting: 'auto' }, 'Start at 100%', [])
+    expect(pauses.map(pause => [pause.id, pause.reason])).toEqual([[pausedId, 'limit'], [fullId, 'limit']])
+    expect(f.requests.filter(([m]) => m === 'session/prompt')).toHaveLength(sentAtLimit)
+    f.store.flush()
+  })
 })

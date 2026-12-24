@@ -232,4 +232,78 @@ describe('LimitManager', () => {
     expect(t.events.at(-1)).toEqual({ type: 'session', sessionId: 's1', event: { type: 'limit', limit: null } })
     t.mgr.dispose()
   })
+
+  it('wakes only reserve-paused conversations when Use full quota is turned on with real quota left, keeps real limits paused, and formats FR/EN pause messages', async () => {
+    const t = setup()
+    const future = Math.ceil(Date.now() / 1000) + 3600
+    t.store.patchSession('s2', { provider: 'claude', accountId: 'b', accountRouting: 'auto', model: 'claude-opus-5-5', createdInRelais: true })
+    t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.93, resetsAt: future }, sevenDay: { utilization: 0.3, resetsAt: future + 86400 } } })
+    t.store.patchAccount('b', { usage: { status: 'rejected', resetsAt: future + 600, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future + 600 } } })
+    t.mgr.start()
+
+    t.mgr.pause({
+      id: 's1', provider: 'claude', accountId: 'a', model: 'claude-opus-5-5',
+      reason: 'reserve', windowLabel: '5h', usedPercent: 93, limitPercent: 90,
+      pendingPrompt: 'Resume from reserve', dueAt: future * 1000
+    })
+    t.mgr.pause({
+      id: 's2', provider: 'claude', accountId: 'b', model: 'claude-opus-5-5',
+      reason: 'limit', failedAccounts: ['b'],
+      pendingPrompt: 'Stay paused on real limit', dueAt: (future + 600) * 1000
+    })
+    expect(t.mgr.limitInfo('s1')?.message).toContain('Utiliser tout le quota')
+    t.store.patchPrefs({ language: 'en' })
+    expect(t.mgr.limitInfo('s1')?.message).toContain('Use full quota')
+    expect(t.mgr.limitInfo('s2')?.message).toContain('Usage limit reached on every account')
+
+    // Turning Use full quota on wakes s1 (paused by reserve, Account A has 7% left) while s2 (paused by real provider limit) stays paused.
+    t.store.patchPrefs({ fullQuotaUntil: Date.now() + 3_600_000 })
+    t.mgr.onAccountsUpdated()
+    await vi.waitFor(() => expect(t.sent).toEqual([{ id: 's1', text: 'Resume from reserve' }]))
+    expect(t.mgr.get('s1')).toBeUndefined()
+    expect(t.mgr.get('s2')?.state).toBe('paused')
+
+    // If no account really has observed included quota left (blocked, paid overage, or unknown), a reserve pause does not wake prematurely.
+    t.store.patchSession('s3', { provider: 'claude', accountId: 'a', accountRouting: 'auto', model: 'claude-opus-5-5', createdInRelais: true })
+    t.store.patchAccount('a', { usage: { status: 'rejected', isUsingOverage: true, resetsAt: future, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future } } })
+    t.mgr.pause({
+      id: 's3', provider: 'claude', accountId: 'a', model: 'claude-opus-5-5',
+      reason: 'reserve', pendingPrompt: 'No real quota left', dueAt: future * 1000
+    })
+    t.mgr.onAccountsUpdated()
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(t.sent).toHaveLength(1)
+    expect(t.mgr.get('s3')?.state).toBe('paused')
+    t.mgr.dispose()
+  })
+
+  it('resumes a conversation stopped at 100 % when its window resets, on the last weekly points, only while Use full quota is on', async () => {
+    const t = setup()
+    const now = Date.now(), reset = Math.floor(now / 1000) - 60, week = reset + 172_800
+    const usage = { status: 'allowed' as const, updatedAt: now, fiveHour: { utilization: 0, resetsAt: reset + 18_000 }, sevenDay: { utilization: 0.97, resetsAt: week } }
+    t.store.patchAccount('b', { usage: { status: 'rejected', resetsAt: week, updatedAt: now, sevenDay: { utilization: 1, resetsAt: week } } })
+    t.mgr.start()
+    t.mgr.pause({ id: 's1', provider: 'claude', accountId: 'a', model: 'claude-opus-5-5', reason: 'limit', pendingPrompt: 'After the reset', dueAt: now + 3_600_000 })
+    const row = t.store.state.limitPauses!.s1
+    row.pausedAt = now - 3_600_000
+
+    // Before the reset, the account that just refused is not asked again, even if it reports a little room.
+    t.store.patchPrefs({ fullQuotaUntil: now + 3_600_000 })
+    t.store.patchAccount('a', { usage })
+    t.mgr.onAccountsUpdated()
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(t.sent).toEqual([])
+
+    // The five-hour window reset: the weekly margin (97 %) still holds it with the switch off, not with it on.
+    row.dueAt = reset * 1000
+    t.store.patchPrefs({ fullQuotaUntil: null })
+    t.mgr.onAccountsUpdated()
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(t.sent).toEqual([])
+    row.dueAt = reset * 1000
+    t.store.patchPrefs({ fullQuotaUntil: now + 3_600_000 })
+    t.mgr.onAccountsUpdated()
+    await vi.waitFor(() => expect(t.sent).toEqual([{ id: 's1', text: 'After the reset' }]))
+    t.mgr.dispose()
+  })
 })

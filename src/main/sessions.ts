@@ -61,11 +61,11 @@ import {historyLimit,MAX_HISTORY_ITEMS,type ConversationOpenOptions} from '../sh
 import {abliterationCliModel} from '../shared/abliteration'
 import {experientialCliModel} from '../shared/experiential'
 import {modelEffort} from '../shared/accountModels'
-import {accountReserveState,providerReserveStatus,routeProviderAccount,type AccountRouteCandidate} from '../shared/quota'
+import {accountReserveState,isFullQuotaActive,providerReserveStatus,routeProviderAccount,type AccountRouteCandidate} from '../shared/quota'
 import {RESUME_INTERRUPTED_PROMPT} from '../shared/recovery'
 import type {ReservePauseInput} from './limitManager'
 import {DraftThrottle} from './draftThrottle'
-import {boundedAdd,boundedSet,Interruptions,pauseWindow,reserveDetail,reservePauseNotice,sentUserItem,type UserItem} from './engineRuntime'
+import {boundedAdd,boundedSet,fullQuotaOverageNotice,Interruptions,pauseWindow,reserveAttachmentsError,reserveDetail,reservePauseNotice,sentUserItem,type UserItem} from './engineRuntime'
 
 const IDLE_STOP_MS = 5 * 60 * 1000
 /** A suggested reply is a few words. Anything longer is not one, and could not be read in the empty composer. */
@@ -604,21 +604,29 @@ export class SessionManager {
       if(providerOf(currentAccount)==='claude') {
         const model=current.model ?? 'default'
         const routing=this.deps.store.session(id).accountRouting
+        const fullQuota=this.fullQuota()
+        const lang=this.lang()
         const currentState=accountReserveState(currentAccount,model)
-        const shouldRoute=routing==='auto' || currentState.tier==='reserve' || currentState.tier==='blocked'
+        const shouldRoute=routing==='auto' || currentState.tier==='reserve' || currentState.tier==='blocked' || (fullQuota && currentState.tier==='overage')
         if(shouldRoute) {
-          const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:current.accountId,active:this.deps.activeAccounts?.(id),stayOnPreferred:true})
+          const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:current.accountId,active:this.deps.activeAccounts?.(id),stayOnPreferred:true,fullQuota})
           r.autoHandoverPending=false
           if(pool.available) {
             if(pool.available.account.id!==current.accountId) {
               await this.update(id,{accountId:pool.available.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},valid)
             }
-          } else if(pool.allConstrained && currentState.tier!=='overage' && this.deps.onReservePause) {
+          } else if(pool.allConstrained && (fullQuota || currentState.tier!=='overage') && this.deps.onReservePause) {
+            // Use full quota: a send to an account already at 100 % could start paid extra usage, so it waits as well.
             if(images.length || files.length) {
-              throw new Error('Tous les comptes Claude sont dans leur marge de réserve (90 % / 95 %). Retire les pièces jointes pour mettre l’envoi en pause automatique, ou choisis un compte manuellement.')
+              throw new Error(reserveAttachmentsError('Claude',fullQuota,lang))
             }
             const rw=pool.reserveWindow ?? currentState.reserveWindow
-            this.notice(id,'info',reservePauseNotice(rw))
+            if(fullQuota) {
+              this.notice(id,'info',fullQuotaOverageNotice(currentAccount.label,lang))
+              this.deps.onReservePause({id,provider:'claude',accountId:currentAccount.id,model,reason:'limit',...pauseWindow(rw),pendingPrompt:text,dueAt:pool.nextResetAtMs ?? currentState.earliestResetMs})
+              return
+            }
+            this.notice(id,'info',reservePauseNotice(rw,lang))
             this.deps.onReservePause({id,provider:'claude',accountId:currentAccount.id,model,reason:'reserve',...pauseWindow(rw),pendingPrompt:text,dueAt:pool.nextResetAtMs})
             return
           }
@@ -1257,12 +1265,15 @@ export class SessionManager {
     if(routing==='manual')return false
     return routing==='auto' || this.deps.store.state.prefs.autoSwitch
   }
+  private fullQuota(now=Date.now()):boolean {return isFullQuotaActive(this.deps.store.state.prefs,now)}
+  private lang():'fr'|'en' {return this.deps.store.state.prefs.language==='en'?'en':'fr'}
 
-  /** Reacts immediately when a Claude account's quota crosses the 90% (5h) / 95% (7d, Fable) reserve cap. */
+  /** Reacts immediately when a Claude account's quota crosses the 90% (5h) / 95% (7d, Fable) reserve cap (or enters paid extra usage while fullQuota is on). */
   onAccountUsageUpdated(accountId:string):void {
     if(this.closing)return
     const account=this.deps.accounts.get(accountId)
     if(!account || providerOf(account)!=='claude')return
+    const fullQuota=this.fullQuota()
     for(const r of this.runtimes.values()) {
       if(this.closing || r.manuallyInterrupted || r.reservePausing || r.autoInFlight || r.autoPending)continue
       const current=this.deps.catalog.summary(r.id)
@@ -1271,14 +1282,19 @@ export class SessionManager {
       if(activeAccountId!==accountId)continue
       const model=current.model ?? 'default'
       const state=accountReserveState(account,model)
-      // Paid extra usage (overage) and accounts still under reserve are never interrupted.
-      if(state.tier!=='reserve' && state.tier!=='blocked')continue
+      if(fullQuota) {
+        // Included quota works up to 100 %; only crossing into paid extra usage forces an immediate stop or move.
+        if(state.tier!=='overage')continue
+      } else {
+        // Paid extra usage (overage) and accounts still under reserve are never interrupted when fullQuota is off.
+        if(state.tier!=='reserve' && state.tier!=='blocked')continue
+      }
       if(r.backgroundTasks>0 || r.pending.size>0 || r.starting) {
         r.autoHandoverPending=true
         continue
       }
       if(r.status==='running' && r.proc?.usable) {
-        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
+        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true,fullQuota})
         if(this.deps.onReservePause || (pool.available && pool.available.account.id!==accountId)) {
           this.startMidTurnReserve(r,account,model,state)
         }
@@ -1312,23 +1328,46 @@ export class SessionManager {
           return
         }
         const latestAccount=this.deps.accounts.get(account.id) ?? account
+        const latestFullQuota=this.fullQuota()
+        const lang=this.lang()
         const latestState=accountReserveState(latestAccount,model)
-        if(latestState.tier!=='reserve' && latestState.tier!=='blocked')return
-        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:latestAccount.id,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
+        if(latestFullQuota) {
+          if(latestState.tier!=='overage')return
+        } else if(latestState.tier!=='reserve' && latestState.tier!=='blocked') {
+          return
+        }
+        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:latestAccount.id,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true,fullQuota:latestFullQuota})
         const rw=latestState.reserveWindow ?? state.reserveWindow ?? pool.reserveWindow
-        const detail=reserveDetail(rw)
+        const detail=reserveDetail(rw,lang)
         if(pool.available && pool.available.account.id!==latestAccount.id) {
-          this.notice(r.id,'info',`Marge préservée sur ${latestAccount.label}${detail}. Relais automatique sur ${pool.available.account.label}.`)
+          const switchMsg=latestFullQuota
+            ? (lang==='en'
+              ? `Included quota reached 100% on ${latestAccount.label}: automatic handover to ${pool.available.account.label} without paid extra usage.`
+              : `Quota inclus atteint à 100 % sur ${latestAccount.label} : relais automatique sur ${pool.available.account.label} sans utiliser les crédits payants.`)
+            : (lang==='en'
+              ? `Reserve protected on ${latestAccount.label}${detail}. Automatic handover to ${pool.available.account.label}.`
+              : `Marge préservée sur ${latestAccount.label}${detail}. Relais automatique sur ${pool.available.account.label}.`)
+          this.notice(r.id,'info',switchMsg)
           const routing=this.deps.store.session(r.id).accountRouting
           await this.update(r.id,{accountId:pool.available.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},valid)
           if(!valid())return
           r.reservePausing=false
           await this.send(r.id,RESUME_INTERRUPTED_PROMPT,[],true,[],valid)
         } else if(this.deps.onReservePause) {
-          this.notice(r.id,'info',`Marge préservée sur ${latestAccount.label}${detail}. Pause en attente de crédits : reprise automatique dès qu’un compte se libère.`)
+          if(latestFullQuota) {
+            this.notice(r.id,'info',fullQuotaOverageNotice(latestAccount.label,lang))
+            r.limit=null
+            this.deps.onReservePause({id:r.id,provider:'claude',accountId:latestAccount.id,model,reason:'limit',...pauseWindow(rw),dueAt:pool.nextResetAtMs ?? latestState.earliestResetMs})
+            this.notify(r.id,lang==='en'?'Included quota reached 100%: auto-resume scheduled':'Quota inclus atteint à 100 % : reprise automatique prévue','progress')
+            return
+          }
+          const pauseMsg=lang==='en'
+            ? `Reserve protected on ${latestAccount.label}${detail}. Paused waiting for credits: resumes automatically when an account reopens, or turn on Use full quota under Accounts.`
+            : `Marge préservée sur ${latestAccount.label}${detail}. Pause en attente de crédits : reprise automatique dès qu’un compte se libère, ou active « Utiliser tout le quota » sous Comptes.`
+          this.notice(r.id,'info',pauseMsg)
           r.limit=null
           this.deps.onReservePause({id:r.id,provider:'claude',accountId:latestAccount.id,model,reason:'reserve',...pauseWindow(rw),dueAt:pool.nextResetAtMs})
-          this.notify(r.id,`Pause réserve${detail} : reprise automatique prévue`,'progress')
+          this.notify(r.id,lang==='en'?`Reserve pause${detail}: auto-resume scheduled`:`Pause réserve${detail} : reprise automatique prévue`,'progress')
         }
       } finally {
         r.reservePausing=false
@@ -1345,9 +1384,10 @@ export class SessionManager {
     if(!currentAccount || providerOf(currentAccount)!=='claude')return
     const model=current.model ?? 'default'
     const routing=this.deps.store.session(r.id).accountRouting
+    const fullQuota=this.fullQuota()
     const currentState=accountReserveState(currentAccount,model)
-    if(routing!=='auto' && currentState.tier!=='reserve' && currentState.tier!=='blocked')return
-    const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:currentAccount.id,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
+    if(routing!=='auto' && currentState.tier!=='reserve' && currentState.tier!=='blocked' && !(fullQuota && currentState.tier==='overage'))return
+    const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:currentAccount.id,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true,fullQuota})
     r.autoHandoverPending=false
     if(!pool.available || pool.available.account.id===currentAccount.id)return
     void this.update(r.id,{accountId:pool.available.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},()=>!this.closing && !this.isBusy(r) && !r.outstanding.length && !r.pending.size && this.canAutoSwitch(r.id)).catch(()=>undefined)
@@ -1379,7 +1419,7 @@ export class SessionManager {
         if(switched && r.failedPrompt===failed) r.failedPrompt=null
       }
       if(!switched && valid() && this.deps.onReservePause && (!failed || (!failed.images.length && !failed.files?.length))) {
-        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
+        const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:accountId,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true,fullQuota:this.fullQuota()})
         const accReset=this.deps.accounts.get(accountId)?.usage?.resetsAt
         const accResetMs=accReset && accReset*1000>Date.now()?accReset*1000:null
         const dueAt=pool.nextResetAtMs && accResetMs?Math.min(pool.nextResetAtMs,accResetMs):pool.nextResetAtMs ?? accResetMs
@@ -1676,7 +1716,7 @@ export class SessionManager {
     if(!accountChange && patch.model!==undefined && nextRouting==='auto' && providerOf(account)==='claude') {
       if(r && this.isBusy(r)) r.autoHandoverPending=true
       else {
-        const routed=routeProviderAccount(this.deps.accounts.list(),'claude',model,{preferredId:before.accountId,includeBlocked:true,active:this.deps.activeAccounts?.(id),stayOnPreferred:true})
+        const routed=routeProviderAccount(this.deps.accounts.list(),'claude',model,{preferredId:before.accountId,includeBlocked:true,active:this.deps.activeAccounts?.(id),stayOnPreferred:true,fullQuota:this.fullQuota()})
         if(routed && routed.account.id!==before.accountId) {
           patch.accountId=routed.account.id
           accountChange=true

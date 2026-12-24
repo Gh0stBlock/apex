@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { activityCounts, conversationActivity } from '../../../shared/activity'
+import { ACTIVITY_LABELS, activityCounts, conversationActivity } from '../../../shared/activity'
 import { categoryAttention } from '../../../shared/attention'
 import { categoryGroups, conversationFolder, conversationFolderLabel, conversationFolders, isCustomFolderId, type ConversationFolder, type ConversationFolderId } from '../../../shared/categories'
 import { activeFirstConversations, conversationOrderKey, folderPinnedFirst, orderedConversations, sameConversationFolder } from '../../../shared/conversationOrder'
@@ -7,22 +7,23 @@ import { conversationSearchText, matchesConversationSearch } from '../../../shar
 import { canGroupConversation, coordinationDescendants, coordinationTree, organizerIsExpanded } from '../../../shared/coordination'
 import { isModuleEnabled } from '../../../shared/modules'
 import { RECENT_CONVERSATIONS_SHOWN } from '../../../shared/recentConversations'
+import { conversationShortcut, MAX_CONVERSATION_SHORTCUTS, toggledConversationShortcut } from '../../../shared/sidebarShortcuts'
 import type { SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
-import { api, forkSession, newProjectConversation, newSession, openAccounts, openActivity, openConversations, openProjects, openSearchResult, placeConversation, placeInFolder, revealConversation, select, setCategoryCollapsed, setOrganizerExpanded, setSearch, toast, toggleArchived, updateSession, useApp } from '../store'
+import { api, forkSession, newProjectConversation, newSession, openAccounts, openActivity, openConversations, openProjects, openSearchResult, placeConversation, placeInFolder, revealConversation, select, setCategoryCollapsed, setOrganizerExpanded, setPinnedCollapsed, setSearch, toast, toggleArchived, updateSession, useApp } from '../store'
 import { groupSessions } from '../util'
 import { AgentActivity } from './AgentActivity'
 import { ConversationCategoryGroup } from './ConversationCategoryGroup'
 import { ConversationRow } from './ConversationRow'
 import { FolderBar, type FolderBarItem, type RecentConversationItem } from './FolderBar'
 import { FolderEditor } from './FolderEditor'
-import { IconArchive, IconCheck, IconClock, IconFolder, IconPin, IconPlus, IconSearch, IconSparkle, IconX } from './icons'
+import { IconArchive, IconCheck, IconChevron, IconClock, IconFolder, IconPin, IconPlus, IconSearch, IconSparkle, IconX } from './icons'
 import { ApexChatsButton } from './lazyModules'
 import { ContextMenu, type ContextAction } from './Menu'
 import { submitResume } from './ResumeInterrupted'
 import { SidebarAccounts } from './SidebarAccounts'
 import { SidebarResizer } from './SidebarResizer'
-import { SidebarTools } from './SidebarTools'
+import { SidebarTools, type QuickConversation } from './SidebarTools'
 import { errorText, reducedMotion } from './ui'
 import { UpdateControl } from './UpdateControl'
 import { useAiConversationSearch } from './useAiConversationSearch'
@@ -217,6 +218,14 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
     }
   }, [visible, query, showArchived, language, orders, workingIds, tree, descendants, customFolders, organizerPrefs.hideEmptySystemFolders])
 
+  const pinnedFolded = organizerPrefs.pinnedCollapsed === true
+  const pinnedMembers = pinnedFolded ? groups.pinned.flatMap(s => [s, ...(descendants.get(s.id) ?? [])]) : []
+  const pinnedSignals = {
+    working: groups.pinned.some(s => workingIds.has(s.id)),
+    attention: pinnedMembers.some(s => activityById.get(s.id)?.attention && !attentionSeen(s)),
+    unread: pinnedMembers.some(s => unread[s.id])
+  }
+
   const barItems = useMemo<FolderBarItem[]>(() => groups.categories.filter(c => isCustomFolderId(c.id) || (groups.totals.get(c.id) ?? 0) > 0)
     .map(c => ({ id: c.id, label: isCustomFolderId(c.id) ? c.name : t(c.name), count: groups.totals.get(c.id) ?? 0, working: c.working, attention: !!attention[c.id]?.length })),
     [groups, attention, language]) // eslint-disable-line react-hooks/exhaustive-deps -- t follows language
@@ -273,6 +282,19 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
     return { count: members.length, expanded, working: members.some(m => activityById.get(m.id)?.running), attention: members.some(m => activityById.get(m.id)?.attention && !attentionSeen(m)), unread: members.some(m => unread[m.id]), members, statusPinned: statusFor === s.id, onStatusClose: closeStatus, onToggle }
   }
 
+  const quickAccess = organizerPrefs.sidebarShortcuts ?? []
+  const quickConversation = (id: string): QuickConversation | undefined => {
+    const s = sessionsById.get(id), current = activityById.get(id)
+    if (!s || !current) return undefined
+    const signal = current.attention && !attentionSeen(s) ? 'attention' : current.running ? 'running' : unread[id] ? 'unread' : undefined
+    return { title: s.title, active: id === activeId, signal, state: signal === 'unread' ? t('Nouvelle réponse', 'New reply') : signal && t(...ACTIVITY_LABELS[current.kind]) }
+  }
+  const toggleQuickAccess = (id: string) => {
+    const next = toggledConversationShortcut(quickAccess, id, target => sessionsById.has(target))
+    if (next) void api.setPrefs({ sidebarShortcuts: next }).catch(e => toast(errorText(e)))
+    else toast(t(`L’accès rapide garde ${MAX_CONVERSATION_SHORTCUTS} conversations au plus. Retires-en une d’abord.`, `Quick access holds ${MAX_CONVERSATION_SHORTCUTS} conversations at most. Remove one first.`))
+  }
+
   const actions = (s: SessionSummary): ContextAction[] => {
     const active = activeId && activeId !== s.id && activeId !== s.coordinatorId ? sessions.find(c => c.id === activeId) : undefined
     const name = active ? (active.title.length > 36 ? `${active.title.slice(0, 35).trimEnd()}…` : active.title) : ''
@@ -281,6 +303,7 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
       { label: t(s.pinned ? 'Désépingler' : 'Épingler'), onSelect: () => void updateSession(s.id, s.pinned ? { pinned: false } : { pinned: true, pinnedInFolder: false }) },
       // Pinned inside its folder (or its group): stays where it is, at the top, instead of the global Pinned section.
       ...(s.pinned ? [] : [{ label: s.pinnedInFolder ? t(s.coordinatorId ? 'Désépingler du groupe' : 'Désépingler du dossier', s.coordinatorId ? 'Unpin from group' : 'Unpin from folder') : t(s.coordinatorId ? 'Épingler en haut du groupe' : 'Épingler en haut du dossier', s.coordinatorId ? 'Pin to top of group' : 'Pin to top of folder'), onSelect: () => void updateSession(s.id, { pinnedInFolder: !s.pinnedInFolder }) }]),
+      { label: quickAccess.includes(conversationShortcut(s.id)) ? t('Retirer de l’accès rapide', 'Remove from quick access') : t('Ajouter à l’accès rapide', 'Add to quick access'), onSelect: () => toggleQuickAccess(s.id) },
       { label: t(unread[s.id] ? 'Marquer comme lu' : 'Marquer comme non lu', unread[s.id] ? 'Mark as read' : 'Mark as unread'), onSelect: () => runErr(api.setUnread(s.id, !unread[s.id])) },
       { label: t('Renommer'), onSelect: () => setRenaming(s.id) },
       { label: `${s.launchRelaunch ? '✓ ' : ''}${t('Relancer à chaque ouverture d’Apex', 'Relaunch every time Apex opens')}`, onSelect: () => runErr(api.setLaunchRelaunch(s.id, !s.launchRelaunch).then(() => toast(s.launchRelaunch ? t('Relance automatique désactivée.', 'Automatic relaunch turned off.') : t('Apex relancera cette conversation à chaque ouverture.', 'Apex will relaunch this conversation every time it opens.')))) },
@@ -377,7 +400,7 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
           {search ? <button type="button" className="sidebar-search-clear" aria-label={t('Effacer la recherche', 'Clear search')} onClick={() => { aiSearch.cancel(); setSearch(''); searchRef.current?.focus() }}><IconX width={12} height={12} aria-hidden="true" /></button> : <kbd aria-hidden="true">⌘K</kbd>}
         </div>
         <button type="button" className="new-session" onClick={() => newSession()} aria-keyshortcuts="Meta+N" aria-label={t('Nouvelle conversation')} title={`${t('Nouvelle conversation')} (⌘N)`}><IconPlus aria-hidden="true" /></button>
-        <SidebarTools onSchedule={onRecurrences}>{close => <>
+        <SidebarTools onSchedule={onRecurrences} conversation={quickConversation} onConversationMenu={(id, x, y) => { const s = sessionsById.get(id); if (s) { setFolderMenu(null); setMenu({ x, y, session: s }) } }}>{close => <>
           <button type="button" className="sidebar-tool new-folder" onClick={() => { close(); setFolderEditor({}) }}><IconFolder aria-hidden="true" /><span>{t('Nouveau dossier', 'New folder')}</span></button>
           <button type="button" className="sidebar-tool" data-jarvis-action="mark-all-seen" disabled={markingSeen || !hasUnseen} onClick={() => { close(); void markAllSeen() }}><IconCheck aria-hidden="true" /><span>{markingSeen ? t('Mise à jour…', 'Updating…') : t('Tout marquer comme vu', 'Mark all as seen')}</span></button>
         </>}</SidebarTools>
@@ -441,7 +464,17 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
         ) : (
           <>
             {showArchived && <div className="list-banner">{t('Conversations archivées')}</div>}
-            {!!groups.pinned.length && <section className="group pinned-group"><h3 title={t('Favoris conservés dans la liste, sans programmation.', 'Bookmarked conversations, without a schedule.')}><IconPin width={12} height={12} aria-hidden="true" />{t('Conversations épinglées', 'Pinned conversations')}</h3>{rows(groups.pinned)}</section>}
+            {!!groups.pinned.length && (
+              <section className="group pinned-group">
+                <h3><button type="button" className="pinned-toggle" aria-expanded={!pinnedFolded} title={pinnedFolded ? t('Déplier les épinglées', 'Show pinned conversations') : t('Replier les épinglées', 'Fold pinned conversations')} onClick={() => void setPinnedCollapsed(!pinnedFolded)}>
+                  <IconChevron className="category-chevron" aria-hidden="true" /><IconPin width={12} height={12} aria-hidden="true" /><span>{t('Conversations épinglées', 'Pinned conversations')}</span><span className="pinned-count">{groups.pinned.length}</span>
+                  {pinnedFolded && pinnedSignals.working && <AgentActivity small label={t('Travail en cours dans les épinglées', 'Work in progress in pinned conversations')} />}
+                  {pinnedFolded && pinnedSignals.attention && <span className="category-attention" role="img" aria-label={t('Attention requise', 'Attention needed')} title={t('Attention requise', 'Attention needed')} />}
+                  {pinnedFolded && !pinnedSignals.attention && pinnedSignals.unread && <span className="dot unread" role="img" aria-label={t('Nouvelle réponse', 'New reply')} title={t('Nouvelle réponse', 'New reply')} />}
+                </button></h3>
+                {!pinnedFolded && <div className="pinned-rows">{rows(groups.pinned)}</div>}
+              </section>
+            )}
             {groups.categories.map(category => {
               const key = conversationOrderKey(category.id, showArchived), limit = shownByCategory[key] ?? CATEGORY_PAGE
               const shown = search.trim() ? category.sessions : category.sessions.slice(0, limit)

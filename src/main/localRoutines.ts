@@ -389,7 +389,7 @@ export class LocalRoutines {
       const wait=this.waiting.get(routine.id),health=routineHealth(routine,now,wait),last=routine.runs.at(-1),next=routine.enabled?nextSlot(routine,now):undefined
       const note=routineOpen(last)?undefined:wait?.note ?? last?.note
       return {id:routine.id,name:routine.name,targetId:routine.targetId,...(routine.cron!==undefined?{cron:routine.cron}:{at:routine.at}),enabled:routine.enabled,health,
-        ...(next!==undefined?{next}:{}),...(note && health!=='off'?{note}:{}),runs:routine.runs.map(({slot,state,at,endedAt,note:text,noVerdict})=>({slot,state,at,...(endedAt?{endedAt}:{}),...(text?{note:text}:{}),...(noVerdict?{noVerdict}:{})}))}
+        ...(next!==undefined?{next}:{}),...(note && health!=='off'?{note}:{}),runs:routine.runs.map(({slot,state,at,endedAt,note:text,noVerdict,resumed})=>({slot,state,at,...(endedAt?{endedAt}:{}),...(text?{note:text}:{}),...(noVerdict?{noVerdict}:{}),...(resumed?{resumed}:{})}))}
     })
     const names=this.names()
     return {routines,launch:this.deps.launch(),...(names.length?{names}:{}),...(this.problem?{problem:this.problem}:{})}

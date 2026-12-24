@@ -4,8 +4,20 @@ import {isApiAccount,MODEL_SCOPED_LIMITS,providerOf,type Account,type Provider,t
 type QuotaStatus='blocked'|'available'|'unknown'|'signed_out'
 export const FIVE_HOUR_RESERVE_PERCENT=90
 export const OTHER_WINDOW_RESERVE_PERCENT=95
+export const FULL_QUOTA_MAX_MS=24*60*60*1000
 export type AutoRoutedProvider='claude'|'antigravity'
 type AccountRouteTier='under_reserve'|'unknown'|'reserve'|'overage'|'blocked'
+
+/** Validated end time in `(now, now + 24 h]`, or `undefined` when missing, damaged, null or already passed. */
+export function sanitizeFullQuotaUntil(value:unknown,now=Date.now()):number|undefined {
+  if(typeof value!=='number' || !Number.isFinite(value) || value<=now)return undefined
+  return Math.min(Math.trunc(value),now+FULL_QUOTA_MAX_MS)
+}
+
+export function isFullQuotaActive(prefs:{fullQuotaUntil?:unknown}|number|null|undefined,now=Date.now()):boolean {
+  const raw=typeof prefs==='number' || prefs===null || prefs===undefined?prefs:prefs.fullQuotaUntil
+  return sanitizeFullQuotaUntil(raw,now)!==undefined
+}
 export function supportsAutoRouting(provider:Provider):provider is AutoRoutedProvider {
   return provider==='claude' || provider==='antigravity'
 }
@@ -252,7 +264,7 @@ export interface ProviderReserveStatus {
 }
 
 /** Earliest epoch ms when this account is expected to have all live blocking/reserve windows cleared for `model`. */
-export function accountUnblockAtMs(account:Account,model:string,now=Date.now()):number|null {
+export function accountUnblockAtMs(account:Account,model:string,now=Date.now(),fullQuota=false):number|null {
   const windows=quotaWindows(account,now)
   const relevant=windows.filter(w=>!w.model || matchesModel(account,model,w.model))
   const constrainedTimes:number[]=[]
@@ -260,12 +272,17 @@ export function accountUnblockAtMs(account:Account,model:string,now=Date.now()):
   for(const w of relevant){
     if(w.resetPassed)continue
     const used=w.usedPercent ?? 0
-    const limit=windowReservePercent(w)
+    const limit=fullQuota?100:windowReservePercent(w)
     if(w.exhausted || used>=limit){
       const parsed=w.resetsAt?Date.parse(w.resetsAt):Number.NaN
       if(Number.isFinite(parsed) && parsed>now)constrainedTimes.push(parsed)
       else unknownConstrained=true
     }
+  }
+  if(account.usage?.isUsingOverage===true){
+    const overageReset=account.usage.resetsAt?account.usage.resetsAt*1000:Number.NaN
+    if(Number.isFinite(overageReset) && overageReset>now)constrainedTimes.push(overageReset)
+    else if(!constrainedTimes.length)unknownConstrained=true
   }
   const quota=modelQuota(account,model,now,windows)
   if(quota.status==='blocked'){
@@ -339,13 +356,15 @@ export function routeProviderAccount(
   accounts:readonly Account[],
   provider:AutoRoutedProvider,
   model:string,
-  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null;includeBlocked?:boolean;allowReserve?:boolean;active?:ReadonlyMap<string,number>;stayOnPreferred?:boolean}
+  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null;includeBlocked?:boolean;allowReserve?:boolean;allowOverage?:boolean;fullQuota?:boolean;active?:ReadonlyMap<string,number>;stayOnPreferred?:boolean}
 ):AccountRouteSelection|undefined {
   const now=options?.now ?? Date.now()
   const exclude=options?.excludeIds
   const preferredId=options?.preferredId ?? null
   const includeBlocked=options?.includeBlocked ?? false
+  const fullQuota=options?.fullQuota===true
   const allowReserve=options?.allowReserve ?? true
+  const allowOverage=options?.allowOverage ?? (allowReserve && !fullQuota)
   const active=options?.active
   const stayOnPreferred=options?.stayOnPreferred===true
   const order=new Map<string,number>()
@@ -358,6 +377,7 @@ export function routeProviderAccount(
   const evaluated=pool.map(account=>accountReserveState(account,model,now))
   const eligible=evaluated.filter(item=>{
     if(!includeBlocked && item.tier==='blocked')return false
+    if(!allowOverage && !includeBlocked && item.tier==='overage')return false
     if(!allowReserve && (item.tier==='reserve' || item.tier==='overage' || item.tier==='blocked'))return false
     return true
   })
@@ -397,9 +417,10 @@ export function routeProviderAccount(
     }
     return currentOrder(a,b)
   })
-  // An open conversation stays on its account while under reserve and compatible, avoiding history re-reads when neighbours shift.
+  // An open conversation stays on its account while under reserve (or in reserve when fullQuota is on and no account is under reserve), avoiding history re-reads when neighbours shift.
   if(scores && stayOnPreferred && preferredId){
-    const stayIndex=eligible.findIndex(item=>item.account.id===preferredId && item.tier==='under_reserve' && accountSupportsModel(item.account,model))
+    const hasUnderReserve=eligible.some(item=>item.tier==='under_reserve')
+    const stayIndex=eligible.findIndex(item=>item.account.id===preferredId && (item.tier==='under_reserve' || (fullQuota && !hasUnderReserve && item.tier==='reserve')) && accountSupportsModel(item.account,model))
     if(stayIndex>0)eligible.unshift(eligible.splice(stayIndex,1)[0])
   }else if(scores && preferredId && eligible.length>1 && (eligible[0].tier==='under_reserve' || eligible[0].tier==='reserve') && eligible[0].account.id!==preferredId){
     const prefIndex=eligible.findIndex(item=>item.account.id===preferredId && item.tier===eligible[0].tier)
@@ -428,12 +449,13 @@ export function providerReserveStatus(
   accounts:readonly Account[],
   provider:AutoRoutedProvider,
   model:string,
-  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null;active?:ReadonlyMap<string,number>;stayOnPreferred?:boolean}
+  options?:{now?:number;excludeIds?:ReadonlySet<string>;preferredId?:string|null;active?:ReadonlyMap<string,number>;stayOnPreferred?:boolean;fullQuota?:boolean}
 ):ProviderReserveStatus {
   const now=options?.now ?? Date.now()
   const exclude=options?.excludeIds
   const preferredId=options?.preferredId ?? null
-  const available=routeProviderAccount(accounts,provider,model,{now,excludeIds:exclude,preferredId,includeBlocked:false,allowReserve:false,active:options?.active,stayOnPreferred:options?.stayOnPreferred})
+  const fullQuota=options?.fullQuota===true
+  const available=routeProviderAccount(accounts,provider,model,{now,excludeIds:exclude,preferredId,includeBlocked:false,allowReserve:fullQuota,allowOverage:false,fullQuota,active:options?.active,stayOnPreferred:options?.stayOnPreferred})
   const pool=accounts.filter(account=>providerOf(account)===provider && account.loggedIn && !account.loginPending && !exclude?.has(account.id) && accountSupportsModel(account,model))
   if(available || !pool.length){
     return {available,allConstrained:false,nextResetAtMs:null,refreshAccountIds:[]}
@@ -441,7 +463,7 @@ export function providerReserveStatus(
   const ranked=pool.map(account=>({
     account,
     state:accountReserveState(account,model,now),
-    unblockAtMs:accountUnblockAtMs(account,model,now)
+    unblockAtMs:accountUnblockAtMs(account,model,now,fullQuota)
   })).sort((a,b)=>(a.unblockAtMs ?? Infinity)-(b.unblockAtMs ?? Infinity))
   const validResets=ranked.map(entry=>entry.unblockAtMs).filter((t):t is number=>t!==null && t>now)
   const preferred=ranked.find(entry=>entry.account.id===preferredId)

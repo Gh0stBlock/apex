@@ -56,6 +56,7 @@ import {extractAssistantReplyText, type GitHubBridgeAcceptInput, type GitHubBrid
 import {itemReferenceTexts} from '../shared/pullRequests'
 import {QuotaResumes} from './quotaResumes'
 import {LimitManager,type ReservePauseInput} from './limitManager'
+import {isFullQuotaActive} from '../shared/quota'
 import {InterruptedWork} from './recovery'
 import {LaunchRelaunch,launchViews,setLaunchRelaunch} from './launchRelaunch'
 import {LocalRoutines} from './localRoutines'
@@ -1921,6 +1922,7 @@ handle('prefs', (patch: Partial<Prefs>) => {
     if(!Array.isArray(patch.sidebarShortcuts) || shortcuts.length!==patch.sidebarShortcuts.length) throw Error('Raccourcis de barre latérale invalides.')
     allowed.sidebarShortcuts=shortcuts
   }
+  if(patch.pinnedCollapsed!==undefined){if(typeof patch.pinnedCollapsed!=='boolean')throw Error('Choix d’affichage des épinglées invalide.');allowed.pinnedCollapsed=patch.pinnedCollapsed}
   if(patch.sidebarAccountsCollapsed!==undefined){if(typeof patch.sidebarAccountsCollapsed!=='boolean')throw Error('Choix d’affichage des comptes invalide.');allowed.sidebarAccountsCollapsed=patch.sidebarAccountsCollapsed}
   if (patch.defaultMode !== undefined) {
     if (!permissionModesFor('claude').some(option => option.value === patch.defaultMode)) throw new Error('Mode de permissions invalide.')
@@ -1931,6 +1933,12 @@ handle('prefs', (patch: Partial<Prefs>) => {
     allowed.antigravityDefaultMode = patch.antigravityDefaultMode
   }
   if (typeof patch.autoSwitch === 'boolean') allowed.autoSwitch = patch.autoSwitch
+  if ('fullQuotaUntil' in patch && patch.fullQuotaUntil !== undefined) {
+    if (patch.fullQuotaUntil !== null && (typeof patch.fullQuotaUntil !== 'number' || !Number.isFinite(patch.fullQuotaUntil))) {
+      throw new Error('Durée de quota complet invalide.')
+    }
+    allowed.fullQuotaUntil = patch.fullQuotaUntil
+  }
   if(typeof patch.fallbackToChatGPT==='boolean') allowed.fallbackToChatGPT=patch.fallbackToChatGPT
   if (typeof patch.defaultAccountId === 'string') allowed.defaultAccountId = patch.defaultAccountId
   if (typeof patch.guardConnectors === 'boolean') allowed.guardConnectors = patch.guardConnectors
@@ -1943,7 +1951,9 @@ handle('prefs', (patch: Partial<Prefs>) => {
     if (!Array.isArray(patch.expandedOrganizers)) throw new Error('Groupes de conversations invalides.')
     allowed.expandedOrganizers = sanitizeExpandedOrganizers(patch.expandedOrganizers)
   }
+  const wasFullQuota = isFullQuotaActive(store.state.prefs)
   const p = store.patchPrefs(allowed)
+  const nowFullQuota = isFullQuotaActive(p)
   if (allowed.guardConnectors !== undefined) {
     sessions.stopIdleProcesses()
     remote?.guardChanged(allowed.guardConnectors)
@@ -1951,8 +1961,9 @@ handle('prefs', (patch: Partial<Prefs>) => {
   // Read when an engine process starts: the idle ones restart with their next message.
   if (allowed.stayAvailable !== undefined || allowed.promptSuggestions !== undefined) sessions.stopIdleProcesses()
   emitPrefs(p)
+  if (!wasFullQuota && nowFullQuota) limitManager?.onAccountsUpdated()
   // Summaries show these defaults for conversations that have none of their own: send the list again.
-  if (['defaultAccountId','defaultModel','defaultEffort','defaultMode','antigravityDefaultMode'].some(key => key in allowed)) catalogChanged()
+  if (['defaultAccountId','defaultModel','defaultEffort','defaultMode','antigravityDefaultMode','fullQuotaUntil'].some(key => key in allowed)) catalogChanged()
   return p
 })
 

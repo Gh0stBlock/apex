@@ -125,12 +125,35 @@ export function sentUserItem(id: string, text: string, images: number, attachmen
 }
 
 /** ` (5 heures à 91 %, seuil 90 %)`: the reserve window that paused or moved a conversation, or nothing. */
-export function reserveDetail(window?: AccountReserveWindow): string {
-  return window ? ` (${window.label} à ${Math.round(window.usedPercent)} %, seuil ${window.limitPercent} %)` : ''
+export function reserveDetail(window?: AccountReserveWindow, lang: 'fr' | 'en' = 'fr'): string {
+  if (!window) return ''
+  return lang === 'en'
+    ? ` (${window.label} at ${Math.round(window.usedPercent)}%, ${window.limitPercent}% cap)`
+    : ` (${window.label} à ${Math.round(window.usedPercent)} %, seuil ${window.limitPercent} %)`
 }
 
-export function reservePauseNotice(window?: AccountReserveWindow): string {
-  return `Marge préservée${reserveDetail(window)} : envoi mis en pause. Reprise automatique dès que les crédits se libèrent.`
+export function reservePauseNotice(window?: AccountReserveWindow, lang: 'fr' | 'en' = 'fr'): string {
+  return lang === 'en'
+    ? `Reserve protected${reserveDetail(window, 'en')}: send paused. Resumes automatically when credits reopen, or turn on Use full quota under Accounts.`
+    : `Marge préservée${reserveDetail(window, 'fr')} : envoi mis en pause. Reprise automatique dès que les crédits se libèrent, ou active « Utiliser tout le quota » sous Comptes.`
+}
+
+export function fullQuotaOverageNotice(accountLabel?: string, lang: 'fr' | 'en' = 'fr'): string {
+  if (lang === 'en') {
+    return `Included quota reached 100%${accountLabel ? ` on ${accountLabel}` : ''}: paid extra usage is not used. Resumes automatically when credits reopen.`
+  }
+  return `Quota inclus atteint à 100 %${accountLabel ? ` sur ${accountLabel}` : ''} : les crédits supplémentaires payants ne sont pas utilisés. Reprise automatique dès que les crédits se libèrent.`
+}
+
+export function reserveAttachmentsError(providerLabel: 'Claude' | 'Google', fullQuota: boolean, lang: 'fr' | 'en' = 'fr'): string {
+  if (fullQuota) {
+    return lang === 'en'
+      ? `Every ${providerLabel} account has reached 100% of its included quota. Remove attachments to pause and auto-resume, or choose an account manually.`
+      : `Tous les comptes ${providerLabel} ont atteint 100 % de leur quota inclus. Retire les pièces jointes pour mettre l’envoi en pause automatique, ou choisis un compte manuellement.`
+  }
+  return lang === 'en'
+    ? `Every ${providerLabel} account is in its reserve (90% / 95%). Remove attachments to pause and auto-resume, or turn on Use full quota under Accounts.`
+    : `Tous les comptes ${providerLabel} sont dans leur marge de réserve (90 % / 95 %). Retire les pièces jointes pour mettre l’envoi en pause automatique, ou active « Utiliser tout le quota » sous Comptes.`
 }
 
 /** The reserve window fields of a limit pause request. */

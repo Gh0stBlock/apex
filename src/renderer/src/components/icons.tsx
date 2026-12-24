@@ -8,6 +8,7 @@ export const IconGrip = (p: P) => <svg {...base(p)} fill="currentColor" stroke="
 export const IconSearch = (p: P) => <svg {...base(p)}><circle cx="7" cy="7" r="4.25" /><path d="M10.2 10.2 13.5 13.5" /></svg>
 export const IconPin = (p: P) => <svg {...base(p)}><path d="M6 2.5h4l-.6 4 2.1 2H4.5l2.1-2-.6-4ZM8 8.5v5" /></svg>
 export const IconClock = (p: P) => <svg {...base(p)}><circle cx="8" cy="8" r="5.5" /><path d="M8 4.5V8l2.5 1.5" /></svg>
+export const IconRepeat = (p: P) => <svg {...base(p)}><path d="M3 7.5V7a2.5 2.5 0 0 1 2.5-2.5H13M11 2.5l2 2-2 2M13 8.5V9a2.5 2.5 0 0 1-2.5 2.5H3M5 13.5l-2-2 2-2" /></svg>
 export const IconArchive = (p: P) => <svg {...base(p)}><rect x="2.5" y="3" width="11" height="3" rx="0.8" /><path d="M3.5 6v6.2c0 .5.4.8.8.8h7.4c.5 0 .8-.3.8-.8V6M6.5 8.5h3" /></svg>
 export const IconDots = (p: P) => <svg {...base(p)} fill="currentColor" stroke="none"><circle cx="3.5" cy="8" r="1.2" /><circle cx="8" cy="8" r="1.2" /><circle cx="12.5" cy="8" r="1.2" /></svg>
 export const IconChevron = (p: P) => <svg {...base(p)}><path d="m6 4 4 4-4 4" /></svg>
