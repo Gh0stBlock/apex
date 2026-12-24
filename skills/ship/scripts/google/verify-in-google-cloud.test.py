@@ -24,6 +24,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 GOOGLE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(GOOGLE_DIR))
@@ -1271,6 +1272,50 @@ src/client/foo/bar.test.ts
             vgc.ledger_row_refusal(corrupt_mid_report, vgc.kept_points_check(corrupt_mid_report), models_label="gemini-4-neon-xhigh"),
             "the LEDGER line is corrupted by terminal repaint",
         )
+
+    def test_a_model_the_cli_would_silently_replace_is_refused_or_reported(self):
+        # 2026-12-24: `gemini-4-carbon` is not a name, the CLI ran Neon High with exit code 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            launched, cli = Path(tmp) / "launched", Path(tmp) / "antigravity"
+            cli.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = models ]; then printf "gemini-4-carbon-high\\tGemini Carbon (High)\\ngemini-4-neon-high\\tGemini Neon (High)\\n"; exit 0; fi\n'
+                f'touch "{launched}"\n'
+                'printf "Antigravity CLI 1.5.15\\r\\n${FAKE_BANNER}\\r\\n\\r\\n> task about Gemini Carbon (High)\\r\\n\\r\\nFINAL_REPORT_START\\r\\nOK\\r\\nFINAL_REPORT_END\\r\\n"\n',
+                encoding="utf-8",
+            )
+            cli.chmod(0o755)
+            account = ("test", {"email": "a@example.com", "label": "Test"})
+            patches = [
+                mock.patch.object(rgc, "find_antigravity_bin", lambda *a, **k: str(cli)),
+                mock.patch.object(rgc, "load_account", lambda *a, **k: account),
+                mock.patch.object(rgc, "load_project", lambda *a, **k: ("p", {"projectId": "1"})),
+                mock.patch.object(rgc, "tasks_dir", lambda: Path(tmp) / "tasks"),
+            ]
+            for patch in patches:
+                patch.start()
+                self.addCleanup(patch.stop)
+            run = lambda model, **more: rgc.run_remote_task(task_text="x", model=model, timeout=20, **more)
+            for name in ("gemini-4-carbon", "gemini-4-carbon-xhigh"):
+                with self.assertRaisesRegex(SystemExit, "unknown model"):
+                    run(name)
+            self.assertFalse(launched.exists())
+            for banner, more, status in (
+                ("Gemini Carbon (High)", {}, "COMPLETED"),
+                ("Gemini 4 Carbon (High)", {}, "COMPLETED"),
+                ("Gemini Neon (High)", {}, "WRONG_MODEL"),
+                ("Gemini Carbon (Low)", {}, "WRONG_MODEL"),
+                ("Gemini Carbon (Low)", {"effort": "low"}, "COMPLETED"),
+                ("", {}, "WRONG_MODEL"),
+            ):
+                with self.subTest(banner=banner, more=more), mock.patch.dict(os.environ, {"FAKE_BANNER": banner}):
+                    res = run("gemini-4-carbon-high", **more)
+                    self.assertEqual((res.status, res.real_model), (status, banner or None))
+            cli.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "could not read the model list"):
+                run("gemini-4-carbon-high")
+        self.assertEqual(vgc.aggregate_run_status("COMPLETED", [{"status": "WRONG_MODEL"}]), "WRONG_MODEL")
+        self.assertEqual(vgc.aggregate_run_status("WRONG_MODEL", []), "WRONG_MODEL")
 
 
 class TestRoundRulesAndKnownIssues(unittest.TestCase):

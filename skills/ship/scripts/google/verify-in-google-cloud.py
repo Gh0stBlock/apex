@@ -751,6 +751,8 @@ def aggregate_run_status(review_status: str, shard_summaries: list[dict]) -> str
         return "LOST_CONNECTION"
     if "SEND_ERROR" in statuses:
         return "SEND_ERROR"
+    if "WRONG_MODEL" in statuses:
+        return "WRONG_MODEL"
     return review_status
 
 
@@ -1251,6 +1253,9 @@ def main(argv: list[str] | None = None) -> int:
         print(review_prompt)
         return 0
 
+    for name in dict.fromkeys([review_model, *([args.shard_model] if shard_prompts else [])]):
+        rgc.require_model(name, account_id)
+
     ts_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     session_id = f"agy_{ts_id}_{os.getpid()}"
     print(
@@ -1287,6 +1292,7 @@ def main(argv: list[str] | None = None) -> int:
         shard_src = (res.report or res.full_text) if res.status == "COMPLETED" else ""
         parsed = parse_shard_result(shard_src, idx, args.test_shards)
         parsed["status"] = res.status
+        parsed["real_model"] = res.real_model
         parsed["send_error"] = rgc.extract_send_error(res.full_text) if res.status == "SEND_ERROR" else None
         parsed["log_path"] = str(res.log_path)
         parsed["duration_s"] = time.time() - t0
@@ -1346,6 +1352,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"REVIEW_REF={review_ref or 'none'} ({review_ref_note})")
     print(f"REVIEW_LOG={review_res.log_path}")
     print(f"REVIEW_DURATION_S={review_dur:.0f}")
+    print(f"REAL_MODEL={review_res.real_model or 'unknown'}")
     for s in shard_summaries:
         print(f"SHARD_LOG_{s['shard'].replace('/', '_')}={s.get('log_path', '')}")
     if saved_report_path:
@@ -1388,6 +1395,11 @@ def main(argv: list[str] | None = None) -> int:
             f"{detail}{hint} (REVIEW_LOG={review_res.log_path})."
         )
         return 4
+    if overall_status == "WRONG_MODEL":
+        real = [review_res.real_model or "unknown", *(s.get("real_model") or "unknown" for s in shard_summaries)]
+        print("STATUS=WRONG_MODEL")
+        print(f"ERROR: asked for {models_label}, the sessions ran {', '.join(real)}. This round does not count: nothing was recorded.")
+        return 5
     if overall_status != "COMPLETED":
         print("STATUS=INCOMPLETE")
         print("--- REVIEW TAIL ---")

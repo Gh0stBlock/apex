@@ -169,7 +169,7 @@ atexit.register(terminate_active_tasks)
 
 @dataclass
 class RemoteTaskResult:
-    status: str  # COMPLETED | LOST_CONNECTION | SEND_ERROR | NEEDS_FIRST_RUN_SETUP | INCOMPLETE
+    status: str  # COMPLETED | LOST_CONNECTION | SEND_ERROR | NEEDS_FIRST_RUN_SETUP | WRONG_MODEL | INCOMPLETE
     account_id: str
     account_label: str
     account_email: str
@@ -179,6 +179,53 @@ class RemoteTaskResult:
     log_path: Path
     report: str | None
     full_text: str
+    real_model: str | None = None  # as the session's own banner names it
+
+
+# The CLI replaces a model name it does not know with its default, silently and with exit code 0 (2026-12-24:
+# `gemini-4-carbon` ran Neon High for a whole night of reviews). So: the name is checked before, the banner after.
+def list_models(binary: str, env: dict[str, str]) -> dict[str, str]:
+    """Names this account may ask for, with the label the session banner shows."""
+    for _attempt in range(2):
+        try:
+            out = subprocess.run(
+                [binary, "models"], capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL
+            ).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        found = dict(re.findall(r"^([a-z0-9][\w.-]*)\t(\S.*?)\s*$", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", out), re.M))
+        if found:
+            return found
+    return {}
+
+
+def require_model(model: str, account_selector: str | None = None) -> str:
+    """Refuse a name the CLI would silently replace. Returns the label its banner must show."""
+    account_id, account = load_account(account_selector)
+    env, _home = build_child_env(account_id, account)
+    known = list_models(find_antigravity_bin(), env)
+    if not known:
+        raise SystemExit(f"ERROR: could not read the model list of {account_id}, so {model} cannot be checked. Nothing was launched.")
+    if model not in known:
+        raise SystemExit(
+            f"ERROR: unknown model {model}: Antigravity would silently run its default instead. Nothing was launched. "
+            f"Known: {', '.join(sorted(known))}"
+        )
+    return known[model]
+
+
+def banner_model(text: str) -> str | None:
+    """The model in the header the CLI prints above the prompt."""
+    header = re.split(r"^\s*>", text, maxsplit=1, flags=re.M)[0]
+    found = re.search(r"(?:Gemini|Claude|Orchestrator)\b[^\n(]{0,30}\([A-Za-z]+\)", header)
+    return found.group(0) if found else None
+
+
+def same_model(label: str, banner: str | None, *, effort_set: bool = False) -> bool:
+    """Same family and effort; version numbers come and go in the labels. With --effort only the family counts."""
+    words = lambda text: re.findall(r"[a-z]+", text.lower())
+    wanted, real = words(label), words(banner or "")
+    return bool(real) and (wanted[:-1] == real[:-1] if effort_set else wanted == real)
 
 
 def _antigravity_semver_key(bin_path: str) -> tuple[int, int, int, int, tuple[tuple[int, int, str], ...], str]:
@@ -665,6 +712,7 @@ def run_remote_task(
     url = proj.get("url", f"https://antigravity.google.com/remote?project={project_id}")
     binary = find_antigravity_bin()
     env, _target_home = build_child_env(account_id, account)
+    label = require_model(model, account_selector) if model else None
     full_prompt = task_text.strip() if raw_prompt else build_prompt(task_text, repo, branch)
 
     cmd = [
@@ -831,6 +879,9 @@ def run_remote_task(
         lost_connection=lost_connection,
         send_error=send_error,
     )
+    real_model = banner_model(rendered)
+    if label and status == "COMPLETED" and not same_model(label, real_model, effort_set=bool(effort)):
+        status = "WRONG_MODEL"
 
     return RemoteTaskResult(
         status=status,
@@ -843,6 +894,7 @@ def run_remote_task(
         log_path=log_path,
         report=final_report,
         full_text=rendered,
+        real_model=real_model,
     )
 
 
@@ -857,7 +909,7 @@ def main() -> int:
         help="Project key from the registry or remote project UUID (default: settings google.project, else the account's only project)",
     )
     parser.add_argument("--branch", help="Published GitHub branch to fetch and checkout inside the cloud sandbox")
-    parser.add_argument("--model", help="Optional model override")
+    parser.add_argument("--model", help="Exact name from `antigravity models`, such as gemini-4-carbon-high. Any other name is refused")
     parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="Optional reasoning effort")
     parser.add_argument("--timeout", type=int, default=900, help="Timeout in seconds (default: 900)")
     parser.add_argument("--prompt-file", help="Path to a secret-free prompt file")
@@ -912,6 +964,11 @@ def main() -> int:
     print(f"PROJECT_ID={res.project_id}")
     print(f"CLOUD_URL={res.cloud_url}")
     print(f"LOG={res.log_path}")
+    print(f"REAL_MODEL={res.real_model or 'unknown'}")
+    if res.status == "WRONG_MODEL":
+        print("STATUS=WRONG_MODEL")
+        print(f"ERROR: asked for {args.model}, the session ran {res.real_model or 'an unknown model'}. Do not record it as {args.model}. Its answer is in the log.")
+        return 5
     if res.status == "COMPLETED" and res.report:
         print("STATUS=COMPLETED")
         print("--- REPORT ---")

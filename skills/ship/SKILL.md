@@ -26,7 +26,7 @@ Start with one line to the user: "Heavy checks in the cloud of the selected acco
 
 ## Models and variants
 - **Claude**: the protocol routes the agents by risk grade (A, B, C), all on Opus (on a replay of three past branches on 2026-12-21, Opus 5.6 everywhere kept 17 of 19 known bugs against 13 with Fable 5.2, all three money points in both, in 16.8 min against 22.4). `--models opus-only` is still accepted and changes nothing. The cloud session itself runs on `claude.model` (`opus`). The conversation that orchestrates `/ship` runs on Opus `xhigh`; if it runs on another model, say so to the user in one line at the start, then continue. Any local agent you start gets an explicit `model` and `effort` (never `max`).
-- **Google Antigravity**: the review VM runs on `google.reviewModel` (`--model` overrides it), the optional shards on `google.shardModel`. The Google launcher refuses Claude models.
+- **Google Antigravity**: the review VM runs on `google.reviewModel` (`--model` overrides it, with an exact name of `antigravity models`: any other is refused, because the CLI would silently run its default), the optional shards on `google.shardModel`. The Google launcher refuses Claude models.
 
 ## Account and guard rails
 - **Claude**: resolve the account once with `node <skill>/scripts/account-config.cjs` (no argument) and keep that same id for every round. Never override `CLAUDE_CONFIG_DIR` and never switch silently to another account or to the local machine. Where accounts and cloud environments come from: README, "Claude Code cloud".
