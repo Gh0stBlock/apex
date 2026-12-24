@@ -35,6 +35,7 @@ Gemini conversation, with no Claude dependency at all).
 | `scripts/verify-in-cloud.sh` | Claude path launcher: pre-flight, prompt, throwaway worktree uploaded as a bundle, `claude --cloud`. |
 | `scripts/cloud-install.sh` | First command of a cloud round: moves the round's files out of the tree and installs dependencies. |
 | `scripts/wait-cloud-report.py` | Waits for a cloud session outside the conversation and prints only its report. |
+| `scripts/mission-in-cloud.sh` | A whole development task in a cloud session, its commits brought back and checked (not used by `/ship`). |
 | `scripts/account-config.cjs`, `account.sh` | Which Claude profile and cloud environment a round uses. |
 | `scripts/ptyrun.py` | Gives `claude --cloud` a terminal when it runs in the background. |
 | `scripts/google/verify-in-google-cloud.py`, `run-in-google-cloud.py`, `vt_screen.py` | Google path launcher, Antigravity CLI driver and terminal screen reader. |
@@ -139,6 +140,32 @@ diffs, `ship-proof.mjs`, the known-issues file and `cloud-install.sh` under `.sh
 own reviewer. `wait-cloud-report.py` then reads the session's log through a throwaway `claude -p` call on a small
 model, outside the conversation.
 
+## A task whose commits come back
+
+A review round goes up as a bundle, and a bundle session cannot push. To hand a whole task to a cloud session and get
+its commits, use `mission-in-cloud.sh`:
+
+```bash
+mission-in-cloud.sh launch  [--account <id>] [--permission-mode <mode>] [--dry-run] <repo-or-worktree> <base-ref> <branch> <prompt-file>
+mission-in-cloud.sh collect [--into <worktree>] [--keep-remote] <mission-file>
+```
+
+- **How**: `launch` starts a session that clones the repository from GitHub at `<base-ref>` and pushes once, to its own
+  throwaway branch `claude/mission-<branch>-<time>`. `collect` checks that branch, creates `<branch>` in a new local
+  worktree (or fast-forwards the one given with `--into`), then deletes the throwaway branch. The push of `<branch>`,
+  the pull request and `/ship` stay local.
+- **From a Claude session**: `launch`, then the `WAIT_CMD` it prints once in the background, then its `COLLECT_CMD`.
+- **Refused by `collect`** (exit 1, nothing created, throwaway branch kept): no final report, blocked mission, no commit,
+  a head on GitHub other than the reported one, another base, a merge commit, an env file, an author or committer other
+  than the repository's `user.name` and `user.email` at launch, or a message against `commits.subjectMaxLength`,
+  `commits.forbidTrailers` or `forbidEmDash`.
+- **Needs**: a github.com repository that the GitHub connection of the Claude account can see (checked by `launch`;
+  `--dry-run` does every check without a session), trusted once as above, and a base commit already on GitHub:
+  uncommitted work is not sent. If the environment sets `GIT_AUTHOR_*` and `GIT_COMMITTER_*`, they must be that same
+  identity.
+- **Limits**: only the prompt, your branch protection and the repository's own deny rules keep the session off your
+  other branches, so protect the base and release branches. A push may start a preview build.
+
 ## Google Antigravity
 
 1. Copy `scripts/google/google-accounts.example.json` to `google.accountsFile` (`~/.ship/google-accounts.json` by
@@ -160,6 +187,7 @@ cd skills/ship/scripts
 node --test *.test.mjs *.test.cjs
 python3 -I wait-cloud-report.test.py
 python3 -I verify-in-cloud.test.py
+python3 -I mission-in-cloud.test.py
 python3 -I google/verify-in-google-cloud.test.py
 ```
 
@@ -172,7 +200,7 @@ or one Node can resolve); without one it fails closed.
   registry, never from the skill.
 - A vendored private SDK and its install script: `cloud-install.sh` runs your `install.command` instead.
 - One-click helper files to select or trust a profile, inspect an environment or connect tools: the steps are above.
-- A generic task launcher (`run-in-cloud`) that `/ship` does not call.
+- A generic task launcher (`run-in-cloud`) for sessions that only report; `mission-in-cloud.sh` covers tasks that commit.
 - Metrics over past runs and benchmark replays of candidate protocols (they read private run history). The launchers
   keep `--prompt` and `--protocol` so you can replay a candidate text on your own branches.
 - Project-specific pre-flight rules (design-token, wording and SDK-usage checks): use `preflight.addedLineRules` and

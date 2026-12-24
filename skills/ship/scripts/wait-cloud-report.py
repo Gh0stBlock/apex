@@ -345,7 +345,7 @@ def emit(status: str, session_id: str, polls: int, waited: float, raw_log: Path 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Wait for a Claude cloud session's final report.")
-    parser.add_argument("session_id", help="cse_... id printed by verify-in-cloud.sh or run-in-cloud.sh (CLOUD_SESSION)")
+    parser.add_argument("session_id", help="cse_... id printed by verify-in-cloud.sh or mission-in-cloud.sh (CLOUD_SESSION)")
     parser.add_argument("--account", help="Claude account (id, letter or email) when it is not the calling session's profile")
     parser.add_argument("--first-wait", type=int, default=420, help="seconds before the first read (default 420)")
     parser.add_argument("--interval", type=int, default=60, help="seconds between reads (default 60: a report waits half a minute on average, not one)")

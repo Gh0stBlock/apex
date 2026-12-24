@@ -58,7 +58,8 @@ function resolveAccount(accounts, selector = '', inheritedDir = '', home = os.ho
   }
   if (matches.length > 1) throw new Error('Several accounts match: select the exact account id with --account.')
   let a = matches[0]
-  if (!a && !selector && !inheritedDir && !accounts.length) {
+  // `cli` is the id this fallback prints: the WAIT_CMD of the launchers passes it back as --account.
+  if (!a && !accounts.length && (selector ? selector === 'cli' : !inheritedDir)) {
     a = { id: 'cli', label: 'Claude CLI login', kind: 'cli', orgId: fallbackOrg, loggedIn: true, cloudEnvId: fallbackEnv }
   }
   if (!a) throw new Error('Claude account not found. Select its id, letter or email with --account.')

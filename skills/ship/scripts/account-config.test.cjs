@@ -48,6 +48,7 @@ test('cold case: no account list uses the CLI login with the configured environm
   assert.equal(result.orgId, '')
   assert.throws(() => resolveAccount([], '', '', '/test', '', ''), /no cloud environment/)
   assert.throws(() => resolveAccount([], 'someone', '', '/test', 'env_DEFAULT123'), /not found/)
+  assert.deepEqual(resolveAccount([], result.id, '/test/profiles/work', '/test', 'env_DEFAULT123', ''), result) // WAIT_CMD passes the id back
 })
 
 test('accounts written in the settings take their environmentId and a profile kind from configDir', () => {
