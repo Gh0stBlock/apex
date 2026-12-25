@@ -3,7 +3,7 @@ import { act } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VaultRequest } from '../../src/shared/passwordVault'
 import { click, submit, useDomHost } from './helpers'
-import { TYPING_PAUSE_MS, VaultRequestDialog } from '../../src/renderer/src/components/VaultRequestDialog'
+import { CLICK_PAUSE_MS, TYPING_PAUSE_MS, VaultRequestDialog } from '../../src/renderer/src/components/VaultRequestDialog'
 
 const mocks = vi.hoisted(() => ({
   state: { vaultRequests: [] as unknown[] }, vaultAnswer: vi.fn(), vaultDismiss: vi.fn(), vaultFocus: vi.fn(), toast: vi.fn()
@@ -86,6 +86,33 @@ describe('Login pop-up', () => {
     expect(field('apex-password').value).toBe('')
     await click([...popup()!.querySelectorAll('button')].find(button => button.textContent === 'Not now')!)
     expect(mocks.vaultDismiss).toHaveBeenLastCalledWith('b')
+  })
+
+  it('offers a saved password in one click, naming the login and the site', async () => {
+    const reuse = { entryId: 'pw-1', label: 'Tenders', username: 'me@example.com' }
+    await show([{ ...request('a'), username: 'me@example.com', reuse }])
+    expect(popup()!.querySelector('[data-testid="vault-request-reuse"]')!.textContent).toBe('Use the password of Tenders (me@example.com) for a.example?')
+    expect(popup()!.querySelectorAll('input')).toHaveLength(0)
+    const button = (text: string) => [...popup()!.querySelectorAll('button')].find(item => item.textContent === text)!
+    // A pop-up that opens by itself: neither a key nor a click already on its way may answer it.
+    expect(document.activeElement?.tagName).toBe('H2')
+    expect(button('Use this password').disabled).toBe(true)
+    await act(async () => { vi.advanceTimersByTime(CLICK_PAUSE_MS) })
+    await click(button('Use this password'))
+    expect(mocks.vaultAnswer).toHaveBeenCalledExactlyOnceWith('a', { reuse: 'pw-1' })
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining('Login saved'), 'info')
+  })
+
+  it('lets the user type another password instead, or decline', async () => {
+    await show([{ ...request('a'), username: 'me@example.com', reuse: { entryId: 'pw-1', label: 'Tenders', username: 'me@example.com' } }])
+    const button = (text: string) => [...popup()!.querySelectorAll('button')].find(item => item.textContent === text)!
+    await click(button('Not now'))
+    expect(mocks.vaultDismiss).toHaveBeenCalledExactlyOnceWith('a')
+    await click(button('Type another password'))
+    expect(document.activeElement).toBe(field('apex-password'))
+    await type(field('apex-password'), 'Other')
+    await submit(dom.host.querySelector('form')!)
+    expect(mocks.vaultAnswer).toHaveBeenCalledExactlyOnceWith('a', { username: 'me@example.com', password: 'Other', allowSubdomains: true, label: 'Site a', domains: 'a.example' })
   })
 
   it('shows a detached window only the request of its own conversation', async () => {

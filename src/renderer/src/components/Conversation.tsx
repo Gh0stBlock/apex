@@ -1,10 +1,11 @@
 import {WorkActions,type WorkRequest} from './WorkActions'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ABLITERATION_CONSOLE } from '../../../shared/abliteration'
 import { ACTIVITY_LABELS, conversationActivity } from '../../../shared/activity'
 import { EXPERIENTIAL_CONSOLE } from '../../../shared/experiential'
 import { knownFileIndex, knownMediaPaths } from '../../../shared/knownFiles'
 import { isModuleEnabled } from '../../../shared/modules'
+import type { ReceiptEngine } from '../../../shared/pendingMessages'
 import { conversationTurns, deferredUserTurn, stabilizeTurns, type ConversationTurn } from '../../../shared/process'
 import { accountReserveState, isFullQuotaActive, supportsAutoRouting } from '../../../shared/quota'
 import { isApiAccount, providerOf, PROVIDER_NAMES, type Account, type LimitInfo, type SessionSummary } from '../../../shared/types'
@@ -31,6 +32,7 @@ import { ProjectMembership } from './ProjectsPage'
 import { ReleaseProgress } from './ReleaseProgress'
 import { ResumeInterrupted } from './ResumeInterrupted'
 import { SignInBanner } from './SignInBanner'
+import { useTraffic } from './Traffic'
 import { useConversationScroll } from './useConversationScroll'
 import './design.css'
 import './github-bridge.css'
@@ -175,6 +177,10 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
   }, !!conv?.loaded)
   const foregroundTurn = useMemo(() => turns.findLast(turn => !deferredUserTurn(turn.user))?.id, [turns])
   const releaseTurn = useMemo(() => turns.find(turn => turn.id === foregroundTurn), [turns, foregroundTurn])
+  const { pauseFollow } = scroll
+  const backgroundTurn = background?.count && !background.unconfirmed ? foregroundTurn : undefined
+  const traffic = useTraffic(turns, backgroundTurn, activeHighlightId, pauseFollow)
+  const engine: ReceiptEngine = status === 'waiting' ? 'waiting' : working ? 'working' : 'idle'
   const checkDelivery = useCallback(() => refreshConversation(sessionId), [sessionId])
   // Media paths the agent actually used, so a reply naming only `shot.png` previews the right file.
   // The index only changes identity when the set of paths changes, not on every streamed patch.
@@ -235,20 +241,22 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
               {conv?.history.hasMore && <div className="history-toolbar"><button type="button" className="btn small" disabled={conv.loading} onClick={scroll.loadEarlier}>{conv.loading ? t('Lecture…', 'Reading…') : t('Charger les messages précédents', 'Load earlier messages')}</button>{conv.hiddenBefore > 0 && <span className="small muted">{conv.hiddenBefore} {t('éléments plus anciens', 'older items')}</span>}</div>}
               {conv?.history.limited && <div className="notice info">{t('Affichage borné pour les très longs historiques. L’historique natif est conservé.', 'Display is bounded for very long histories. Native history is retained.')}</div>}
               {turns.map(turn => {
-                const turnProvider = turn.user?.kind === 'user' ? turn.user.provider ?? s.provider : s.provider
+                const user = turn.user?.kind === 'user' ? turn.user : undefined
+                const turnProvider = user?.provider ?? s.provider
                 const currentModel = account?.models?.find(m => m.value === s.model)?.resolvedModel ?? s.model
-                const simulationModel = turn.user?.kind === 'user' && turn.user.engineModel
-                  ? turn.user.engineModel
-                  : turnProvider === s.provider ? currentModel : undefined
+                const simulationModel = user?.engineModel || (turnProvider === s.provider ? currentModel : undefined)
+                const { quiet, folded, empty, showProcess, processKey } = traffic.view(turn)
+                const markOpen = quiet ? traffic.markOpen : undefined
                 return (
-                <div className={`conversation-turn${deferredUserTurn(turn.user) && turn.user?.kind === 'user' && turn.user.delivery === 'queued' ? ' queued-turn' : ''}`} key={turn.id} data-turn-id={turn.id}>
-                  {turn.user && <div data-message-id={turn.user.id} tabIndex={-1} className={activeHighlightId === turn.user.id ? 'search-message-highlight' : undefined}><ItemView item={turn.user} searchHighlight={activeHighlightId === turn.user.id} onInspect={scroll.pauseFollow} onCheckDelivery={checkDelivery} /></div>}
-                  <Process startedAt={turn.user?.kind === 'user' ? turn.user.timestamp : undefined} acknowledged={turn.user?.kind === 'user' && turn.user.delivery === 'sent'} provider={turnProvider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={simulationModel} backgroundActive={!!background?.count && !background.unconfirmed && turn.id === foregroundTurn} onInspect={scroll.pauseFollow} />
-                  {turn.messages.map(item => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={activeHighlightId === item.id ? 'search-message-highlight' : undefined}><ItemView item={item} searchHighlight={activeHighlightId === item.id} onInspect={scroll.pauseFollow} />{!compact && item.kind==='text' && item.text.trim() && <button className="work-reply" type="button" title={t('Vérifier tout ou partie de cette réponse','Check this reply or the selected passage')} onMouseDown={e=>e.preventDefault()} onClick={e=>{
+                <div className={`conversation-turn${quiet ? ' quiet-turn' : ''}`} key={turn.id} data-turn-id={turn.id} hidden={empty}>
+                  {traffic.runLine(turn.id)}
+                  {user && <div data-message-id={user.id} tabIndex={-1} hidden={folded} className={traffic.className(user.id)}><ItemView item={user} searchHighlight={activeHighlightId === user.id} work={showProcess ? undefined : turn} engine={user.delivery && user.delivery !== 'sent' ? engine : undefined} onInspect={pauseFollow} onOpenChange={markOpen} onCheckDelivery={checkDelivery} /></div>}
+                  {showProcess && <Process quiet={quiet} openKey={processKey} startedAt={user?.timestamp} acknowledged={user?.delivery === 'sent'} provider={turnProvider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={simulationModel} backgroundActive={turn.id === backgroundTurn} onInspect={pauseFollow} onOpenChange={markOpen} />}
+                  {turn.messages.map(item => <Fragment key={item.id}>{traffic.runLine(item.id)}<div data-message-id={item.id} tabIndex={-1} hidden={traffic.folded(item.id)} className={traffic.className(item.id)}><ItemView item={item} searchHighlight={activeHighlightId === item.id} onInspect={pauseFollow} onOpenChange={traffic.markOpen} />{!compact && item.kind==='text' && item.text.trim() && <button className="work-reply" type="button" title={t('Vérifier tout ou partie de cette réponse','Check this reply or the selected passage')} onMouseDown={e=>e.preventDefault()} onClick={e=>{
                     const selection=window.getSelection(), host=e.currentTarget.parentElement
                     const selected=selection && !selection.isCollapsed && host?.contains(selection.anchorNode) && host.contains(selection.focusNode) ? selection.toString().trim() : ''
                     setWork({action:'opinion',message:item.id,quote:(selected || item.text).slice(0,16000)})
-                  }}><IconChat width={12} height={12}/>{t('Deuxième avis','Second opinion')}</button>}</div>)}
+                  }}><IconChat width={12} height={12}/>{t('Deuxième avis','Second opinion')}</button>}</div></Fragment>)}
                 </div>
                 )
               })}

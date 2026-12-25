@@ -37,10 +37,10 @@ const FULL_NUMBER = {
   fr: new Intl.NumberFormat('fr')
 }
 
-export const Process = memo(function Process({items, active,waiting=false,starting=false,startedAt,acknowledged=false, draft, thinking, usage,models,hasResponse=false,completed=false,simulationModel,backgroundActive,onInspect,searchItemId,provider}: {items: Item[]; active: boolean;waiting?:boolean;starting?:boolean;startedAt?:number;acknowledged?:boolean; draft?: string | null; thinking?: boolean; usage?: TokenUsage;models?:ResponseModelEvidence;hasResponse?:boolean;completed?:boolean;simulationModel?:string;backgroundActive?:boolean;onInspect?:()=>void;searchItemId?:string;provider?:Provider}) {
+export const Process = memo(function Process({items, active,waiting=false,starting=false,startedAt,acknowledged=false, draft, thinking, usage,models,hasResponse=false,completed=false,simulationModel,backgroundActive,quiet=false,openKey='',onInspect,onOpenChange,searchItemId,provider}: {items: Item[]; active: boolean;/** Started by a message nobody typed: one muted line, no box. */quiet?:boolean;openKey?:string;onOpenChange?:(key:string,open:boolean)=>void;waiting?:boolean;starting?:boolean;startedAt?:number;acknowledged?:boolean; draft?: string | null; thinking?: boolean; usage?: TokenUsage;models?:ResponseModelEvidence;hasResponse?:boolean;completed?:boolean;simulationModel?:string;backgroundActive?:boolean;onInspect?:()=>void;searchItemId?:string;provider?:Provider}) {
   const {t, language} = useI18n()
   const [open, setOpen] = useState(false)
-  useEffect(()=>{if(searchItemId && items.some(item=>item.id===searchItemId))setOpen(true)},[searchItemId])
+  useEffect(()=>{if(searchItemId && items.some(item=>item.id===searchItemId)){setOpen(true);onOpenChange?.(openKey,true)}},[searchItemId])
   const number = language === 'en' ? COMPACT_NUMBER.en : COMPACT_NUMBER.fr
   const fullNumber = language === 'en' ? FULL_NUMBER.en : FULL_NUMBER.fr
   const progress=useMemo(()=>workProgress(items),[items])
@@ -67,8 +67,8 @@ export const Process = memo(function Process({items, active,waiting=false,starti
   const progressLabel = progress && `${t(progress.source==='tasks'?'Tâches suivies':'Étapes',progress.source==='tasks'?'Tracked tasks':'Steps')} ${progress.completed}/${progress.total}`
   const progressTitle=t('Progression du plan ou des tâches déclarés par le moteur. Le total peut évoluer ; ce n’est pas une estimation du temps restant.','Progress of the plan or tasks reported by the engine. The total may change; this is not an estimate of time remaining.')
   const detail = usage ? `${t('Tokens générés', 'Generated tokens')}: ${fullNumber.format(usage.output)} (${t('réflexion et appels d’outils inclus', 'including thinking and tool calls')}) · ${t('Volume traité, cache compris', 'Processed volume, including cache')}: ${fullNumber.format(usage.total)} · ${t('Entrée', 'Input')}: ${fullNumber.format(usage.input)} · ${t('Cache lu', 'Cache read')}: ${fullNumber.format(usage.cacheRead)} · ${t('Cache créé', 'Cache write')}: ${fullNumber.format(usage.cacheWrite)}${usage.partial ? ` · ${t('Comptage partiel, mis à jour avec les données du moteur.', 'Partial count, updated as engine usage arrives.')}` : ''}${usage.includesSubagents ? ` · ${t('Sous-agents inclus', 'Subagents included')}` : ''}` : undefined
-  return <div className={`process${open ? ' open' : ''}`}>
-    <button type="button" className="process-head" aria-expanded={open} onClick={() => {if(!open)onInspect?.();setOpen(value=>!value)}}>
+  return <div className={`process${open ? ' open' : ''}${quiet ? ' quiet' : ''}${quiet && active ? ' live' : ''}`}>
+    <button type="button" className="process-head" aria-expanded={open} onClick={() => {if(!open)onInspect?.();setOpen(!open);onOpenChange?.(openKey,!open)}}>
       <IconChevron className="chev" width={12} height={12} />
       {((active && !waiting) || backgroundActive) && <AgentActivity small/>}
       <span>{t('Processus', 'Process')}</span>
@@ -78,7 +78,7 @@ export const Process = memo(function Process({items, active,waiting=false,starti
       {!!tools.length && <span className="process-count">{tools.length} {t('actions', 'actions')}</span>}
       {!!errors && <span className="process-errors">{errors} {t('erreur', 'error')}{errors > 1 ? 's' : ''}</span>}
     </button>
-    {(progress || (active && !google)) && <div className="process-progress" title={progressTitle}>
+    {(progress || (active && !google && !quiet)) && <div className="process-progress" title={progressTitle}>
       <span className="process-progress-label">{progressLabel ?? t('Total d’étapes inconnu','Step total unknown')}</span>
       <div className={`process-progress-track${progress?'':' indeterminate'}`} role="progressbar" aria-label={t('Progression des étapes','Step progress')} aria-valuemin={progress?0:undefined} aria-valuemax={progress?.total} aria-valuenow={progress?.completed} aria-valuetext={progressLabel || undefined}>
         {progress && <span className="process-progress-fill" style={{width:`${progress.completed/progress.total*100}%`}}/>}

@@ -26,11 +26,17 @@ function findAnchor(element: HTMLElement, attr: AnchorAttr, withinViewport: bool
 const anchorFor = (element: HTMLElement): Anchor | undefined =>
   findAnchor(element, 'data-message-id', true) ?? findAnchor(element, 'data-turn-id', false)
 
+/** A message folded since it was the anchor stands on the line of its run, the nearest one before it (`Traffic.tsx`). */
+const foldedInto = (element: HTMLElement, node: HTMLElement): HTMLElement | undefined =>
+  [...element.querySelectorAll<HTMLElement>('[data-run-id]')].findLast(line => line.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)
+
 function restoreAnchor(element: HTMLElement, anchor: Anchor): boolean {
   const key = anchorKey(anchor.attr)
   const node = [...element.querySelectorAll<HTMLElement>(`[${anchor.attr}]`)].find(item => item.dataset[key] === anchor.id)
   if (!node) return false
-  element.scrollTop += node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset
+  const row = node.closest('[hidden]') ? foldedInto(element, node) : node
+  if (!row) return false
+  element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset
   return true
 }
 

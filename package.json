@@ -1,7 +1,7 @@
 {
   "name": "apex",
   "productName": "Apex",
-  "version": "0.5.176",
+  "version": "0.5.177",
   "private": true,
   "description": "Mac and iPhone companion for Claude Code, OpenAI Codex, and Google Antigravity with unified sessions, integrated browser, Jarvis voice control, and Tailscale iPhone remote.",
   "author": "Apex",

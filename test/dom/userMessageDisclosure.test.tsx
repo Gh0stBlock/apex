@@ -25,8 +25,8 @@ beforeEach(() => {
   mocks.toast.mockClear()
 })
 
-describe('UserMessageContent disclosure dropdowns', () => {
-  it('collapses long inter-conversation messages by default, keeps Open link separate, and expands/collapses on click', async () => {
+describe('Messages from other conversations and long prompts', () => {
+  it('puts a message from another conversation on one line, keeps the Open link separate, and unfolds on click', async () => {
     const onInspect = vi.fn()
     const sourceUrl = 'apex://conversation/worker-9'
     const innerUrl = 'apex://conversation/audit-3'
@@ -40,21 +40,17 @@ describe('UserMessageContent disclosure dropdowns', () => {
 
     await dom.render(<ItemView item={{ id: 'u1', kind: 'user', text }} onInspect={onInspect} />)
 
-    const bubble = dom.host.querySelector('.bubble')!
-    expect(bubble.className).toContain('bubble-structured')
-    expect(bubble.className).toContain('bubble-collapsible')
-
-    const trigger = dom.host.querySelector<HTMLButtonElement>('.bubble-disclosure-trigger')!
+    expect(dom.host.querySelector('.bubble')).toBeNull()
+    const trigger = dom.host.querySelector<HTMLButtonElement>('.traffic-toggle')!
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
-    expect(dom.host.querySelector('.bubble-disclosure-title')?.textContent).toBe('Route UI Audit')
-    expect(dom.host.querySelector('.bubble-disclosure-meta')?.textContent).toBe('15 lines')
-    expect(dom.host.querySelector('.bubble-disclosure-preview')?.textContent).toContain('SPRINT_DONE')
+    expect(dom.host.querySelector('.traffic-title')?.textContent).toBe('Route UI Audit')
+    expect(dom.host.querySelector('.traffic-preview')?.textContent).toContain('SPRINT_DONE')
 
-    const bodyEl = dom.host.querySelector<HTMLElement>('.bubble-disclosure-body')!
+    const bodyEl = dom.host.querySelector<HTMLElement>('.traffic-body')!
     expect(bodyEl.hidden).toBe(true)
 
     // Clicking the Open link navigates to the source conversation without expanding the dropdown
-    const openLink = dom.host.querySelector<HTMLAnchorElement>('.bubble-source-link a[data-conversation-id]')!
+    const openLink = dom.host.querySelector<HTMLAnchorElement>('.traffic-open a[data-conversation-id]')!
     expect(trigger.contains(openLink)).toBe(false)
     await act(async () => openLink.click())
     expect(mocks.open).toHaveBeenCalledExactlyOnceWith(sourceUrl)
@@ -65,7 +61,7 @@ describe('UserMessageContent disclosure dropdowns', () => {
     await act(async () => trigger.click())
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(bodyEl.hidden).toBe(false)
-    expect(dom.host.querySelector('.bubble-disclosure-preview')).toBeNull()
+    expect(dom.host.querySelector('.traffic-preview')?.textContent).toBe('')
     expect(onInspect).toHaveBeenCalledTimes(1)
     // Plain text preserved (no Markdown strong element) and inner conversation link stays clickable
     expect(bodyEl.querySelector('strong')).toBeNull()
@@ -74,22 +70,23 @@ describe('UserMessageContent disclosure dropdowns', () => {
     expect(mocks.open).toHaveBeenLastCalledWith(innerUrl)
 
     // Bottom Collapse button appears for long expanded bodies (>= 12 lines) and closes it back
-    const collapseBtn = dom.host.querySelector<HTMLButtonElement>('.bubble-disclosure-footer button')!
+    const collapseBtn = dom.host.querySelector<HTMLButtonElement>('.traffic-less')!
     expect(collapseBtn.textContent).toContain('Collapse')
     await act(async () => collapseBtn.click())
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
     expect(bodyEl.hidden).toBe(true)
   })
 
-  it('renders short inter-conversation messages with a compact non-collapsible header', async () => {
-    const text = '[Message from Apex conversation: Quick ping]\nSource: apex://conversation/ping-1\n\nReady to merge.'
-    await dom.render(<ItemView item={{ id: 'u-short', kind: 'user', text }} />)
+  it('keeps a short message on one line too, and starts open when it asks for the user', async () => {
+    const mail = (body: string) => `[Message from Apex conversation: Quick ping]\nSource: apex://conversation/ping-1\n\n${body}`
+    await dom.render(<ItemView item={{ id: 'u-short', kind: 'user', text: mail('Ready to merge.') }} />)
+    expect(dom.host.querySelector('.traffic-toggle')?.textContent).toContain('Quick pingReady to merge.')
+    expect(dom.host.querySelector<HTMLElement>('.traffic-body')!.hidden).toBe(true)
 
-    expect(dom.host.querySelector('.bubble-disclosure-trigger')).toBeNull()
-    expect(dom.host.querySelector('.bubble-disclosure-static')?.textContent).toContain('Quick ping')
-    const bodyEl = dom.host.querySelector<HTMLElement>('.bubble-disclosure-body')!
-    expect(bodyEl.hidden).toBe(false)
-    expect(bodyEl.textContent).toBe('Ready to merge.')
+    await dom.render(<ItemView key="ask" item={{ id: 'u-ask', kind: 'user', text: mail('Tests passed.\n[ATTENTION] The deposit needs your approval.') }} />)
+    const body = dom.host.querySelector<HTMLElement>('.traffic-body')!
+    expect(body.hidden).toBe(false)
+    expect(body.textContent).toContain('The deposit needs your approval.')
   })
 
   it('collapses long plain user prompts and supports single-paragraph char count labels', async () => {
@@ -111,18 +108,18 @@ describe('UserMessageContent disclosure dropdowns', () => {
     expect(dom.host.querySelector('.bubble-long-toggle')?.textContent).toContain(`${singleParagraph.length} chars`)
   })
 
-  it('collapses structured incoming-message notices while leaving short notices intact', async () => {
+  it('shows a message received while a question was open on the same line, and leaves other notices intact', async () => {
     const longNotice = `[Message from Apex conversation: Inbox Sender]\nSource: apex://conversation/in-1\n\n${Array.from({ length: 6 }, (_, i) => `Row ${i + 1}`).join('\n')}`
     await dom.render(
       <ItemView item={{ id: 'n1', kind: 'notice', tone: 'info', fromConversation: 'in-1', text: longNotice }} />
     )
-    expect(dom.host.querySelector('.incoming-message.incoming-structured')).not.toBeNull()
-    expect(dom.host.querySelector('.bubble-disclosure-trigger')?.getAttribute('aria-expanded')).toBe('false')
+    expect(dom.host.querySelector('.incoming-message')).toBeNull()
+    expect(dom.host.querySelector('.traffic-toggle')?.getAttribute('aria-expanded')).toBe('false')
 
     await dom.render(
       <ItemView item={{ id: 'n2', kind: 'notice', tone: 'info', fromConversation: 'in-1', text: 'Direct message' }} />
     )
-    expect(dom.host.querySelector('.incoming-message.incoming-structured')).toBeNull()
+    expect(dom.host.querySelector('.traffic')).toBeNull()
     expect(dom.host.querySelector('.incoming-message')?.textContent).toBe('Direct message')
   })
 
@@ -182,13 +179,13 @@ describe('UserMessageContent disclosure dropdowns', () => {
     // Chrome words ("lines", "Open") must not produce false matches
     await setInput(input, 'lines')
     expect(dom.host.querySelector('.conv-find-count')?.textContent).toBe('No matches')
-    expect(dom.host.querySelector('.bubble-disclosure-trigger')?.getAttribute('aria-expanded')).toBe('false')
+    expect(dom.host.querySelector('.traffic-toggle')?.getAttribute('aria-expanded')).toBe('false')
 
     // Word appearing in both preview and body counts exactly once and auto-expands the dropdown
     await setInput(input, 'UNIQUE_NEEDLE_TAG')
     expect(dom.host.querySelector('.conv-find-count')?.textContent).toBe('1 / 1')
-    expect(dom.host.querySelector('.bubble-disclosure-trigger')?.getAttribute('aria-expanded')).toBe('true')
-    expect(dom.host.querySelector<HTMLElement>('.bubble-disclosure-body')?.hidden).toBe(false)
+    expect(dom.host.querySelector('.traffic-toggle')?.getAttribute('aria-expanded')).toBe('true')
+    expect(dom.host.querySelector<HTMLElement>('.traffic-body')?.hidden).toBe(false)
 
     // Token deeper in the body also matches
     await setInput(input, 'DEEP_HIDDEN_TOKEN')

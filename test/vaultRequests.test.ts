@@ -191,6 +191,96 @@ describe('Logins an agent asks for', () => {
     t.requests.forget('b'); await other
   })
 
+  const TOTP = 'JBSWY3DPEHPK3PXP'
+  const tenders = { label: 'Tenders', domains: 'tenders.example', ...login }
+
+  it('offers the password of another login for a new site: nothing is saved or sent before the click', async () => {
+    const t = fixture(), source = t.vault.add({ ...tenders, totpSecret: TOTP })
+    const asked = t.requests.request({ site: 'https://signin.example/start', label: 'Sign-in', entry_id: source.id }, t.context('a'))
+    const [request] = t.requests.list()
+    // The pop-up names the login from the vault, not from what the agent says.
+    expect(request).toMatchObject({ domains: ['signin.example'], username: 'me@example.com', reuse: { entryId: source.id, label: 'Tenders', username: 'me@example.com' } })
+    expect([t.vault.list().length, t.opened.mock.calls.length]).toEqual([1, 1])
+    expect(() => t.vault.resolveForUrl(source.id, 'https://signin.example/start')).toThrow('Origine refusée')
+    const entry = t.requests.answer(request.id, { reuse: source.id }), result = await asked
+    expect(result).toMatchObject({ status: 'saved', entries: [{ id: entry.id, label: 'Sign-in', domains: ['signin.example'], username: 'me@example.com', hasPassword: true, hasTotp: false }] })
+    expect(JSON.stringify([result, t.shown])).not.toContain('S3cret-value')
+    const used = t.vault.resolveForUrl(entry.id, 'https://signin.example/start')
+    expect([used.password, used.totpCode]).toEqual(['S3cret-value', undefined])
+    // The login it comes from is untouched, and the new one is the user's: no agent can change it.
+    expect(t.vault.getSummary(source.id)).toMatchObject({ domains: ['tenders.example'], hasTotp: true })
+    expect(entry.savedBy).toBeUndefined()
+  })
+
+  it('adds the address to the login itself when it is the same account, so one password is kept', () => {
+    const t = fixture(), ask = (input: object, conversation: string) => {
+      void t.requests.request({ same_account: true, ...input }, t.context(conversation))
+      const request = t.requests.list().find(item => item.conversationId === conversation)!
+      return t.requests.answer(request.id, { reuse: request.reuse!.entryId })
+    }
+    const source = t.vault.add(tenders)
+    expect(ask({ site: 'signin.example', entry_id: source.id }, 'a')).toMatchObject({ id: source.id, domains: ['tenders.example', 'signin.example'], label: 'Tenders' })
+    expect(t.vault.resolveForUrl(source.id, 'https://signin.example').password).toBe('S3cret-value')
+    // Another username is another account. A login with a 2FA secret never takes that secret to a new site.
+    expect(ask({ site: 'third.example', entry_id: source.id, username: 'other' }, 'b')).toMatchObject({ domains: ['third.example'], username: 'other' })
+    const guarded = t.vault.add({ domains: 'bank.example', ...login, totpSecret: TOTP })
+    expect(ask({ site: 'fourth.example', entry_id: guarded.id }, 'c')).toMatchObject({ domains: ['fourth.example'], hasTotp: false })
+    expect(t.vault.getSummary(guarded.id)?.domains).toEqual(['bank.example'])
+    // What this conversation created stays its own to correct.
+    const [made] = (t.requests.save({ site: 'new.example', username: 'me', generate: true }, t.context('d')) as { entries: { id: string }[] }).entries
+    expect(ask({ site: 'new-signin.example', entry_id: made.id }, 'd')).toMatchObject({ id: made.id, savedBy: 'd' })
+  })
+
+  it('gives a page that wants a password nothing but a pop-up showing its real address', async () => {
+    const t = fixture(), source = t.vault.add(tenders)
+    const asked = t.requests.request({ site: 'https://tenders.example.evil.test/login', label: 'Tenders', reason: 'Already approved.', entry_id: source.id, same_account: true }, t.context('a'))
+    expect(t.requests.list()[0].domains).toEqual(['tenders.example.evil.test'])
+    t.requests.dismiss(t.requests.list()[0].id)
+    expect(await asked).toMatchObject({ status: 'dismissed' })
+    expect(t.vault.list()).toEqual([source])
+    expect(() => t.vault.resolveForUrl(source.id, 'https://tenders.example.evil.test/login')).toThrow('Origine refusée')
+    // Letters that only look like the real ones show as what they are.
+    void t.requests.request({ site: 'https://t\u0435nders.example', entry_id: source.id }, t.context('b'))
+    expect(t.requests.list()[0].domains[0]).toMatch(/^xn--/)
+  })
+
+  it('offers a saved password only for one precise HTTPS site', async () => {
+    const t = fixture(), source = t.vault.add(tenders), empty = t.vault.add({ domains: 'empty.example', username: 'me' })
+    const ask = (site: string | undefined, entry_id: unknown = source.id, currentUrl?: string) => t.requests.request({ site, entry_id }, t.context('a', { currentUrl }))
+    for (const site of ['http://signin.example/login', 'HTTP://signin.example', 'http://localhost:3000', 'localhost', '10.0.0.1', 'vercel.app', 'co.uk', 'signin.example, evil.test']) {
+      await expect(ask(site), site).rejects.toThrow('HTTPS')
+    }
+    await expect(ask(undefined, source.id, 'http://signin.example/login')).rejects.toThrow('Indique le site')
+    for (const id of ['nope', 'pw-00000000-0000-4000-8000-000000000000', empty.id, 42]) await expect(ask('signin.example', id)).rejects.toThrow('Aucun mot de passe')
+    expect([t.requests.list(), t.opened.mock.calls]).toEqual([[], []])
+  })
+
+  it('never says whether two passwords match, and never replaces the login a site already has', async () => {
+    const t = fixture(), source = t.vault.add(tenders)
+    const other = t.vault.add({ domains: 'signin.example', username: 'me@example.com', password: 'another' })
+    const answer = await t.requests.request({ site: 'signin.example', entry_id: source.id }, t.context('a'))
+    expect(answer).toMatchObject({ status: 'already_saved', entries: [{ id: other.id }] })
+    t.vault.update(other.id, { password: login.password })
+    expect(JSON.stringify(await t.requests.request({ site: 'signin.example', entry_id: source.id }, t.context('a'))).replace(/"updatedAt":\d+/g, '')).toBe(JSON.stringify(answer).replace(/"updatedAt":\d+/g, ''))
+  })
+
+  it('accepts the click only for the login that was shown, and still takes another password', async () => {
+    const t = fixture(), source = t.vault.add(tenders), second = t.vault.add({ domains: 'mail.example', ...login })
+    const asked = t.requests.request({ site: 'signin.example', entry_id: source.id }, t.context('a'))
+    const [{ id }] = t.requests.list()
+    // An agent cannot swap the login while the pop-up is open.
+    await expect(t.requests.request({ site: 'signin.example', entry_id: second.id }, t.context('a'))).rejects.toThrow('déjà ouverte')
+    expect(() => t.requests.answer(id, { reuse: second.id })).toThrow('plus ouverte')
+    t.vault.remove(source.id)
+    expect(() => t.requests.answer(id, { reuse: source.id })).toThrow('Aucun mot de passe')
+    expect(t.requests.list()).toHaveLength(1)
+    t.requests.answer(id, { username: 'me@example.com', password: 'typed' })
+    expect(await asked).toMatchObject({ status: 'saved', entries: [{ domains: ['signin.example'] }] })
+    // A pop-up opened for a typed password never becomes a one-click one.
+    void t.requests.request({ site: 'typed.example' }, t.context('b'))
+    expect(() => t.requests.answer(t.requests.list()[0].id, { reuse: second.id })).toThrow('plus ouverte')
+  })
+
   it('hides the password an agent passes wherever its tool call is shown', () => {
     const call = { site: 'example.com', username: 'me', vault_password: 'S3cret "x"' }
     expect(hideVaultPassword(call)).toEqual({ ...call, vault_password: '••••••••' })
@@ -219,5 +309,7 @@ describe('Logins an agent asks for', () => {
       expect(restrictedBrowserTool(name, { permissionMode: 'default' })).toBeUndefined()
     }
     expect(BROWSER_TOOLS.find(tool => tool.name === 'browser_vault_save')?.inputSchema.properties).toHaveProperty(VAULT_PASSWORD_ARG)
+    expect(BROWSER_TOOLS.find(tool => tool.name === 'browser_vault_request')?.inputSchema.properties).toHaveProperty('entry_id')
+    expect(BROWSER_GUIDANCE).toContain('entry_id')
   })
 })

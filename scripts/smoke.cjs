@@ -1,8 +1,9 @@
 // Drives the real built app in a throwaway home: sends a message, reads the streamed reply, writes while a long command
 // runs, answers a question from the Activity panel, opens a group, types a login an agent asked for, sees an agent
-// save logins itself, keeps a conversation in quick access, reads the routines, changes a setting and looks at the Load Manager
-// while heavy commands run. A scripted engine stands in for Claude Code and a script for the remote machines, so nothing
-// is signed in, sent or billed. It opens windows, so it only runs on a build machine:
+// save logins itself, keeps a conversation in quick access, has one conversation report to another, reads the routines,
+// changes a setting and looks at the Load Manager while heavy commands run. A scripted engine stands in for Claude Code
+// and a script for the remote machines, so nothing is signed in, sent or billed. It opens windows, so it only runs on a
+// build machine:
 //   npx electron-vite build && CI=1 npx electron scripts/smoke.cjs
 // Screenshots and result.json land in test/screenshots/smoke (or SMOKE_OUT).
 'use strict'
@@ -11,6 +12,7 @@ const { homedir } = require('node:os')
 const { join } = require('node:path')
 
 const SECRET = 'smoke-S3cret-phrase'
+const LEAD = '11111111-1111-4111-8111-111111111111', WORKER = '22222222-2222-4222-8222-222222222222'
 
 if (process.argv.includes('--engine')) engine(process.argv.slice(process.argv.indexOf('--engine') + 1))
 else if (!process.env.CI) {
@@ -91,6 +93,39 @@ function engine(args) {
     }
     answer(`Logins: ${seen.join(', ')}.`)
   }
+  /** The same password on another address: the agent finds the login in the vault and proposes it. */
+  const reuseLogin = async () => {
+    const config = flag('--mcp-config'), server = JSON.parse(config.startsWith('{') ? config : readFileSync(config, 'utf8')).mcpServers.relais_browser
+    const conversation_id = /conversation_id="([^"]+)"/.exec(args.join(' '))[1]
+    const call = async (name, input) => {
+      const reply = await fetch(server.url, {
+        method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { conversation_id, ...input } } })
+      })
+      const { result } = await reply.json(), text = result.content[0].text
+      if (JSON.stringify(result).includes(SECRET)) throw Error('the password came back')
+      if (result.isError) throw Error(text)
+      return JSON.parse(text)
+    }
+    const [entry] = (await call('browser_vault_list', { query: 'given.example' })).entries
+    const { status, entries } = await call('browser_vault_request', { site: 'https://signin.example/login', label: 'Sign-in', reason: 'To download your invoice.', entry_id: entry.id })
+    answer(`Reused login: ${status}, ${entries?.[0].domains.join()}.`)
+  }
+  /** A worker tells the organizer twice. The organizer has nothing to say to the user about it. */
+  const report = async () => {
+    const config = flag('--mcp-config'), server = JSON.parse(config.startsWith('{') ? config : readFileSync(config, 'utf8')).mcpServers.relais_browser
+    const conversation_id = /conversation_id="([^"]+)"/.exec(args.join(' '))[1]
+    for (const [index, message] of ['First report: the folder is ready.', 'Second report: the archive is ready.'].entries()) {
+      const reply = await fetch(server.url, {
+        method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'send_conversation_message', arguments: { conversation_id, target_id: LEAD, message, request_id: `report-${index}` } } })
+      })
+      const { result } = await reply.json()
+      if (result.isError) throw Error(result.content[0].text)
+    }
+    answer('Reported twice.')
+  }
+  const silent = () => say({ type: 'result', subtype: 'success', is_error: false, result: '', queued_turn_count: 0, uuid: uuid(), session_id: session })
   /** Heavy commands, started the way Claude Code starts them: one shell each, after the file Apex names. */
   const heavy = async () => {
     const start = (line) => require('node:child_process').spawn('/bin/zsh', ['-c', `[ -z "$CLAUDE_ENV_FILE" ] || . "$CLAUDE_ENV_FILE"; node node_modules/${line}`], { stdio: 'ignore' })
@@ -118,6 +153,9 @@ function engine(args) {
       else if (text.includes('End it now')) ended()
       else if (text.includes('Check everything')) void heavy()
       else if (text.includes('Save my logins')) saveLogins().catch((error) => answer(`Logins failed: ${error}`))
+      else if (text.includes('Report to the organizer')) report().catch((error) => answer(`Report failed: ${error}`))
+      else if (text.includes('[Message from Apex conversation:')) silent()
+      else if (text.includes('Sign in there too')) reuseLogin().catch((error) => answer(`Reuse failed: ${error}`))
       else if (text.includes('Log me in')) askLogin().catch((error) => answer(`Login request failed: ${error}`))
       else answer(`The scripted engine read: ${text.slice(0, 40)}`)
     }
@@ -171,7 +209,6 @@ esac
   Notification.prototype.show = function () { pings.push({ title: this.title, body: this.body }) }
 
   const now = Date.now(), conversation = (title, more) => ({ createdInRelais: true, accountId: 'cli', cwd: work, title, createdAt: now, lastActivityAt: now, ...more })
-  const LEAD = '11111111-1111-4111-8111-111111111111', WORKER = '22222222-2222-4222-8222-222222222222'
   writeFileSync(join(data, 'state.json'), JSON.stringify({
     version: 1, prefsVersion: 3,
     accounts: [{ id: 'cli', label: 'Smoke', letter: 'S', color: '#D97757', provider: 'claude', kind: 'cli', configDir: null, loggedIn: true, email: 'smoke@example.com' }],
@@ -299,6 +336,23 @@ esac
       const readable = files.filter((file) => readFileSync(file).includes(SECRET))
       if (readable.length) throw Error(`The password is readable in ${readable.join(', ')}`)
     })
+    await step('a saved password is offered for a new site', async () => {
+      await send('Sign in there too')
+      await until('the pop-up', `!!document.querySelector('dialog.vault-request[open]')`)
+      await until('the login and the site', `['given.example', 'me@example.com', 'signin.example'].every((text) => document.querySelector('.vault-request-reuse')?.innerText.includes(text))`)
+      if (await js(`!!document.querySelector('dialog.vault-request input')`)) throw Error('There is something to type')
+      // Return must never send a password by accident.
+      pressReturn()
+      await pause(500)
+      if (!(await js(`!!document.querySelector('dialog.vault-request[open]')`))) throw Error('Return answered the pop-up')
+    })
+    await step('one click and the agent goes on', async () => {
+      await until('the button', `document.querySelector('dialog.vault-request .btn.primary')?.disabled === false`)
+      await click('Use this password', `document.querySelector('dialog.vault-request .btn.primary')`)
+      await until('the pop-up to close', `!document.querySelector('dialog.vault-request')`)
+      await until('the agent to go on', page('Reused login: saved, signin.example.'))
+      if ((await js(`document.documentElement.outerHTML`)).includes(SECRET)) throw Error('The password shows in the conversation')
+    })
     await step('a conversation stays in quick access', async () => {
       await click('the grouped conversation', `document.querySelector('.row[data-session-id="${WORKER}"]')`)
       await until('the grouped conversation opened', `!!document.querySelector('.row.active[data-session-id="${WORKER}"]')`)
@@ -306,6 +360,18 @@ esac
       await click('Add to quick access', byText('[role="menuitem"]', 'Add to quick access'))
       await click('its button', byText('.sidebar-shortcuts button', 'Organizer'))
       await until('the conversation opened', `!!document.querySelector('.row.active[data-session-id="${LEAD}"]') && document.querySelector('.shortcut-conversation').getAttribute('aria-current') === 'page'`)
+    })
+    await step('messages between conversations stay on one line', async () => {
+      await click('the grouped conversation', `document.querySelector('.row[data-session-id="${WORKER}"]')`)
+      await until('the grouped conversation opened', `!!document.querySelector('.row.active[data-session-id="${WORKER}"]')`)
+      await send('Report to the organizer')
+      await until('both reports sent', page('Reported twice.'))
+      await click('the organizer', `document.querySelector('.row[data-session-id="${LEAD}"]')`)
+      const run = byText('.traffic-run .traffic-toggle', '2 messages from other conversations')
+      await until('one line for both', `!!${run} && !document.querySelector('.messages .bubble')?.innerText.includes('Message from Apex conversation')`)
+      if (await js(page('First report'))) throw Error('A folded message shows')
+      await click('that line', run)
+      await until('one line each', `[...document.querySelectorAll('.traffic-line')].filter((line) => line.getClientRects().length && line.innerText.includes('Grouped worker') && line.getBoundingClientRect().height < 30).length === 2`)
     })
     await step('the routines and their state', async () => {
       await click('Routines', byText('.sidebar-shortcuts button', 'Routines'))

@@ -1057,7 +1057,7 @@ export class BrowserController {
         ...(currentUrl ? { currentUrl } : {}),
         matches,
         ...(showAll ? { entries: vault.list(query) } : { totalEntries: vault.list().length }),
-        note: 'Metadata only: passwords and 2FA seeds never leave Apex. Use browser_vault_fill with entry_id to sign in directly on a matching HTTPS (or localhost) page.'
+        note: 'Metadata only: passwords and 2FA seeds never leave Apex. Use browser_vault_fill with entry_id to sign in directly on a matching HTTPS (or localhost) page. If no entry covers this site but one is the same account under another address, or shares its password, call browser_vault_request with its entry_id: the user only clicks once.'
       })
     }
     let navigated: Tab | undefined, watch: ReturnType<BrowserController['watchNavigation']> | undefined

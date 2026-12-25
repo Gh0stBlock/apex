@@ -27,6 +27,26 @@ it('offers a read-only receipt check, disables repeated checks and retains uncer
   expect(dom.host.textContent).not.toContain('Send unconfirmed')
 })
 
+it('shows a normal wait as one word and offers the check only when the wait is abnormal',async()=>{
+  vi.useFakeTimers()
+  try {
+    const onCheck=vi.fn(async()=>{}),item={id:'late',kind:'user' as const,text:'Is it sent?',delivery:'queued' as const,timestamp:Date.now()}
+    const render=(engine:'working'|'waiting'|'idle')=>act(async()=>dom.root.render(<ItemView item={item} engine={engine} onCheckDelivery={onCheck}/>))
+    const status=()=>dom.host.querySelector('[role="status"]')?.textContent,button=()=>dom.host.querySelector('.message-check-delivery')
+    const pass=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms)})
+    await render('working')
+    expect(status()).toBe('Waiting');expect(button()).toBeNull()
+    await pass(4*60_000);expect(status()).toBe('Waiting')
+    // The turn ended: the engine is about to read it, so the wait starts again, and it is short.
+    await render('idle');expect(status()).toBe('Waiting')
+    await pass(21_000);expect(status()).toBe('Waiting for the engine to acknowledge this message');expect(button()).not.toBeNull()
+    // Waiting for the user has no limit.
+    await render('waiting');await pass(60*60_000);expect(status()).toBe('Waiting');expect(button()).toBeNull()
+    await render('working');await pass(5*60_000+100);expect(button()).not.toBeNull()
+    expect(onCheck).not.toHaveBeenCalled()
+  } finally {vi.useRealTimers()}
+})
+
 it('renders sent image previews immediately before native echo and swaps cleanly once apex-image loads',async()=>{
   const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
   const id='msg-preview-1'

@@ -1,6 +1,6 @@
 /// <reference types="node" />
 // @vitest-environment jsdom
-import { act, useState, type ReactNode } from 'react'
+import { act, Fragment, useState, type ReactNode } from 'react'
 import { expect, it, vi } from 'vitest'
 import { useConversationScroll } from '../../src/renderer/src/components/useConversationScroll'
 import { nextFrame, useDomHost } from './helpers'
@@ -242,20 +242,24 @@ it('cancels scroll anchor restoration if the user jumps to latest while earlier 
   expect(ref.scroller.scrollTop).toBe(3200)
 })
 
-/** Opens a thread of 200px messages in a 600px view, `ids` being what is on screen so far. */
-async function openThread(sessionId: string, ids: string[], state: { ready?: boolean; complete?: boolean } = {}): Promise<HTMLDivElement> {
+/** Opens a thread of 200px messages in a 600px view, `ids` being what is on screen so far. `run` stands for its first id and the next ones. */
+async function openThread(sessionId: string, ids: string[], { run = [], ...state }: { ready?: boolean; complete?: boolean; run?: string[] } = {}): Promise<HTMLDivElement> {
   let ref!: HarnessRef
   const box = (top: number, height: number) => ({ top, bottom: top + height, left: 0, right: 800, width: 800, height, x: 0, y: top, toJSON: () => ({}) })
   const place = (el: HTMLElement) => {
     const scroller = el.closest<HTMLElement>('.messages')!
-    el.getBoundingClientRect = () => box([...scroller.querySelectorAll('[data-message-id]')].indexOf(el) * 200 - scroller.scrollTop, 200)
+    const rows = () => [...scroller.querySelectorAll('[data-run-id], [data-message-id]:not([hidden])')]
+    el.getBoundingClientRect = () => el.hidden ? box(0, 0) : box(rows().indexOf(el) * 200 - scroller.scrollTop, 200)
     scroller.getBoundingClientRect = () => box(0, 600)
-    setScrollMetrics(scroller, { scrollHeight: scroller.querySelectorAll('[data-message-id]').length * 200, clientHeight: 600 })
+    setScrollMetrics(scroller, { scrollHeight: rows().length * 200, clientHeight: 600 })
   }
   await dom.render(
     <ScrollHarness sessionId={sessionId} deps={[ids.join()]} hasMore={false} loading={false} auto load={async () => {}} onRef={r => { ref = r }}
       extra={s => <button type="button" id="latest" onClick={s.latest}>Latest</button>} {...state}>
-      {ids.map(id => <div key={id} data-message-id={id} ref={(el) => { if (el) place(el) }}>{id}</div>)}
+      {ids.map(id => <Fragment key={id}>
+        {run[0] === id && <div data-run-id={id} ref={(el) => { if (el) place(el) }}>{run.length} messages</div>}
+        <div data-message-id={id} hidden={run.includes(id)} ref={(el) => { if (el) place(el) }}>{id}</div>
+      </Fragment>)}
     </ScrollHarness>
   )
   return ref.scroller
@@ -287,4 +291,11 @@ it('waits for the message being read when only live messages are on screen, unle
   await openThread('partial-1', ['m9'], { complete: false })
   await act(async () => { document.querySelector<HTMLButtonElement>('#latest')!.click() })
   expect((await openThread('partial-1', tenMessages)).scrollTop).toBe(2000)
+})
+
+it('returns to the line of the run when the message being read has been folded since', async () => {
+  await dispatchScroll(await openThread('folded-1', tenMessages), 1000)
+  await dom.remount()
+  // m5 was at the top of the view. m4 to m6 now share one line, the fifth row.
+  expect((await openThread('folded-1', tenMessages, { run: ['m4', 'm5', 'm6'] })).scrollTop).toBe(800)
 })

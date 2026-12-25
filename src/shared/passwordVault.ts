@@ -76,10 +76,15 @@ export interface VaultRequest {
   reason?: string
   /** Already known by the agent: the user only types the password. */
   username?: string
+  /** A saved login whose password would also serve this site: one click, nothing to type. Read from the vault, not from the agent. */
+  reuse?: { entryId: string; label: string; username: string }
 }
 
+/** Either the click on a saved login (the id of the one that was shown), or what the user typed. */
+export type VaultRequestAnswer = { reuse: string } | VaultTypedLogin
+
 /** What the user typed in the pop-up; name and site only when they changed them. */
-export interface VaultRequestAnswer {
+export interface VaultTypedLogin {
   username: string
   password: string
   totpSecret?: string

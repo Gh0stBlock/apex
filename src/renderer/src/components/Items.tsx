@@ -1,15 +1,17 @@
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useState, type ReactNode } from 'react'
+import type { ReceiptEngine } from '../../../shared/pendingMessages'
+import type { ConversationTurn } from '../../../shared/process'
+import { isTraffic, sentMessage } from '../../../shared/traffic'
 import type { Item } from '../../../shared/types'
-import { parseUserMessage } from '../../../shared/userMessage'
 import { useI18n } from '../i18n'
 import { clearSentImagePreviewAt, getSentImagePreviews } from '../sentImagePreviews'
 import { toast } from '../store'
 import { shortPath } from '../util'
-import { ConversationText } from './ConversationLink'
 import { FileCards } from './FileCards'
 import { IconCheck, IconChevron, IconCopy } from './icons'
 import { Markdown } from './Markdown'
-import { errorText } from './ui'
+import { MessageDelivery } from './MessageDelivery'
+import { TrafficLine } from './Traffic'
 import { UserMessageContent } from './UserMessageContent'
 
 type ToolItem = Extract<Item, { kind: 'tool' }>
@@ -170,62 +172,53 @@ function SentAwareImage({ messageId, index, url, width, height, alt }: {
   )
 }
 
-export const ItemView = memo(function ItemView({ item, onCheckDelivery, searchHighlight = false, onInspect }: {
+export const ItemView = memo(function ItemView({ item, work, engine, onCheckDelivery, searchHighlight = false, onInspect, onOpenChange }: {
   item: Item
+  /** The finished turn that a message nobody typed started, to sum up at the end of its line. */
+  work?: ConversationTurn
+  /** What the engine is doing, for a message it has not confirmed yet. */
+  engine?: ReceiptEngine
   onCheckDelivery?: () => Promise<void>
   searchHighlight?: boolean
   onInspect?: () => void
+  onOpenChange?: (id: string, open: boolean) => void
 }) {
   const { t, language } = useI18n()
   const [copied, setCopied] = useState(false)
-  const [checking, setChecking] = useState(false)
-  const parsedUser = useMemo(
-    () => (item.kind === 'user' && !item.resumeRequest) || (item.kind === 'notice' && item.fromConversation)
-      ? parseUserMessage(item.text)
-      : null,
-    [item]
-  )
+  const message = sentMessage(item)
   switch (item.kind) {
     case 'user': {
       const safeAttachments = item.attachments?.filter(img => /^apex-image:\/\/local\/[a-f0-9]{64}$/.test(img.url)) ?? []
       const localPreviews = !safeAttachments.length ? getSentImagePreviews(item.id)?.filter((img): img is NonNullable<typeof img> => !!img) : undefined
-      const structured = parsedUser?.kind === 'conversation' || parsedUser?.kind === 'agent-chat'
-      const bubbleClass = [
-        'bubble',
-        structured ? 'bubble-structured' : '',
-        parsedUser?.collapsible ? 'bubble-collapsible' : '',
-        parsedUser?.kind === 'long' ? 'bubble-has-long' : ''
-      ].filter(Boolean).join(' ')
+      const delivery = (item.delivery === 'queued' || item.delivery === 'unconfirmed') && <MessageDelivery item={item} engine={engine} onCheck={onCheckDelivery} />
+      const attached = (
+        <>
+          {!!item.files?.length && <FileCards files={item.files} />}
+          {safeAttachments.length ? (
+            <div className="message-images">
+              {safeAttachments.map((img, i) => <SentAwareImage key={img.url} messageId={item.id} index={i} url={img.url} width={img.width} height={img.height} alt={`${t('Image jointe', 'Attached image')} ${i + 1}`} />)}
+            </div>
+          ) : localPreviews?.length ? (
+            <div className="message-images">
+              {localPreviews.map((img, i) => <img key={`${item.id}:local:${i}`} src={img.url} width={img.width} height={img.height} decoding="sync" alt={`${t('Image jointe', 'Attached image')} ${i + 1}`} />)}
+            </div>
+          ) : item.images ? <div className="attach-note">{item.images} image{item.images > 1 ? 's' : ''} jointe{item.images > 1 ? 's' : ''}</div> : null}
+        </>
+      )
+      if (isTraffic(message)) return (
+        <>
+          <TrafficLine id={item.id} message={message} work={work} delivery={delivery} searchHighlight={searchHighlight} onInspect={onInspect} onOpenChange={onOpenChange} />
+          {attached}
+        </>
+      )
       return (
         <div className="msg user">
-          <div className={bubbleClass}>
-            {!!item.files?.length && <FileCards files={item.files} />}
-            {safeAttachments.length ? (
-              <div className="message-images">
-                {safeAttachments.map((img, i) => <SentAwareImage key={img.url} messageId={item.id} index={i} url={img.url} width={img.width} height={img.height} alt={`${t('Image jointe', 'Attached image')} ${i + 1}`} />)}
-              </div>
-            ) : localPreviews?.length ? (
-              <div className="message-images">
-                {localPreviews.map((img, i) => <img key={`${item.id}:local:${i}`} src={img.url} width={img.width} height={img.height} decoding="sync" alt={`${t('Image jointe', 'Attached image')} ${i + 1}`} />)}
-              </div>
-            ) : item.images ? <div className="attach-note">{item.images} image{item.images > 1 ? 's' : ''} jointe{item.images > 1 ? 's' : ''}</div> : null}
+          <div className={`bubble${message?.kind === 'long' ? ' bubble-has-long' : ''}`}>
+            {attached}
             {item.resumeRequest
               ? t(item.delivery === 'sent' ? 'Reprise confirmée par Google' : 'Reprise demandée', item.delivery === 'sent' ? 'Google confirmed the restart' : 'Resume requested')
-              : parsedUser
-                ? <UserMessageContent key={item.id} parsed={parsedUser} searchHighlight={searchHighlight} onInspect={onInspect} />
-                : <ConversationText text={item.text} />}
-            {item.delivery === 'queued' && <div className="message-delivery" role="status">{t('En attente de confirmation du moteur', 'Waiting for the engine to acknowledge this message')}</div>}
-            {item.delivery === 'unconfirmed' && <div className="message-delivery" role="status">{t('Envoi non confirmé : vérifier le fil avant de renvoyer.', 'Send unconfirmed: check the thread before resending.')}</div>}
-            {onCheckDelivery && (item.delivery === 'queued' || item.delivery === 'unconfirmed') && (
-              <button type="button" className="btn small message-check-delivery" disabled={checking}
-                title={t('Relit l’historique sans renvoyer le message.', 'Rereads history without sending this message again.')}
-                onClick={() => {
-                  setChecking(true)
-                  void Promise.resolve().then(onCheckDelivery).catch(e => toast(errorText(e))).finally(() => setChecking(false))
-                }}>
-                {checking ? t('Vérification…', 'Checking…') : t('Vérifier la réception', 'Check receipt')}
-              </button>
-            )}
+              : message && <UserMessageContent key={item.id} parsed={message} searchHighlight={searchHighlight} onInspect={onInspect} />}
+            {delivery}
           </div>
         </div>
       )
@@ -246,18 +239,11 @@ export const ItemView = memo(function ItemView({ item, onCheckDelivery, searchHi
     case 'thinking': return <Thinking text={item.text} />
     case 'tool': return <ToolRow item={item} />
     case 'notice':
-      if (item.fromConversation) {
-        const structured = parsedUser?.kind === 'conversation' || parsedUser?.kind === 'agent-chat'
-        const incomingClass = [
-          'notice info incoming-message',
-          structured ? 'incoming-structured' : '',
-          parsedUser?.kind === 'long' ? 'incoming-long' : ''
-        ].filter(Boolean).join(' ')
+      if (isTraffic(message)) return <TrafficLine id={item.id} message={message} searchHighlight={searchHighlight} onInspect={onInspect} onOpenChange={onOpenChange} />
+      if (message) {
         return (
-          <div className={incomingClass}>
-            {parsedUser
-              ? <UserMessageContent key={item.id} parsed={parsedUser} searchHighlight={searchHighlight} onInspect={onInspect} />
-              : <ConversationText text={item.text} />}
+          <div className={`notice info incoming-message${message.kind === 'long' ? ' incoming-long' : ''}`}>
+            <UserMessageContent key={item.id} parsed={message} searchHighlight={searchHighlight} onInspect={onInspect} />
           </div>
         )
       }

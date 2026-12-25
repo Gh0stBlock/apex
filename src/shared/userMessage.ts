@@ -1,11 +1,6 @@
 import { conversationLinkId } from './conversationLinks'
 
-/**
- * Thresholds for collapsing user bubbles so long relayed or pasted prompts do not flood the timeline.
- * Structured inter-conversation and Agent Chat messages collapse earlier than normal human prompts.
- */
-export const STRUCTURED_COLLAPSE_LINES = 4
-export const STRUCTURED_COLLAPSE_CHARS = 180
+/** Thresholds for collapsing user bubbles so long pasted prompts do not flood the timeline. */
 export const PLAIN_COLLAPSE_LINES = 9
 export const PLAIN_COLLAPSE_CHARS = 650
 
@@ -16,39 +11,39 @@ const APEX_CONVERSATION_RE =
 
 const AGENT_CHAT_RE = /^\[Agent Chat\s*·\s*([^\r\n\]]+)\]\r?\n([\s\S]*)$/
 
+/** Written by `routinePrompt`, in the language of the app. */
+const ROUTINE_RE = /^\[(?:Apex routine|Routine Apex)\s*:\s*([^\r\n]+)\]\r?\n([\s\S]*)$/
+
+/** A line that asks for the user, as agents write it (see the Agent Chat router protocol). */
+const ATTENTION_RE = /^\s*\[ATTENTION\]/im
+
 const AGENT_CHAT_BOILERPLATE_RE =
   /^(?:Shared chat room:|New message\(s\) in |Recent messages in this room|No messages in this room yet\.|User instruction for you|Agent Chat router protocol|Your conversation_id )/i
 
+/** A message nobody typed: another conversation, Agent Chat or a routine sent it. */
+export interface TrafficMessage {
+  kind: 'conversation' | 'agent-chat' | 'routine'
+  title: string
+  sourceUrl?: string
+  body: string
+  preview: string
+  lineCount: number
+  /** One of its lines asks for the user. */
+  attention: boolean
+}
+
 export type ParsedUserMessage =
-  | {
-      kind: 'conversation'
-      title: string
-      sourceUrl?: string
-      body: string
-      preview: string
-      lineCount: number
-      collapsible: boolean
-    }
-  | {
-      kind: 'agent-chat'
-      title: string
-      body: string
-      preview: string
-      lineCount: number
-      collapsible: boolean
-    }
+  | TrafficMessage
   | {
       kind: 'long'
       body: string
       preview: string
       lineCount: number
-      collapsible: true
     }
   | {
       kind: 'plain'
       body: string
       lineCount: number
-      collapsible: false
     }
 
 function countLines(text: string): number {
@@ -80,46 +75,34 @@ function buildPreview(body: string, skipBoilerplate = false): string {
   return clipPreview(first)
 }
 
+function traffic(kind: TrafficMessage['kind'], title: string, text: string, sourceUrl?: string): TrafficMessage {
+  const body = text.replace(/^(?:\r?\n)+/, '').replace(/\s+$/, '')
+  return {
+    kind,
+    title: normalizeSpace(title),
+    ...(sourceUrl ? { sourceUrl } : {}),
+    body,
+    // The first line of a routine only says when it was due.
+    preview: buildPreview(kind === 'routine' ? body.replace(/^.*(?:\r?\n)+/, '') : body, kind === 'agent-chat'),
+    lineCount: countLines(body),
+    attention: ATTENTION_RE.test(body)
+  }
+}
+
 /**
- * Classifies a user/incoming message text so long inter-conversation messages, Agent Chat wakes
- * and large pasted prompts can render behind a compact disclosure dropdown while short messages
- * stay untouched.
+ * Classifies a user/incoming message text: messages from other conversations, Agent Chat wakes and routines render as
+ * one quiet line, large pasted prompts behind a disclosure, and everything else stays untouched.
  */
 export function parseUserMessage(text: string): ParsedUserMessage {
-  const convMatch = APEX_CONVERSATION_RE.exec(text)
-  if (convMatch) {
-    const title = normalizeSpace(convMatch[1])
-    const rawSource = convMatch[2]?.trim()
-    const sourceUrl = rawSource && conversationLinkId(rawSource) ? rawSource : undefined
-    const body = (convMatch[3] ?? '').replace(/^(?:\r?\n)+/, '').replace(/\s+$/, '')
-    const lineCount = countLines(body)
-    const collapsible = body.length > 0 && (lineCount >= STRUCTURED_COLLAPSE_LINES || body.length >= STRUCTURED_COLLAPSE_CHARS)
-    return {
-      kind: 'conversation',
-      title,
-      ...(sourceUrl ? { sourceUrl } : {}),
-      body,
-      preview: buildPreview(body),
-      lineCount,
-      collapsible
-    }
+  const conversation = APEX_CONVERSATION_RE.exec(text)
+  if (conversation) {
+    const source = conversation[2]?.trim()
+    return traffic('conversation', conversation[1], conversation[3] ?? '', source && conversationLinkId(source) ? source : undefined)
   }
-
-  const chatMatch = AGENT_CHAT_RE.exec(text)
-  if (chatMatch) {
-    const title = normalizeSpace(chatMatch[1])
-    const body = (chatMatch[2] ?? '').replace(/^(?:\r?\n)+/, '').replace(/\s+$/, '')
-    const lineCount = countLines(body)
-    const collapsible = body.length > 0 && (lineCount >= STRUCTURED_COLLAPSE_LINES || body.length >= STRUCTURED_COLLAPSE_CHARS)
-    return {
-      kind: 'agent-chat',
-      title,
-      body,
-      preview: buildPreview(body, true),
-      lineCount,
-      collapsible
-    }
-  }
+  const chat = AGENT_CHAT_RE.exec(text)
+  if (chat) return traffic('agent-chat', chat[1], chat[2])
+  const routine = ROUTINE_RE.exec(text)
+  if (routine) return traffic('routine', routine[1], routine[2])
 
   const lineCount = countLines(text)
   if (text.length > 0 && (lineCount >= PLAIN_COLLAPSE_LINES || text.length >= PLAIN_COLLAPSE_CHARS)) {
@@ -127,15 +110,13 @@ export function parseUserMessage(text: string): ParsedUserMessage {
       kind: 'long',
       body: text,
       preview: buildPreview(text),
-      lineCount,
-      collapsible: true
+      lineCount
     }
   }
 
   return {
     kind: 'plain',
     body: text,
-    lineCount,
-    collapsible: false
+    lineCount
   }
 }

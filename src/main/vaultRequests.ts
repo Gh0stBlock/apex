@@ -1,7 +1,9 @@
-// Logins an agent needs. Either the user types the secret in a pop-up, or the agent saves one itself: a login the user
-// gave it in the conversation, or a new account whose password Apex creates. It only ever receives entry metadata.
+// Logins an agent needs. Either the user types the secret in a pop-up, or lets a saved one serve the new site in one
+// click, or the agent saves one itself: a login the user gave it in the conversation, or a new account whose password
+// Apex creates. It only ever receives entry metadata.
 import { randomUUID } from 'node:crypto'
 import {
+  canMatchSubdomains,
   generateVaultPassword,
   normalizeLoginUrl,
   parseVaultDomains,
@@ -9,14 +11,15 @@ import {
   vaultTargetOrigin,
   type VaultEntrySummary,
   type VaultRequest,
-  type VaultRequestAnswer
+  type VaultRequestAnswer,
+  type VaultTypedLogin
 } from '../shared/passwordVault'
 import type { PasswordVault } from './passwordVault'
 
 /** Below the 60 s some engines allow a tool call. Later, saving the login wakes the conversation up instead. */
 export const VAULT_REQUEST_WAIT_MS = 45_000
 
-export interface VaultRequestInput { site?: unknown; label?: unknown; reason?: unknown; username?: unknown; another_account?: unknown }
+export interface VaultRequestInput { site?: unknown; label?: unknown; reason?: unknown; username?: unknown; another_account?: unknown; entry_id?: unknown; same_account?: unknown }
 export interface VaultSaveInput { site?: unknown; label?: unknown; username?: unknown; vault_password?: unknown; generate?: unknown; length?: unknown; symbols?: unknown }
 export interface VaultRequestContext { conversationId: string; conversationTitle: string; currentUrl?: string; signal?: AbortSignal }
 export type VaultRequestResult =
@@ -24,7 +27,7 @@ export type VaultRequestResult =
   | { status: 'dismissed' | 'waiting'; note: string }
 
 interface Deps {
-  vault: Pick<PasswordVault, 'add' | 'update' | 'list'>
+  vault: Pick<PasswordVault, 'add' | 'update' | 'list' | 'share' | 'getSummary'>
   changed: (requests: VaultRequest[]) => void
   /** A pop-up just opened: tell a user who is not looking at Apex. */
   opened: (request: VaultRequest) => void
@@ -33,7 +36,7 @@ interface Deps {
   waitMs?: number
 }
 type Outcome = { saved: VaultEntrySummary } | { dismissed: true }
-interface Pending { request: VaultRequest; anotherAccount: boolean; waiters: Set<(outcome: Outcome) => void> }
+interface Pending { request: VaultRequest; anotherAccount: boolean; sameAccount: boolean; waiters: Set<(outcome: Outcome) => void> }
 
 /** Agent-written text shown to the user: one line, no control or bidirectional override characters. */
 const line = (value: unknown, max: number): string => typeof value === 'string'
@@ -61,25 +64,40 @@ export class VaultRequests {
     const domains = parseVaultDomains(site), anotherAccount = input.another_account === true
     const known = anotherAccount ? [] : this.deps.vault.list().filter(entry => covers(entry, domains))
     if (known.length) return saved('already_saved', known)
+    const reuse = input.entry_id === undefined ? undefined : this.reusable(input.entry_id, site, domains)
 
     let item = [...this.pending.values()].find(open => open.request.conversationId === context.conversationId)
-    if (item && item.request.domains.join() !== domains.join()) {
+    if (item && (item.request.domains.join() !== domains.join() || (reuse && reuse.entryId !== item.request.reuse?.entryId))) {
       throw new Error(`Une fenêtre est déjà ouverte pour ${item.request.domains[0]}. Attends sa réponse avant d’en demander une autre.`)
     }
     if (!item) {
-      const loginUrl = loginUrlOf(site), reason = line(input.reason, 200), username = line(input.username, 320)
+      const loginUrl = loginUrlOf(site), reason = line(input.reason, 200), username = line(input.username, 320) || reuse?.username
       item = {
         request: {
           id: randomUUID(), conversationId: context.conversationId, conversationTitle: line(context.conversationTitle, 120),
-          label: line(input.label, 80) || domains[0], domains, ...(loginUrl ? { loginUrl } : {}), ...(reason ? { reason } : {}), ...(username ? { username } : {})
+          label: line(input.label, 80) || domains[0], domains, ...(loginUrl ? { loginUrl } : {}), ...(reason ? { reason } : {}), ...(username ? { username } : {}), ...(reuse ? { reuse } : {})
         },
-        anotherAccount, waiters: new Set()
+        anotherAccount, sameAccount: input.same_account === true, waiters: new Set()
       }
       this.pending.set(item.request.id, item)
       this.changed()
       this.deps.opened(item.request)
     }
     return this.wait(item, context.signal)
+  }
+
+  /**
+   * The saved login an agent proposes for a new site. A web page can talk an agent into sending a password to the wrong
+   * place, and a link or a redirect between two sites proves nothing either (a page can carry anyone's links): only the
+   * user's click, in front of the site's real address, lets a password go there.
+   */
+  private reusable(entryId: unknown, site: string, domains: string[]): NonNullable<VaultRequest['reuse']> {
+    const entry = typeof entryId === 'string' ? this.deps.vault.getSummary(entryId) : undefined
+    if (!entry?.hasPassword) throw new Error('Aucun mot de passe enregistré sous cet identifiant d’entrée.')
+    if (/^http:/i.test(site) || domains.length !== 1 || !canMatchSubdomains(domains[0])) {
+      throw new Error('Un mot de passe déjà enregistré ne peut servir qu’à un site HTTPS précis (par exemple login.example.com).')
+    }
+    return { entryId: entry.id, label: line(entry.label, 120), username: line(entry.username, 320) }
   }
 
   /**
@@ -110,24 +128,33 @@ export class VaultRequests {
     return saved('saved', [entry], given ? SIGN_IN : 'Apex created the password; you cannot read it. On the sign-up form, call browser_vault_fill with username_ref and password_ref, then again with the confirmation field as password_ref, and submit with browser_click. If the site refuses the password, call browser_vault_save again with another length or symbols:false, then fill again.')
   }
 
-  /** Saves what the user typed. A refused value throws and leaves the pop-up open. */
+  /** Saves what the user typed, or lets the saved login they were shown serve this site. A refusal throws and leaves the pop-up open. */
   answer(id: string, input: VaultRequestAnswer): VaultEntrySummary {
     const item = this.pending.get(id)
     if (!item) throw new Error('Cette demande n’est plus ouverte.')
-    if (typeof input?.password !== 'string' || !input.password) throw new Error('Indique le mot de passe.')
-    const { request } = item
-    const entry = this.deps.vault.add({
-      label: input.label ?? request.label, domains: input.domains ?? request.domains, username: input.username, password: input.password,
-      totpSecret: input.totpSecret, allowSubdomains: input.allowSubdomains,
-      // A site the user corrected no longer matches the address the agent gave.
-      loginUrl: input.domains === undefined || parseVaultDomains(input.domains).join() === request.domains.join() ? request.loginUrl : undefined
-    })
+    const entry = input && 'reuse' in input ? this.share(item, input.reuse) : this.typed(item.request, input)
     // Another conversation asking for the same site gets the login too, instead of a second pop-up.
     for (const other of [...this.pending.values()]) {
       if (other === item || (!other.anotherAccount && covers(entry, other.request.domains))) this.finish(other, { saved: entry })
     }
     this.changed()
     return entry
+  }
+
+  private share({ request, sameAccount }: Pending, entryId: string): VaultEntrySummary {
+    if (!request.reuse || request.reuse.entryId !== entryId) throw new Error('Cette demande n’est plus ouverte.')
+    const { label, domains, loginUrl, username = '' } = request
+    return this.deps.vault.share(entryId, { label, domains, loginUrl, username }, sameAccount)
+  }
+
+  private typed(request: VaultRequest, input: VaultTypedLogin): VaultEntrySummary {
+    if (typeof input?.password !== 'string' || !input.password) throw new Error('Indique le mot de passe.')
+    return this.deps.vault.add({
+      label: input.label ?? request.label, domains: input.domains ?? request.domains, username: input.username, password: input.password,
+      totpSecret: input.totpSecret, allowSubdomains: input.allowSubdomains,
+      // A site the user corrected no longer matches the address the agent gave.
+      loginUrl: input.domains === undefined || parseVaultDomains(input.domains).join() === request.domains.join() ? request.loginUrl : undefined
+    })
   }
 
   dismiss(id: string): void {

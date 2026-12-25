@@ -2,6 +2,13 @@ import type {Item} from './types'
 
 type UserItem=Extract<Item,{kind:'user'}>
 export const MAX_PENDING_SENDS=128
+/**
+ * How long a sent message normally waits before the engine reads it. A turn at work reads it between two steps, an engine
+ * at rest starts on it at once, and one that is waiting for the user has no limit. Display only: nothing is sent again.
+ */
+export type ReceiptEngine='working'|'waiting'|'idle'
+export const RECEIPT_PATIENCE_MS:Record<ReceiptEngine,number>={working:5*60_000,waiting:Infinity,idle:20_000}
+
 /** Only visible message data is durable: no injected instructions, raw image data or credentials. */
 export function savedOutgoingMessages(value:unknown):UserItem[] {
   if(!Array.isArray(value))return []

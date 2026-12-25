@@ -5,7 +5,7 @@ import { IconChevronDown, IconSearch, IconX } from './icons'
 
 export const OPEN_CONVERSATION_FIND = 'apex:conversation-find'
 
-const SKIP_SELECTOR = '.message-copy, .read-code, .message-check-delivery, .message-delivery, button.tool-head, .bubble-disclosure-kind, .bubble-disclosure-meta, .bubble-disclosure-preview, .bubble-disclosure-footer, .bubble-source-link, .bubble-long-toggle'
+const SKIP_SELECTOR = '.message-copy, .read-code, .message-check-delivery, .message-delivery, button.tool-head, .traffic-kind, .traffic-preview, .traffic-work, .traffic-open, .traffic-less, .bubble-long-toggle'
 const HIGHLIGHT_ALL = 'conv-find'
 const HIGHLIGHT_ACTIVE = 'conv-find-active'
 

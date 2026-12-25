@@ -2,9 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   PLAIN_COLLAPSE_CHARS,
   PLAIN_COLLAPSE_LINES,
-  parseUserMessage,
-  STRUCTURED_COLLAPSE_CHARS,
-  STRUCTURED_COLLAPSE_LINES
+  parseUserMessage
 } from '../src/shared/userMessage'
 
 describe('parseUserMessage', () => {
@@ -13,12 +11,11 @@ describe('parseUserMessage', () => {
     expect(res).toEqual({
       kind: 'plain',
       body: 'Can you review this diff?\nThanks!',
-      lineCount: 2,
-      collapsible: false
+      lineCount: 2
     })
   })
 
-  it('parses a long inter-conversation message into a collapsible disclosure with combined preview', () => {
+  it('parses an inter-conversation message with its header, source link and combined preview', () => {
     const body = [
       'AUDIT_SPRINT_DONE',
       '',
@@ -36,38 +33,30 @@ describe('parseUserMessage', () => {
     expect(res.sourceUrl).toBe('apex://conversation/conv-42')
     expect(res.body).toBe(body)
     expect(res.lineCount).toBe(6)
-    expect(res.collapsible).toBe(true)
+    expect(res.attention).toBe(false)
     expect(res.preview).toBe('AUDIT_SPRINT_DONE · Read-only review finished with 0 blocking defects across 13 files.')
   })
 
-  it('keeps short inter-conversation messages non-collapsible while extracting header and source link', () => {
-    const raw = '[Message from Apex conversation: Build worker]\nSource: apex://conversation/w-1\n\nAll tests passed.'
-    const res = parseUserMessage(raw)
-    expect(res.kind).toBe('conversation')
-    if (res.kind !== 'conversation') return
-    expect(res.title).toBe('Build worker')
-    expect(res.sourceUrl).toBe('apex://conversation/w-1')
-    expect(res.body).toBe('All tests passed.')
-    expect(res.lineCount).toBe(1)
-    expect(res.collapsible).toBe(false)
+  it('notices a line that asks for the user, not a sentence that only mentions the marker', () => {
+    const message = (body: string) => parseUserMessage(`[Message from Apex conversation: Build worker]\n\n${body}`)
+    expect(message('Tests passed.\n[ATTENTION] The deposit needs your approval.')).toMatchObject({ attention: true })
+    expect(message('Start your reply with [ATTENTION] when needed.')).toMatchObject({ attention: false })
   })
 
   it('rejects malformed Source URLs and handles CRLF line endings without a Source line', () => {
-    const body = Array.from({ length: STRUCTURED_COLLAPSE_LINES }, (_, i) => `Line ${i + 1}`).join('\r\n')
+    const body = Array.from({ length: 4 }, (_, i) => `Line ${i + 1}`).join('\r\n')
     const noSource = `[Message from Apex conversation: Worker A]\r\n\r\n${body}`
     const parsed = parseUserMessage(noSource)
     expect(parsed.kind).toBe('conversation')
     if (parsed.kind !== 'conversation') return
     expect(parsed.sourceUrl).toBeUndefined()
-    expect(parsed.collapsible).toBe(true)
-    expect(parsed.lineCount).toBe(STRUCTURED_COLLAPSE_LINES)
+    expect(parsed.lineCount).toBe(4)
 
-    const badSource = `[Message from Apex conversation: Worker B]\nSource: apex://conversation/bad?send=true\n\n${'x'.repeat(STRUCTURED_COLLAPSE_CHARS)}`
+    const badSource = `[Message from Apex conversation: Worker B]\nSource: apex://conversation/bad?send=true\n\nReady.`
     const parsedBad = parseUserMessage(badSource)
     expect(parsedBad.kind).toBe('conversation')
     if (parsedBad.kind !== 'conversation') return
     expect(parsedBad.sourceUrl).toBeUndefined()
-    expect(parsedBad.collapsible).toBe(true)
   })
 
   it('parses Agent Chat wakes and skips boilerplate in the preview', () => {
@@ -85,7 +74,6 @@ describe('parseUserMessage', () => {
     expect(res.kind).toBe('agent-chat')
     if (res.kind !== 'agent-chat') return
     expect(res.title).toBe('org/team-room#1')
-    expect(res.collapsible).toBe(true)
     expect(res.preview).toContain('Alex (12:04):')
     expect(res.preview).toContain('Can we ship the new onboarding copy today?')
   })
@@ -94,7 +82,6 @@ describe('parseUserMessage', () => {
     const manyLines = Array.from({ length: PLAIN_COLLAPSE_LINES }, (_, i) => `Step ${i + 1}`).join('\n')
     const byLines = parseUserMessage(manyLines)
     expect(byLines.kind).toBe('long')
-    expect(byLines.collapsible).toBe(true)
     expect(byLines.lineCount).toBe(PLAIN_COLLAPSE_LINES)
 
     const justBelow = 'a'.repeat(PLAIN_COLLAPSE_CHARS - 1)
@@ -103,7 +90,6 @@ describe('parseUserMessage', () => {
     const oneLongParagraph = 'word '.repeat(Math.ceil(PLAIN_COLLAPSE_CHARS / 5) + 1).trim()
     const byChars = parseUserMessage(oneLongParagraph)
     expect(byChars.kind).toBe('long')
-    expect(byChars.collapsible).toBe(true)
     expect(byChars.lineCount).toBe(1)
   })
 })

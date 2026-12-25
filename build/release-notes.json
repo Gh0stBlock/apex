@@ -1,4 +1,6 @@
 [
+  "When a site uses a password you already keep in the Vault for another address, the agent no longer asks you to type it: the pop-up names the login and the site, and one click is enough. You can still type another password, and the agent never sees either.",
+  "Messages between agents now take one quiet line each, and a run of them folds into a single line with its actions and errors: click to unfold. Your messages, replies, questions and warnings never fold. A message you send during a step just says Waiting, with a check only if the wait is abnormal.",
   "Agents can now add logins to the Vault themselves: one you already gave them in the chat, or a new account whose password Apex creates and never shows them. They never change a login of yours, and the password stays hidden in the conversation.",
   "Pinned conversations are back to one column, with tighter rows. Servers, pull requests, group and state now line up at the right, group counts lose their box, and nothing moves when you hover. The whole section still folds to one line.",
   "A conversation that coordinates others now answers you while it works: long work asked by another conversation or a routine goes to a background worker too, as yours already did.",
@@ -8,7 +10,5 @@
   "Agents no longer ask you to copy a message from one conversation to another: they send it themselves.",
   "Suggested replies: after Claude answers you, the empty message box shows your likely next message. Tab uses it, Enter sends it. It uses a little quota, only after your own messages, never on an account billed by use. Turn it off in Settings > General.",
   "Claude conversations now stay available: a message you send while Claude works gets its answer in seconds, even during a long command, and nothing is stopped. Long jobs run out of sight in the same conversation, with nothing added to the sidebar. Turn that off in Settings > General.",
-  "New module: Load Manager, off by default (Settings > Modules). Heavy commands from every conversation wait for their turn, so your Mac keeps free cores. The Activity panel shows what runs, what waits and why. With a connector you choose, projects you allow can run on your own machines.",
-  "The Scheduled tasks panel now names the Mac's own background jobs in plain words, and also lists what runs on your servers. The names come from a small file any agent can edit for you.",
-  "When an agent needs a login it does not have, a pop-up asks you: the name, the site and often the username are already filled in, you only type the password. It is saved encrypted in the Vault and the agent never sees it."
+  "New module: Load Manager, off by default (Settings > Modules). Heavy commands from every conversation wait for their turn, so your Mac keeps free cores. The Activity panel shows what runs, what waits and why. With a connector you choose, projects you allow can run on your own machines."
 ]

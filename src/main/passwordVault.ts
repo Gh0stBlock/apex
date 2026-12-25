@@ -381,6 +381,19 @@ export class PasswordVault {
     return toSummary(updated)
   }
 
+  /**
+   * After the user's click: the password of this login also serves another site. The same account keeps one entry, so one
+   * password to maintain; otherwise the password goes into a new one. A 2FA secret never follows it to the new site.
+   */
+  share(id: string, input: Pick<VaultEntryInput, 'label' | 'loginUrl' | 'username'> & { domains: string[] }, sameAccount: boolean): VaultEntrySummary {
+    const source = this.getSummary(id)
+    if (!source?.hasPassword) throw new Error('Aucun mot de passe enregistré sous cet identifiant d’entrée.')
+    if (sameAccount && !source.hasTotp && source.username.toLowerCase() === input.username.toLowerCase() && source.domains.length + input.domains.length <= 10) {
+      return this.update(id, { domains: [...source.domains, ...input.domains] }, source.savedBy)
+    }
+    return this.add({ ...input, password: this.revealSecret(id).password })
+  }
+
   remove(id: string): boolean {
     if (!ENTRY_ID_RE.test(id)) return false
     const data = this.loadRaw()
@@ -392,7 +405,7 @@ export class PasswordVault {
     return true
   }
 
-  /** Reveal plaintext secret for the local user UI (always gate with Touch ID in the caller). */
+  /** Reveal plaintext secret: for the local user UI (always gate with Touch ID in the caller), or to stay inside the vault. */
   revealSecret(id: string): VaultRevealResult {
     if (!ENTRY_ID_RE.test(id)) throw new Error('Entrée introuvable.')
     const data = this.loadRaw()
