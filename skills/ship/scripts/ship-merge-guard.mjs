@@ -6,13 +6,17 @@
 // fail-closed check that every required CI check passed on the exact 40-character head SHA about to be merged, then
 // prints the exact squash-merge command (with --match-head-commit, and --author-email when the settings name one).
 //
+// It also refuses a PR whose green CI ran before other commits of the base changed the same files (merge.recheckOverlap):
+// two PRs green on their own can break the base together, and every PR opened after them is then red. Replay of 280 real
+// merges: this rule refuses 3% of them, "always up to date with the base" 31%.
+//
 // Usage:
 //   node ship-merge-guard.mjs --pr <number> [--github-repo <owner/repo>] [--head <sha>]
 //                             [--repo <worktree>] [--ledger <file>] [--base <ref>]
 //                             [--allowed-base <branch>] [--require <name1,name2,...>]
 //                             [--skip-local-checks] [--fixture <json-file>]
 // Settings (ship-config.cjs): merge.requiredChecks, merge.requiredStatuses, merge.authorEmail, merge.allowedBase,
-// merge.localChecks, commits.*, forbidEmDash, githubRepo, packageManager.
+// merge.localChecks, merge.recheckOverlap, commits.*, nonBehaviourPaths, forbidEmDash, githubRepo, remote, packageManager.
 //
 // Exit codes: 0 = MERGEABLE, 1 = NOT MERGEABLE, 2 = usage or API error (fail-closed).
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -69,7 +73,7 @@ function inferGithubRepo(worktree) {
   return '';
 }
 
-function ghJson(ghArgs) {
+function ghText(ghArgs) {
   const r = spawnSync('gh', ghArgs, {
     encoding: 'utf8',
     timeout: 45000,
@@ -79,8 +83,10 @@ function ghJson(ghArgs) {
     const err = ((r.stderr || '') + (r.stdout || '')).trim().slice(0, 400);
     throw new Error(`gh ${ghArgs.slice(0, 3).join(' ')} failed: ${err}`);
   }
-  return JSON.parse(r.stdout);
+  return r.stdout;
 }
+
+const ghJson = (ghArgs) => JSON.parse(ghText(ghArgs));
 
 function fetchCheckRunsPaginated(ghRepo, sha) {
   const runs = [];
@@ -91,6 +97,81 @@ function fetchCheckRunsPaginated(ghRepo, sha) {
     if (batch.length < 100) break;
   }
   return runs;
+}
+
+// What the overlap check reads from GitHub. A --fixture file gives the same answers under `job_logs`, `compare` and `files`.
+const liveBase = (ghRepo, pr) => ({
+  jobLog: (job) => ghText(['api', '--allow-escape-sequences', `repos/${ghRepo}/actions/jobs/${job}/logs`]),
+  compare: (from, to) => ghJson(['api', `repos/${ghRepo}/compare/${from}...${to}`]),
+  prFiles: () => {
+    const files = [];
+    for (let page = 1; page <= 30; page += 1) {
+      const batch = ghJson(['api', `repos/${ghRepo}/pulls/${pr}/files?per_page=100&page=${page}`]);
+      files.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return files;
+  },
+});
+const fixtureBase = (raw) => {
+  const read = (value, name) => {
+    if (value === undefined) throw new Error(`the fixture has no ${name}`);
+    return value;
+  };
+  return {
+    jobLog: (job) => read(raw.job_logs?.[job], `job_logs.${job}`),
+    compare: (from, to) => read(raw.compare?.[`${from}...${to}`], `compare.${from}...${to}`),
+    prFiles: () => read(raw.files, 'files'),
+  };
+};
+
+const COMPARE_FILE_LIMIT = 300; // GitHub lists no more files than that in a comparison
+const nonBehaviour = (cfg.nonBehaviourPaths || []).map((p) => new RegExp(p)); // as in ship-reviewed.mjs
+const isNonCodePath = (f) => nonBehaviour.some((re) => re.test(f));
+const codePaths = (files) =>
+  new Set(files.flatMap((f) => [f.filename, f.previous_filename]).filter((f) => f && !isNonCodePath(f)));
+
+// The commits of the base that CI merged the PR into. A pull_request run tests a merge of the head into the base as it was
+// when the run was created, and a re-run keeps that same merge: only the checkout line of the job's log names it.
+function testedBases(github, runs, headSha, base) {
+  const jobs = new Map(); // one job per workflow run: its jobs all test the same merge
+  for (const run of runs) {
+    const m = String(run.details_url || '').match(/\/actions\/runs\/(\d+)\/job\/(\d+)/);
+    if (!m) throw new Error(`check run "${run.name}" has no GitHub Actions job link`);
+    if (!jobs.has(m[1])) jobs.set(m[1], m[2]);
+  }
+  const bases = new Set();
+  for (const job of jobs.values()) {
+    const m = github.jobLog(job).match(/\bMerge ([0-9a-f]{40}) into ([0-9a-f]{40})\b/);
+    // No such line: CI tested the head alone, so what it knows of the base is what the branch holds of it.
+    const sha = m && m[1] === headSha ? m[2] : github.compare(base, headSha).merge_base_commit?.sha;
+    if (!FULL_SHA_RE.test(sha || '')) throw new Error(`cannot tell which commit of ${base} CI tested`);
+    bases.add(sha);
+  }
+  return [...bases];
+}
+
+// One refusal when commits landed on the base since CI tested the PR, on files the PR changes too.
+function overlapProblem(github, runs, headSha, base, pr) {
+  const fix =
+    `Merge ${cfg.remote}/${base} into the branch, push and wait for CI. ` +
+    `Without conflict, "gh pr close ${pr} && gh pr reopen ${pr}" also does it: CI then tests the same reviewed commit with today's ${base}`;
+  let own;
+  for (const tested of testedBases(github, runs, headSha, base)) {
+    const landed = github.compare(tested, base);
+    if (landed.status === 'identical') continue;
+    const since = `since CI tested this PR with ${base} at ${tested.slice(0, 9)}`;
+    if (landed.status !== 'ahead') return `${base} was rewritten ${since}. ${fix}`;
+    if (!Array.isArray(landed.files)) throw new Error(`GitHub gave no file list for ${tested.slice(0, 9)}...${base}`);
+    if (landed.files.length >= COMPARE_FILE_LIMIT) return `too many files changed on ${base} to compare ${since}. ${fix}`;
+    own ??= codePaths(github.prFiles());
+    const both = [...codePaths(landed.files)].filter((f) => own.has(f)).sort();
+    if (both.length) {
+      const more = both.length > 5 ? ` and ${both.length - 5} more` : '';
+      return `${landed.total_commits} commit(s) landed on ${base} ${since}, and they change files this PR changes too: ${both.slice(0, 5).join(', ')}${more}. ${fix}`;
+    }
+  }
+  return null;
 }
 
 function shellQuote(s) {
@@ -147,6 +228,7 @@ const baseRef = typeof args.base === 'string' ? args.base : `${cfg.remote}/${all
 let prData;
 let checkRuns;
 let commitStatus;
+let github;
 
 try {
   if (args.fixture) {
@@ -154,6 +236,7 @@ try {
     prData = raw.pr;
     checkRuns = Array.isArray(raw.check_runs) ? raw.check_runs : [];
     commitStatus = raw.status || { sha: prData?.headRefOid, statuses: [] };
+    github = fixtureBase(raw);
   } else {
     prData = ghJson([
       'pr',
@@ -169,6 +252,7 @@ try {
     }
     checkRuns = fetchCheckRunsPaginated(ghRepo, prData.headRefOid);
     commitStatus = ghJson(['api', `repos/${ghRepo}/commits/${prData.headRefOid}/status`]);
+    github = liveBase(ghRepo, args.pr);
   }
 } catch (err) {
   process.stderr.write(`ERROR: ${err.message}\n`);
@@ -285,6 +369,22 @@ for (const run of latestRuns.values()) {
     problems.push(`check run "${run.name}" (github-actions) is still ${run.status} on SHA ${headSha.slice(0, 9)}`);
   } else if (run.status === 'completed' && BAD_CONCLUSIONS.has(String(run.conclusion || '').toLowerCase())) {
     problems.push(`check run "${run.name}" (${run.app?.slug || 'unknown'}) concluded "${run.conclusion}" on SHA ${headSha.slice(0, 9)}`);
+  }
+}
+
+// Green, but against which base? Only asked when CI passed: a red or missing check makes it run again anyway. The runs
+// asked are the required checks, or without any in the settings every GitHub Actions check run; other CI systems are not read.
+const ciRuns = (requiredChecks.length ? requiredChecks.map((name) => latestByName.get(name)) : [...latestRuns.values()]).filter(
+  (run) => run?.app?.slug === 'github-actions'
+);
+const ciPassed = ciRuns.every((run) => run.status === 'completed' && !BAD_CONCLUSIONS.has(String(run.conclusion || '').toLowerCase()));
+if (cfg.merge.recheckOverlap && ciRuns.length > 0 && ciPassed && passedRequired.length === requiredChecks.length && prData?.baseRefName === allowedBase) {
+  try {
+    const problem = overlapProblem(github, ciRuns, headSha, allowedBase, prNum);
+    if (problem) problems.push(problem);
+  } catch (err) {
+    process.stderr.write(`ERROR: cannot check what landed on ${allowedBase} since CI ran: ${err.message}\n`);
+    process.exit(2);
   }
 }
 

@@ -139,7 +139,9 @@
     "_authorEmail": "If set, the printed squash-merge command gets --author-email <it> (some hosts reject deployments by unknown authors), e.g. you@example.com.",
     "authorEmail": "",
     "_localChecks": "Package scripts run locally by the merge guard: [{\"script\": \"i18n:check\", \"when\": \"^src/locales/\"}] (when optional).",
-    "localChecks": []
+    "localChecks": [],
+    "_recheckOverlap": "true = ship-merge-guard.mjs refuses a PR when commits landed on the base since its green CI ran and change a file the PR changes too (nonBehaviourPaths aside). It reads the GitHub Actions log to know which commit of the base CI tested.",
+    "recheckOverlap": true
   },
 
   "claude": {

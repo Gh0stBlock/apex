@@ -95,6 +95,7 @@ const DEFAULTS = {
     requiredStatuses: [],
     authorEmail: '',
     localChecks: [],
+    recheckOverlap: true,
   },
   claude: {
     model: 'opus',

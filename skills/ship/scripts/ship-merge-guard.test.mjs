@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'ship-merge-guard.mjs');
 const SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
+const TESTED_DEV = 'c'.repeat(40);
 
 const REQUIRED = [
   'type-check, lint',
@@ -60,13 +61,23 @@ function makeGreenPayload(headSha = SHA, overrides = {}) {
         status: 'completed',
         conclusion: 'success',
         app: { slug: 'github-actions' },
+        details_url: `https://github.com/acme/widgets/actions/runs/7/job/${100 + idx}`,
       })),
     status: overrides.status ?? {
       sha: headSha,
       statuses: [{ id: 1, context: 'Preview', state: 'success' }],
     },
+    job_logs: overrides.job_logs ?? {
+      100: `2026-12-24T20:02:46Z HEAD is now at 1b3d256 Merge ${headSha} into ${TESTED_DEV}\n`,
+    },
+    compare: overrides.compare ?? { [`${TESTED_DEV}...dev`]: { status: 'identical', total_commits: 0, files: [] } },
+    files: overrides.files ?? [{ filename: 'src/a.ts' }],
   };
 }
+
+const landed = (files, extra = {}) => ({
+  [`${TESTED_DEV}...dev`]: { status: 'ahead', total_commits: 3, files: files.map((f) => (typeof f === 'string' ? { filename: f } : f)), ...extra },
+});
 
 function runGuard(payload, extraArgs = [], env = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-guard-'));
@@ -280,6 +291,117 @@ test('local --repo integration checks HEAD match, ship-reviewed.mjs READY, and a
     r = runGuard(payload, common, envOk);
     assert.equal(r.code, 1, r.out);
     assert.match(r.out, /does not match PR headRefOid/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('commits landed on dev since the tested one block the merge only when they change a file of the PR', () => {
+  const screen = 'src/checkout/CheckoutScreen.tsx';
+  const files = [{ filename: screen }, { filename: 'docs/api.md' }, { filename: 'README.md' }];
+
+  // Green against the dev before another PR changed the same screen.
+  let r = runGuard(makeGreenPayload(SHA, { files, compare: landed([screen, 'src/other.ts']) }));
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /3 commit\(s\) landed on dev since CI tested this PR with dev at ccccccccc/);
+  assert.match(r.out, /CheckoutScreen\.tsx\. Merge origin\/dev into the branch, push and wait for CI/);
+  assert.match(r.out, /gh pr close 735 && gh pr reopen 735/);
+  assert.doesNotMatch(r.out, /other\.ts/);
+
+  // Other files, or only docs in common: merge.
+  r = runGuard(makeGreenPayload(SHA, { files, compare: landed(['src/other.ts', 'docs/api.md', 'README.md']) }));
+  assert.equal(r.code, 0, r.out);
+
+  // A file renamed on one side is the same file.
+  r = runGuard(makeGreenPayload(SHA, { files, compare: landed([{ filename: 'src/new-name.tsx', previous_filename: screen }]) }));
+  assert.equal(r.code, 1, r.out);
+});
+
+test('dev rewritten, or too many files to compare, blocks the merge', () => {
+  let r = runGuard(makeGreenPayload(SHA, { compare: landed([], { status: 'diverged' }) }));
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /dev was rewritten/);
+  r = runGuard(makeGreenPayload(SHA, { compare: landed(Array.from({ length: 300 }, (_, i) => `src/x${i}.ts`)) }));
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /too many files changed on dev/);
+});
+
+test('every workflow run behind the required checks counts, and a log without a merge line falls back to the merge base', () => {
+  const older = 'd'.repeat(40);
+  const two = makeGreenPayload(SHA, { compare: { ...makeGreenPayload().compare, [`${older}...dev`]: landed(['src/a.ts'])[`${TESTED_DEV}...dev`] } });
+  two.check_runs[4].details_url = 'https://github.com/acme/widgets/actions/runs/6/job/60';
+  two.job_logs[60] = `HEAD is now at 1b3d256 Merge ${SHA} into ${older}\n`;
+  let r = runGuard(two);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /with dev at ddddddddd/);
+
+  const noLine = { job_logs: { 100: 'HEAD is now at aaaaaaa fix: something\n' } };
+  const mergeBase = { [`dev...${SHA}`]: { status: 'diverged', merge_base_commit: { sha: TESTED_DEV } } };
+  r = runGuard(makeGreenPayload(SHA, { ...noLine, compare: { ...landed(['src/a.ts']), ...mergeBase } }));
+  assert.equal(r.code, 1, r.out);
+  r = runGuard(makeGreenPayload(SHA, { ...noLine, compare: { ...landed(['src/b.ts']), ...mergeBase } }));
+  assert.equal(r.code, 0, r.out);
+});
+
+test('live: the three GitHub reads are made as written, and any of them failing is an error, never MERGEABLE', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-guard-gh-'));
+  try {
+    const p = makeGreenPayload(SHA, { compare: landed(['src/b.ts']) });
+    const answers = {
+      [`commits/${SHA}/check-runs?per_page=100&page=1`]: { check_runs: p.check_runs },
+      [`commits/${SHA}/status`]: p.status,
+      'actions/jobs/100/logs': p.job_logs[100],
+      [`compare/${TESTED_DEV}...dev`]: p.compare[`${TESTED_DEV}...dev`],
+      'pulls/735/files?per_page=100&page=1': p.files,
+    };
+    fs.writeFileSync(
+      path.join(dir, 'gh'),
+      `#!${process.execPath}
+const answers = ${JSON.stringify(answers)};
+const a = process.argv.slice(2);
+if (a[0] === 'pr') { console.log(${JSON.stringify(JSON.stringify(p.pr))}); process.exit(0); }
+const key = a.at(-1).replace('repos/acme/widgets/', '');
+if (!(key in answers) || (process.env.GH_DOWN && key.startsWith(process.env.GH_DOWN))) { console.error('HTTP 502 ' + key); process.exit(1); }
+console.log(typeof answers[key] === 'string' ? answers[key] : JSON.stringify(answers[key]));
+`,
+      { mode: 0o755 }
+    );
+    const run = (down) => {
+      const r = spawnSync('node', [SCRIPT, '--pr', '735'], {
+        encoding: 'utf8',
+        env: { ...process.env, SHIP_CONFIG: SETTINGS, PATH: `${dir}:${process.env.PATH}`, GH_DOWN: down },
+      });
+      return { code: r.status, out: r.stdout + r.stderr };
+    };
+    const ok = run('');
+    assert.equal(ok.code, 0, ok.out);
+    for (const down of ['actions/jobs', 'compare', 'pulls']) {
+      const r = run(down);
+      assert.equal(r.code, 2, `${down}:\n${r.out}`);
+      assert.match(r.out, /cannot check what landed on dev/);
+      assert.doesNotMatch(r.out, /MERGEABLE/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('merge.recheckOverlap: false turns the check off, and CI that is not GitHub Actions is not asked', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-guard-off-'));
+  try {
+    const off = path.join(dir, 'ship.json');
+    fs.writeFileSync(off, JSON.stringify({ stateDir: path.join(dir, 'state'), githubRepo: 'acme/widgets', merge: { recheckOverlap: false } }));
+    let r = runGuard(makeGreenPayload(SHA, { compare: landed(['src/a.ts']) }), [], { SHIP_CONFIG: off });
+    assert.equal(r.code, 0, r.out);
+
+    const bare = path.join(dir, 'bare.json');
+    fs.writeFileSync(bare, JSON.stringify({ stateDir: path.join(dir, 'state'), githubRepo: 'acme/widgets' }));
+    r = runGuard(makeGreenPayload(SHA, { compare: landed(['src/a.ts']) }), [], { SHIP_CONFIG: bare });
+    assert.equal(r.code, 1, r.out); // on by default, without any required check named
+    const other = makeGreenPayload(SHA, { compare: landed(['src/a.ts']) });
+    for (const run of other.check_runs) run.app.slug = 'circleci-checks';
+    r = runGuard(other, [], { SHIP_CONFIG: bare });
+    assert.equal(r.code, 0, r.out);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
