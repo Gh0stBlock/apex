@@ -1425,5 +1425,91 @@ class TestRoundRulesAndKnownIssues(unittest.TestCase):
         self.assertIsNone(vgc.ledger_row_refusal(report, "ok"))
 
 
+class TestIdleSessionIsNotAReport(unittest.TestCase):
+    """2026-12-25: a session idle at its prompt came back COMPLETED with the echoed prompt as its report."""
+
+    IDLE = ("─" * 40) + "\\r\\n>\\r\\n" + ("─" * 40) + "\\r\\n? for shortcuts\\r\\n"
+
+    def _run(self, body: str, **graces):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        tmp = Path(folder.name)
+        cli, heard = tmp / "antigravity", tmp / "heard"
+        cli.write_text(
+            f"#!{sys.executable}\n# -*- coding: utf-8 -*-\nimport sys, time\n"
+            "def say(t):\n    sys.stdout.write(t); sys.stdout.flush()\n"
+            "def hear():\n"
+            f"    line = sys.stdin.readline(); open({str(heard)!r}, 'a').write(line); return line\n"
+            "CLEAR = '\\x1b[2J\\x1b[H'\nBUSY = '⠋ Working (esc to cancel)\\r\\n'\n"
+            f"IDLE = '{self.IDLE}'\n"
+            "REPORT = 'FINAL_REPORT_START\\r\\nall good\\r\\nFINAL_REPORT_END\\r\\n'\n"
+            "say('> ' + sys.argv[-1].replace('\\n', '\\r\\n') + '\\r\\n' + BUSY); time.sleep(0.7)\n" + body,
+            encoding="utf-8",
+        )
+        cli.chmod(0o755)
+        account = ("test", {"email": "a@example.com", "label": "Test"})
+        fakes = {
+            "find_antigravity_bin": lambda *a, **k: str(cli),
+            "load_account": lambda *a, **k: account,
+            "load_project": lambda *a, **k: ("p", {"projectId": "1"}),
+            "tasks_dir": lambda: tmp / "tasks",
+            "IDLE_GRACE_S": 1.0,
+            "WAITING_GRACE_S": 1.0,
+            "install_signal_cleanup": lambda: None,
+            **graces,
+        }
+        out, argv = io.StringIO(), ["run", "--timeout", "25", "say hello"]
+        with mock.patch.multiple(rgc, **fakes), mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(out):
+            code = rgc.main()
+        return code, out.getvalue(), heard.read_text("utf-8") if heard.exists() else ""
+
+    def test_an_idle_session_that_never_reports_is_incomplete_after_one_nudge(self):
+        code, out, heard = self._run("say(CLEAR + '> say hello\\r\\n' + IDLE)\nwhile hear(): pass\n")
+        self.assertEqual(code, 1)
+        self.assertIn("STATUS=INCOMPLETE", out)
+        self.assertNotIn("COMPLETED", out)
+        self.assertNotIn("--- REPORT ---", out)
+        self.assertEqual(heard, rgc.REPORT_NUDGE + "\n")
+
+    def test_a_session_that_answers_the_nudge_gives_its_report(self):
+        code, out, heard = self._run("say(CLEAR + 'done, all good\\r\\n' + IDLE)\nhear()\nsay(BUSY + REPORT + IDLE)\ntime.sleep(20)\n")
+        self.assertEqual((code, heard), (0, rgc.REPORT_NUDGE + "\n"))
+        self.assertIn("STATUS=COMPLETED\n--- REPORT ---\nall good\n", out)
+
+    def test_a_session_waiting_for_its_sub_agents_is_left_alone(self):
+        for tray in ("? for shortcuts · 2 subagent(s)\\r\\n", " ▸ 2/5 steps · stopped   ctrl+t\\r\\n"):
+            with self.subTest(tray=tray):
+                code, out, heard = self._run(
+                    f"say('{tray}'); time.sleep(0.7)\n"
+                    f"say(CLEAR + ('{tray}' if 'steps' in '{tray}' else '') + IDLE); time.sleep(2.5)\n"
+                    "say(CLEAR + BUSY); time.sleep(0.6)\nsay(CLEAR + REPORT + IDLE); time.sleep(20)\n",
+                    WAITING_GRACE_S=12.0,
+                )
+                self.assertEqual((code, heard), (0, ""))
+                self.assertIn("--- REPORT ---\nall good\n", out)
+
+    def test_the_echo_of_a_prompt_that_shows_the_markers_is_no_report(self):
+        task = "Answer like this:\nFINAL_REPORT_START\n<one line per file, with its name and its line>\nFINAL_REPORT_END\nThen stop."
+        prompt = rgc.build_prompt(task, "org/repo", "dev")
+        # The TUI indents the echo and wraps it where it likes.
+        echo = "> " + prompt.replace("\n", "\n  ").replace("with its name", "with\n  its name")
+        for final in (False, True):
+            self.assertIsNone(rgc.extract_report(echo, final=final, prompt=prompt))
+            answer = echo + "\n  FINAL_REPORT_START\n  a.ts:3 fine\n  FINAL_REPORT_END\n"
+            self.assertEqual(rgc.extract_report(answer, final=final, prompt=prompt), "a.ts:3 fine")
+            # A short answer made of words the prompt also has is still an answer.
+            self.assertEqual(rgc.extract_report(answer.replace("a.ts:3 fine", "stop"), final=final, prompt=prompt), "stop")
+        self.assertEqual(
+            rgc.resolve_task_outcome(echo, live_report=None, onboarding_required=False, lost_connection=False, prompt=prompt),
+            ("INCOMPLETE", None),
+        )
+
+    def test_the_header_asks_for_a_report_the_screen_cannot_garble(self):
+        header = rgc.build_prompt("x", "org/repo", "dev").split("\nTask:\n")[0]
+        for words in ("plain text", "under 110 characters", "no absolute path", "no link", "wait for your sub-agents"):
+            self.assertIn(words, header)
+        self.assertLess(len(rgc.REPORT_NUDGE), rgc.PTY_COLS - 4)  # one row: no marker can land alone on a line
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

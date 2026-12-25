@@ -98,6 +98,16 @@ SEMVER_DIR_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
 PTY_ROWS = 600
 PTY_COLS = 220
 
+# An idle prompt is not the end of a task: an agent also stops there while it waits for a sub-agent or a command.
+# After this long without a report the session is asked for it once; idle as long again, the task is INCOMPLETE.
+IDLE_GRACE_S = 60.0
+WAITING_GRACE_S = 240.0  # sub-agents were seen, or the step list stopped before its last step
+# One screen row at most (PTY_COLS), so that the echo of a marker never stands alone on a line.
+REPORT_NUDGE = (
+    "Your report has not arrived. Wait for what still runs, then write it whole, in plain text, "
+    "between the lines `FINAL_REPORT_START` and `FINAL_REPORT_END`. Do not start the work over."
+)
+
 _active_procs_lock = threading.Lock()
 _active_procs: dict[int, subprocess.Popen] = {}
 _shutting_down = threading.Event()
@@ -274,6 +284,7 @@ def resolve_task_outcome(
     onboarding_required: bool,
     lost_connection: bool,
     send_error: bool = False,
+    prompt: str = "",
 ) -> tuple[str, str | None]:
     """Fail-closed status and report resolution. Dropped streams and CLI send errors never exit COMPLETED."""
     footer = _tui_footer(rendered)
@@ -287,7 +298,7 @@ def resolve_task_outcome(
         return "LOST_CONNECTION", None
     if send_error:
         return "SEND_ERROR", None
-    final_report = extract_report(rendered, final=True) or live_report
+    final_report = extract_report(rendered, final=True, prompt=prompt) or live_report
     if final_report:
         return "COMPLETED", final_report
     return "INCOMPLETE", None
@@ -472,7 +483,12 @@ def build_prompt(task: str, repo: str, branch: str | None) -> str:
             f"If the branch does not exist on origin, stop and report that immediately."
         )
     header_lines.append(
-        "Put your complete final response between the exact standalone marker lines `FINAL_REPORT_START` and `FINAL_REPORT_END`."
+        "Put your complete final response between the exact standalone marker lines `FINAL_REPORT_START` and `FINAL_REPORT_END`. "
+        "Without both lines nothing is received: wait for your sub-agents and commands, and never stop before that response."
+    )
+    header_lines.append(
+        "Unless the task sets its own report format: plain text, every line under 110 characters, a file as its bare name "
+        "and line (`cart.ts:42`), no absolute path, no link."
     )
     return "\n".join(header_lines) + "\n\nTask:\n" + task.strip()
 
@@ -510,8 +526,12 @@ _ESC_ONLY_LINE_RE = re.compile(r"^[ \t]*esc to cancel\b", re.I)
 _TASKS_ACTIVE_RE = re.compile(r"\b[1-9]\d*\s+task\(s\)\s+·\s+/tasks", re.I)
 
 
-def _is_prompt_echo(body: str) -> bool:
-    return body == "` and `" or "standalone marker lines" in body or "\nTask:\n" in body
+def _is_prompt_echo(body: str, prompt: str = "") -> bool:
+    """The screen shows the prompt too, indented and wrapped: a report template in it is not an answer."""
+    if body == "` and `" or "standalone marker lines" in body or "\nTask:\n" in body:
+        return True
+    template = f"FINAL_REPORT_START{body}FINAL_REPORT_END"
+    return "".join(template.split()) in "".join(prompt.split())
 
 
 # A start line painted over an older line keeps that line's tail ("FINAL_REPORT_START261 : ...",
@@ -571,7 +591,7 @@ def _find_last_fin_index(lines: list[str], start: int) -> int | None:
     return last
 
 
-def extract_report(text: str, final: bool = False) -> str | None:
+def extract_report(text: str, final: bool = False, prompt: str = "") -> str | None:
     """Extract the last real assistant block bounded by standalone marker lines.
 
     A block runs from a `FINAL_REPORT_START` line to a `FINAL_REPORT_END` line after it. The TUI
@@ -601,14 +621,14 @@ def extract_report(text: str, final: bool = False) -> str | None:
             last_line = _find_last_fin_index(lines, last_start)
             if last_line is not None:
                 body = _report_block(lines, last_start, last_line + 1)
-                if body and not _is_prompt_echo(body):
+                if body and not _is_prompt_echo(body, prompt):
                     return body
         for end in reversed(ends):
             start = max((i for i in starts if i < end), default=None)
             if start is None:
                 continue
             body = _report_block(lines, start, end)
-            if body and not _is_prompt_echo(body):
+            if body and not _is_prompt_echo(body, prompt):
                 return body
 
     # Fallback when the only FINAL_REPORT_START row was overpainted by a TUI counter or path
@@ -625,14 +645,14 @@ def extract_report(text: str, final: bool = False) -> str | None:
         last_line = _find_last_fin_index(lines, last_over)
         if last_line is not None:
             body = _report_block(lines, last_over, last_line + 1)
-            if body and not _is_prompt_echo(body) and _REPORT_BODY_ANCHOR_RE.search(body):
+            if body and not _is_prompt_echo(body, prompt) and _REPORT_BODY_ANCHOR_RE.search(body):
                 return body
     for end in reversed(ends):
         start = max((i for i in overpainted if i < end), default=None)
         if start is None:
             continue
         body = _report_block(lines, start, end)
-        if body and not _is_prompt_echo(body) and _REPORT_BODY_ANCHOR_RE.search(body):
+        if body and not _is_prompt_echo(body, prompt) and _REPORT_BODY_ANCHOR_RE.search(body):
             return body
     return None
 
@@ -689,6 +709,14 @@ def _is_tui_active(viewport: str) -> bool:
 def _is_tui_idle(viewport: str) -> bool:
     live = "\n".join(_live_status_lines(viewport))
     return "? for shortcuts" in live and not _is_tui_active(viewport)
+
+
+def _is_waiting(viewport: str, footer: str) -> bool:
+    """Sub-agents at work, or a step list stopped before its last step: the agent will come back by itself."""
+    if "Managing subagents" in viewport or re.search(r"\b[1-9]\d*\s+subagent\(s\)", footer):
+        return True
+    steps = re.findall(r"\b(\d+)/(\d+)\s+steps\s+·\s+stopped", footer)
+    return bool(steps) and int(steps[-1][0]) < int(steps[-1][1])
 
 
 def run_remote_task(
@@ -767,7 +795,8 @@ def run_remote_task(
     lost_connection = False
     send_error = False
     saw_active = False
-    saw_subagents = False
+    waiting = False
+    nudged = False
     idle_since: float | None = None
     report_seen_since: float | None = None
     report: str | None = None
@@ -805,10 +834,9 @@ def run_remote_task(
                 if _is_tui_active(viewport):
                     saw_active = True
                     idle_since = None
-                    if "Managing subagents" in viewport or re.search(r"\b[1-9]\d*\s+subagent\(s\)", footer):
-                        saw_subagents = True
+                waiting = waiting or _is_waiting(viewport, footer)
                 full_now = screen.full_text()
-                found = extract_report(full_now)
+                found = extract_report(full_now, prompt=full_prompt)
                 if found:
                     report = found
                     if report_seen_since is None:
@@ -821,7 +849,7 @@ def run_remote_task(
             else:
                 viewport = screen.screen_text()
                 full_now = screen.full_text()
-                found = extract_report(full_now)
+                found = extract_report(full_now, prompt=full_prompt)
                 if found:
                     report = found
                     if report_seen_since is None:
@@ -838,16 +866,18 @@ def run_remote_task(
                 if saw_active and _is_tui_idle(viewport):
                     if idle_since is None:
                         idle_since = now
-                    # Subagent turns pause at the prompt briefly between reactive wakeups: give generous grace.
-                    grace = 60.0 if saw_subagents else 15.0
-                    if now - idle_since >= grace:
-                        # The task is over: a report without its closing marker is read now, before the tail.
-                        report = extract_report(full_now, final=True)
-                        if not report:
-                            marker = full_now.find("> Google Antigravity Cloud remote task.")
-                            tail_src = full_now[marker:] if marker != -1 else full_now
-                            report = tail_src[-8000:].strip() or None
-                        break
+                    if now - idle_since >= (WAITING_GRACE_S if waiting else IDLE_GRACE_S):
+                        # A report that only lost its closing marker is read now. Anything else on the screen is no report.
+                        report = extract_report(full_now, final=True, prompt=full_prompt)
+                        if report or nudged:
+                            break
+                        nudged, idle_since = True, now
+                        try:
+                            os.write(master, REPORT_NUDGE.encode())
+                            time.sleep(0.5)  # typed text first, then the key: together the TUI can take them for a paste
+                            os.write(master, b"\r")
+                        except OSError:
+                            break
                 else:
                     idle_since = None
     finally:
@@ -878,6 +908,7 @@ def run_remote_task(
         onboarding_required=onboarding_required,
         lost_connection=lost_connection,
         send_error=send_error,
+        prompt=full_prompt,
     )
     real_model = banner_model(rendered)
     if label and status == "COMPLETED" and not same_model(label, real_model, effort_set=bool(effort)):
@@ -998,8 +1029,9 @@ def main() -> int:
         )
         return 2
     print("STATUS=INCOMPLETE")
+    print(f"ERROR: no report between the two marker lines. What follows is the end of the screen, not an answer (log: {res.log_path}).")
     print("--- TAIL ---")
-    print(res.full_text[-3000:])
+    print(res.full_text[-8000:])
     return 1
 
 
