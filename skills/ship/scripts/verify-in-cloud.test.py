@@ -6,6 +6,7 @@ Run: python3 -I scripts/verify-in-cloud.test.py
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -176,6 +177,40 @@ class VerifyInCloud(unittest.TestCase):
         self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
         self.assertIn("ship-proof (Fix tests) failed locally", res.stderr)
         self.assertNotIn("Claude account:", res.stdout)
+
+
+class ProofDiffExcludes(unittest.TestCase):
+    """bug.diff and fix.diff keep the tests AND their data: a fixture reverted with the fix makes a false "proven"."""
+
+    TEST_FILES = [
+        "src/a.test.ts", "src/a.spec.ts", "src/__tests__/b.ts", "src/__snapshots__/c.snap",
+        "src/fill.fixtures.ts", "src/m/__fixtures__/d.json", "src/m/__fixtures__/live/e.ts", "scripts/fixtures/f.json",
+    ]
+    CODE_FILES = ["src/a.ts", "src/fixtures-list.ts"]
+    SOURCES = ["verify-in-cloud.sh", "pre-ship-check.mjs", "google/verify-in-google-cloud.py", "../prompts/google/verify.md"]
+
+    def excludes(self, name):
+        found = re.findall(r":\(exclude\)[^'\"]+", (HERE / name).read_text())
+        # Test patterns all start with a wildcard; pre-ship-check.mjs also has another list (lockfile, locales).
+        tests = sorted({f for f in found if f.startswith(":(exclude)*")})
+        self.assertTrue(tests, f"{name}: no exclusion list found")
+        return tests
+
+    def test_every_launcher_has_the_same_list_and_it_leaves_only_code(self):
+        with tempfile.TemporaryDirectory(prefix="vic-excl-") as tmp:
+            git = lambda *a: subprocess.run(["git", "-C", tmp, *a], check=True, capture_output=True, text=True).stdout
+            git("init", "-q")
+            for name in self.TEST_FILES + self.CODE_FILES:
+                path = Path(tmp) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n")
+            git("add", "-A")
+            for source in self.SOURCES:
+                with self.subTest(source=source):
+                    specs = self.excludes(source)
+                    self.assertEqual(specs, self.excludes(self.SOURCES[0]))
+                    kept = git("diff", "--cached", "--name-only", "--", ".", *specs).split()
+                    self.assertEqual(sorted(kept), sorted(self.CODE_FILES))
 
 
 class PtyRun(unittest.TestCase):

@@ -82,6 +82,10 @@ NO_TEST_EXCLUDES = [
     ":(exclude)*.spec.*",
     ":(exclude)**/__tests__/**",
     ":(exclude)**/__snapshots__/**",
+    # Test data stays with the tests: reverted with the fix, it turns a test red for nothing (a false "proven").
+    ":(exclude)*.fixtures.*",
+    ":(exclude)**/__fixtures__/**",
+    ":(exclude)**/fixtures/**",
 ]
 
 

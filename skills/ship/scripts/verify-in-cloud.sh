@@ -232,7 +232,9 @@ if [[ -n $(git diff HEAD --name-only) ]]; then
 fi
 mkdir -p "$TMP/tw/.ship-cloud"
 git diff "$BASE" --binary > "$TMP/tw/.ship-cloud/branch.diff"
-NO_TESTS=(-- . ':(exclude)*.test.*' ':(exclude)*.spec.*' ':(exclude)**/__tests__/**' ':(exclude)**/__snapshots__/**')
+# Tests stay, and so does their data: a fixture reverted with the fix turns a test red for nothing (a false "proven").
+# Same list in pre-ship-check.mjs, google/verify-in-google-cloud.py and prompts/google/verify.md (checked by a test).
+NO_TESTS=(-- . ':(exclude)*.test.*' ':(exclude)*.spec.*' ':(exclude)**/__tests__/**' ':(exclude)**/__snapshots__/**' ':(exclude)*.fixtures.*' ':(exclude)**/__fixtures__/**' ':(exclude)**/fixtures/**')
 git -C "$TMP/tw" diff --binary "$BASE" "${NO_TESTS[@]}" > "$TMP/tw/.ship-cloud/bug.diff"
 cp "$HERE/ship-proof.mjs" "$TMP/tw/.ship-cloud/"
 [[ -s $CFG_KNOWN ]] && cp "$CFG_KNOWN" "$TMP/tw/.ship-cloud/known-issues.md"

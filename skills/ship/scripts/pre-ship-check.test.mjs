@@ -294,6 +294,30 @@ test('local ship-proof gate: Fix tests parses trailing notes and blocks a commen
   }
 });
 
+test('local ship-proof gate: a test red only because its fixture was reverted is not proven', () => {
+  for (const data of ['src/fill.fixtures.ts', 'src/m/__fixtures__/fill.json', 'scripts/fixtures/fill.json']) {
+    const f = fixture();
+    try {
+      f.git('checkout', '-q', 'dev');
+      f.commit('test: data', { [data]: '{}\n' });
+      f.git('checkout', '-q', '-B', 'fix/x');
+      f.commit('fix: change clean and extend the test data', {
+        'src/clean.ts': 'export const c = 42;\n',
+        [data]: '{ "sentToTrader": 1 }\n',
+        'src/fill.test.ts': `// REQUIRE ${data} HAS sentToTrader\n`,
+        'src/clean.test.ts': '// REQUIRE src/clean.ts HAS 42\n',
+      });
+      let r = f.run(['--intention', f.writeRound('round-1.md', '# Bug tests\n- src/fill.test.ts\n')]);
+      assert.equal(r.code, 1, `${data}\n${r.out}`);
+      assert.match(r.out, /NOT proven: green without the change/);
+      r = f.run(['--intention', f.writeRound('round-1-real.md', '# Bug tests\n- src/clean.test.ts\n')]);
+      assert.equal(r.code, 0, `${data}\n${r.out}`);
+    } finally {
+      f.done();
+    }
+  }
+});
+
 test('local ship-proof gate: empty fix.diff warns without blocking (as the cloud round does), missing --fixed-since warns', () => {
   const f = fixture();
   try {
