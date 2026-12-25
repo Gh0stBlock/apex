@@ -122,8 +122,21 @@ class Mission(unittest.TestCase):
         self.assertNotIn("No trailer", out.stdout)
         self.assertFalse((self.root / "state").exists())
 
+    def test_an_untrusted_repository_names_the_accounts_that_trust_it(self):
+        self.trust()
+        work = self.root / "work"
+        work.mkdir()
+        (work / ".claude.json").write_text("{}")
+        account = lambda i, **more: {"id": i, "label": i, "email": f"{i}@example.com", "orgId": "org-a", "environmentId": "env_AAAAAAAA", **more}
+        self.settings(claude={"accounts": [account("main"), account("work", configDir=str(work))]})
+        out = self.launch("--account", "work", self.repo, "origin/dev", "fix/x")
+        self.refused(out, "Accounts that trust it already: --account main.")
+        self.assertNotIn("/exit", out.stderr)
+        self.assertEqual((work / ".claude.json").read_text(), "{}")
+
     def test_launch_refusals(self):
         self.refused(self.launch(self.repo, "origin/dev", "fix/x"), "does not trust")
+        self.refused(self.launch(self.repo, "origin/dev", "fix/x"), "then /exit")
         self.trust()
         self.refused(self.launch(self.root / "nowhere", "origin/dev", "fix/x"), "not a git repository")
         self.refused(self.launch(self.repo, "origin/dev", "main"), "shared branch")

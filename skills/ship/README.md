@@ -126,7 +126,8 @@ judge it.
    runs gates with 10 minute timeouts), and `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`,
    `GIT_COMMITTER_EMAIL` if the session may replace the global git config.
 4. Trust the repository once with the Claude profile you use (run `claude` in it and accept the trust dialog): the
-   launcher refuses to start otherwise, because nobody is there to answer the dialog in the cloud upload.
+   launcher refuses to start otherwise, because nobody is there to answer the dialog in the cloud upload. With several
+   profiles, the refusal names those that trust the repository already: pick one with `--account` instead.
 
 Several Claude profiles: list them in `claude.accounts` (id, label, email, `configDir`, `orgId`, `environmentId`),
 or let `account-config.cjs` read Apex's account list (`claude.apexStateFile` or `APEX_STATE_FILE`) with

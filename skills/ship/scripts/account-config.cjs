@@ -95,6 +95,22 @@ function accountsFromSettings(list) {
   }))
 }
 
+/** The signed-in accounts whose own profile already trusts one of these folders. Reads that flag only, writes nothing. */
+function trustingAccounts(accounts, folders, home = os.homedir(), fallbackEnv = '', fallbackOrg = '') {
+  return accounts
+    .filter((a) => !a.provider || a.provider === 'claude')
+    .map((a) => a.id)
+    .filter((id) => {
+      try {
+        const { configFile } = resolveAccount(accounts, id, '', home, fallbackEnv, fallbackOrg)
+        const { projects } = JSON.parse(fs.readFileSync(configFile, 'utf8'))
+        return folders.some((folder) => projects?.[folder]?.hasTrustDialogAccepted === true)
+      } catch {
+        return false
+      }
+    })
+}
+
 if (require.main === module) {
   try {
     const home = os.homedir()
@@ -113,12 +129,16 @@ if (require.main === module) {
         // no settings file: the environment must then come from the /ship settings
       }
     }
-    const selected = resolveAccount(accounts, process.argv[2] || '', process.env.CLAUDE_CONFIG_DIR || '', home, fallbackEnv, cfg.claude.orgId || '')
-    console.log(JSON.stringify(selected))
+    if (process.argv[2] === '--trusting') {
+      console.log(trustingAccounts(accounts, process.argv.slice(3), home, fallbackEnv, cfg.claude.orgId || '').join('\n'))
+    } else {
+      const selected = resolveAccount(accounts, process.argv[2] || '', process.env.CLAUDE_CONFIG_DIR || '', home, fallbackEnv, cfg.claude.orgId || '')
+      console.log(JSON.stringify(selected))
+    }
   } catch (e) {
     console.error(e.message)
     process.exitCode = 1
   }
 }
 
-module.exports = { resolveAccount, mergeEnvironments, accountsFromSettings }
+module.exports = { resolveAccount, mergeEnvironments, accountsFromSettings, trustingAccounts }

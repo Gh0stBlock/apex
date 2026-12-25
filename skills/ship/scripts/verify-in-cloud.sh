@@ -219,7 +219,7 @@ MAIN=$(git rev-parse --path-format=absolute --git-common-dir)
 MAIN=${MAIN:h}
 TRUSTED=$(node -e 'try{const p=require(process.argv[1]).projects||{};console.log(process.argv.slice(2).some((k)=>p[k]?.hasTrustDialogAccepted===true)?"yes":"no")}catch{console.log("no")}' "$CONFIG_FILE" "$MAIN" "${MAIN:A}")
 if [[ $TRUSTED != yes ]]; then
-  print -u2 "Trust $MAIN once with the selected Claude profile ($CONFIG_FILE): run claude in it, answer \"Yes, I trust this folder\", then /exit."
+  print -u2 -r -- "Claude Code does not trust $MAIN yet on $ACCOUNT_LINE. $(trust_route "$MAIN")"
   exit 1
 fi
 

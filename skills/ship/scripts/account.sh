@@ -20,3 +20,17 @@ load_cloud_account() {
   # A cloud session takes the account's default model unless told, which can be a small one: pin it.
   CLAUDE_CLOUD_FLAGS=(--settings "$settings" --model "${CLOUD_MODEL:-$(node "$HERE/ship-config.cjs" get claude.model)}")
 }
+
+# What to do with a repository the chosen account does not trust: another account that trusts it already needs no click;
+# with none, the user answers the CLI's own question once. The answer is never written in the user's place.
+trust_route() {
+  local ids=(${(f)"$(node "$HERE/account-config.cjs" --trusting "$1" "${1:A}")"})
+  if (( ${#ids} )); then
+    print -r -- "Accounts that trust it already: ${(j:, :)${(@)ids/#/--account }}."
+  else
+    local profile_env="env -u CLAUDE_CONFIG_DIR"
+    [[ -z ${CLAUDE_CONFIG_DIR:-} ]] || profile_env="env CLAUDE_CONFIG_DIR=${(q)CLAUDE_CONFIG_DIR}"
+    print -r -- "Once, in a terminal:
+  cd ${(q)1} && $profile_env claude    (answer \"Yes, I trust this folder\", then /exit)"
+  fi
+}

@@ -95,8 +95,7 @@ $USAGE" ;;
   local trusted=$(node -e 'try{const p=require(process.argv[1]).projects||{};console.log(process.argv.slice(2).some((k)=>p[k]?.hasTrustDialogAccepted===true)?"yes":"no")}catch{console.log("no")}' "$CONFIG_FILE" "$main" "${main:A}")
   local profile_env="env -u CLAUDE_CONFIG_DIR"
   [[ -z ${CLAUDE_CONFIG_DIR:-} ]] || profile_env="env CLAUDE_CONFIG_DIR=${(q)CLAUDE_CONFIG_DIR}"
-  [[ $trusted == yes ]] || die "Claude Code does not trust $main yet on $ACCOUNT_LINE. Once, in a terminal:
-  cd ${(q)main} && $profile_env claude    (answer \"Yes, I trust this folder\", then /exit)"
+  [[ $trusted == yes ]] || die "Claude Code does not trust $main yet on $ACCOUNT_LINE. $(trust_route "$main")"
 
   # Throwaway worktree on a temporary local branch: --cloud clones the commit its folder is on.
   local stamp=$(date +%y%m%d%H%M%S)
