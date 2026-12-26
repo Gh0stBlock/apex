@@ -3,6 +3,7 @@ import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { providerMode } from '../shared/accountModels'
+import type { AvailabilityMode } from '../shared/availability'
 import { hideVaultPassword } from '../shared/passwordVault'
 import { isGuardedTool } from '../shared/guard'
 import { ANTIGRAVITY_ACCOUNT_ID, defaultGeminiModel, geminiEffortById as efforts, geminiEffortLevels as depth, type AntigravityPermissionOption } from '../shared/antigravity'
@@ -68,6 +69,7 @@ type LiveSession = {
   launchMode: PermissionMode
   mode: PermissionMode
   effort?: Effort
+  availability?: AvailabilityMode
   approveOnceWhileRunning?: boolean
   text: string
   thought: string
@@ -151,6 +153,7 @@ interface Deps {
   imageRefs?: (id: string, images: ImageAttachment[]) => MessageImage[]
   fileContext?: (files: MessageFile[]) => Promise<LocalMessageFile[]>
   workspaceConfig?: (id: string) => Promise<WorkspaceConfig>
+  availabilityOf?: (id: string) => AvailabilityMode
   mailbox?: ConversationMailbox
   releaseTools?: (id: string) => void
   projectContext?: (id: string) => string | undefined
@@ -677,6 +680,8 @@ export class Antigravity {
     }
   }
 
+  /** Conversations with a session: their summary can change without the store. */
+  liveIds(): Iterable<string> { return this.sessions.keys() }
   summaries(): SessionSummary[] {
     return Object.keys(this.deps.store.state.sessions).flatMap(id => this.summary(id) ?? [])
   }
@@ -798,7 +803,9 @@ export class Antigravity {
         return
       }
       const nativeChanged = !!rec.antigravitySessionId && rec.antigravitySessionId !== active.nativeId
-      const mustRelaunch = nativeChanged || (!this.hasBackgroundWork(active) && !active.reactiveRunning && !active.streamAttachInFlight && launchModeChanged(active, mode))
+      const desiredAvailability = this.deps.availabilityOf?.(id)
+      const availabilityChanged = desiredAvailability !== undefined && active.availability !== desiredAvailability
+      const mustRelaunch = nativeChanged || (!this.hasBackgroundWork(active) && !active.reactiveRunning && !active.streamAttachInFlight && (launchModeChanged(active, mode) || availabilityChanged))
       if (mustRelaunch) {
         await this.closeSession(id, active, true)
       } else {
@@ -834,7 +841,7 @@ export class Antigravity {
     const session: LiveSession = {
       accountId, profile: this.profile(accountId),
       status: 'starting', starting: true, closing: false, cancelled: false, outstanding: new Set(), inboxInFlight: new Set(), toolMail: new Set(),
-      failed: false, model, effort: rec.effort, launchMode: mode, mode, text: '', thought: '', replyId: randomUUID(), thoughtId: randomUUID(),
+      failed: false, model, effort: rec.effort, launchMode: mode, mode, availability: this.deps.availabilityOf?.(id), text: '', thought: '', replyId: randomUUID(), thoughtId: randomUUID(),
       foregroundPrompts: 0, foregroundHasUsage: false,
       pending: new Map(), tools: new Map(), toolNames: new Map(), lastActivity: Date.now(), reactiveRunning: false, reactiveSynced: false,
       awaitingUserEcho: false, streamAttachInFlight: false, workerStartStep: 0, turnStartStep: 0, foregroundEndStep: -1, emittedThroughStep: -1, pendingReactiveTools: []
@@ -1592,6 +1599,18 @@ export class Antigravity {
       }
     }
     this.deps.changed()
+  }
+
+  /** Closes idle sessions whose availability tier changed (e.g. a conversation became an orchestrator). */
+  syncAvailability(id?: string): void {
+    if (!this.deps.availabilityOf) return
+    const entries: [string, LiveSession][] = id
+      ? (this.sessions.has(id) ? [[id, this.sessions.get(id)!]] : [])
+      : [...this.sessions]
+    for (const [sid, session] of entries) {
+      if (session.closing || this.isActiveWork(session)) continue
+      if (session.availability !== this.deps.availabilityOf(sid)) void this.closeSession(sid, session, true)
+    }
   }
 
   private async stopAll(accountId?: string): Promise<void> {

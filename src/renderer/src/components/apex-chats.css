@@ -37,8 +37,9 @@
 .apex-chat-empty span { font-size: 12px; }
 .apex-chat-notice { flex: 1; }
 .apex-chat-notice > div { display: flex; gap: 8px; }
-.apex-chat-spinner { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--border-strong); border-top-color: var(--muted); animation: apex-chat-spin 700ms linear infinite; }
+.apex-chat-spinner { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid var(--border-strong); border-top-color: var(--muted); animation: apex-chat-spin 0.8s steps(12) infinite; }
 @keyframes apex-chat-spin { to { transform: rotate(360deg); } }
+.window-inactive .apex-chat-spinner { animation-play-state: paused; }
 
 @media (max-width: 560px) {
   .apex-chat-account { display: none; }

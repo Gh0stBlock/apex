@@ -70,6 +70,8 @@ export class Catalog {
   private desktopFiles = new Map<string, { mtimeMs: number; meta: DesktopMeta | null }>()
   private cacheFile = join(dataDir(), 'transcript-index.json')
   private scanning: Promise<boolean> | null = null
+  /** Moves when the transcripts or the official app's metadata change: what summaries read besides the store. */
+  version = 0
   /** The saved index is read off the startup path; a reader that comes first reads it synchronously instead. */
   private indexLoaded = false
   private indexLoading: Promise<void>
@@ -91,6 +93,7 @@ export class Catalog {
   private adoptIndex(raw: unknown): void {
     if (this.indexLoaded) return
     this.indexLoaded = true
+    this.version++
     if (!Array.isArray(raw)) return
     for (const t of raw as TranscriptInfo[]) if (t && t.id && t.path && !this.transcripts.has(t.id)) this.transcripts.set(t.id, t)
   }
@@ -103,7 +106,10 @@ export class Catalog {
   scan(): Promise<boolean> {
     if (!this.scanning) {
       this.scanning = Promise.all([this.scanTranscripts(), this.scanDesktop()])
-        .then(([transcripts, desktop]) => transcripts || desktop)
+        .then(([transcripts, desktop]) => {
+          if (transcripts || desktop) this.version++
+          return transcripts || desktop
+        })
         .finally(() => {
           this.scanning = null
         })

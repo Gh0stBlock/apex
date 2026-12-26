@@ -4,7 +4,7 @@ import { accountMode, defaultAccountMode, permissionModesFor } from '../../../sh
 import { conversationActivity } from '../../../shared/activity'
 import { ANTIGRAVITY_REMOTE } from '../../../shared/antigravity'
 import { fileSizeLabel, MAX_MESSAGE_FILES, type MessageFile } from '../../../shared/fileAttachments'
-import { activeAccountCountsKey, isFullQuotaActive, loadManagerEnabled, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
+import { activeAccountCountsKey, isFullQuotaActive, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
 import {
   EFFORTS, isApiAccount, PERMISSION_MODES, providerOf,
   type AccountRouting, type Effort, type ImageAttachment, type PermissionMode
@@ -84,7 +84,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const status = useApp(s => (sessionId ? s.statuses[sessionId] ?? 'idle' : 'idle'))
   const background = useApp(s => sessionId ? s.backgrounds[sessionId] : undefined)
   const stopping = useApp(s => sessionId ? s.stopping[sessionId] : undefined)
-  const activeKey = useApp(s => loadManagerEnabled(s.prefs) ? activeAccountCountsKey(s.sessions, s.statuses, sessionId) : null)
+  const activeKey = useApp(s => activeAccountCountsKey(s.sessions, s.statuses, sessionId))
   const activeAccounts = useMemo(() => parseActiveAccountCounts(activeKey), [activeKey])
   const key = sessionId ?? 'new'
   const mission = useApp(s => sessionId ? s.convs?.[sessionId]?.preparedMission : undefined)

@@ -166,6 +166,10 @@ export class LimitManager {
     return Object.values(this.records).some(row => row.state === 'paused')
   }
 
+  pausedIds(): string[] {
+    return Object.values(this.records).filter(row => row.state === 'paused').map(row => row.id)
+  }
+
   get(id: string): LimitPause | undefined {
     const row = this.records[id]
     return row?.state === 'paused' ? row : undefined

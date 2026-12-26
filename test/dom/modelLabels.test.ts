@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs'
 import {afterEach,expect,it,vi} from 'vitest'
 import type {Account,ModelOption} from '../../src/shared/types'
 import {claudeModelName,modelLabel,modelOptionLabel,previousModelValues} from '../../src/renderer/src/util'
-import {trackWindowActivity} from '../../src/renderer/src/windowActivity'
+import {trackWindowActivity,WINDOW_IDLE_PAUSE_MS} from '../../src/renderer/src/windowActivity'
 
 vi.mock('../../src/renderer/src/store',()=>({api:{},toast:vi.fn(),getState:()=>({prefs:{language:'fr'}})}))
 vi.mock('../../src/renderer/src/i18n',()=>({translate:(text:string)=>text}))
@@ -77,20 +77,49 @@ it('keeps the provider’s own labels outside native Claude accounts',()=>{
 
 afterEach(()=>{vi.restoreAllMocks()})
 
-it('marks the window inactive while another app has focus, and active again on return',()=>{
-  const root=document.createElement('div'),focus=vi.spyOn(document,'hasFocus').mockReturnValue(false)
-  const stop=trackWindowActivity(root)
-  expect(root.classList.contains('window-inactive')).toBe(true)
-  focus.mockReturnValue(true);window.dispatchEvent(new Event('focus'))
-  expect(root.classList.contains('window-inactive')).toBe(false)
-  focus.mockReturnValue(false);window.dispatchEvent(new Event('blur'))
-  expect(root.classList.contains('window-inactive')).toBe(true)
-  stop()
-  expect(root.classList.contains('window-inactive')).toBe(false)
+it('marks the window inactive while another app has focus, after idle timeout, and wakes on input with aligned indicator clocks',()=>{
+  vi.useFakeTimers()
+  try {
+    const root=document.createElement('div'),focus=vi.spyOn(document,'hasFocus').mockReturnValue(false)
+    const synced=[{animationName:'agent-orbit',startTime:321},{animationName:'unrelated',startTime:99}]
+    ;(root as unknown as {getAnimations:()=>typeof synced}).getAnimations=()=>synced
+    const stop=trackWindowActivity(root)
+    expect(root.classList.contains('window-inactive')).toBe(true)
+    focus.mockReturnValue(true);window.dispatchEvent(new Event('focus'))
+    expect(root.classList.contains('window-inactive')).toBe(false)
+    expect(synced[0].startTime).toBe(0);expect(synced[1].startTime).toBe(99)
+    // Idle for a full minute pauses endless indicators.
+    vi.advanceTimersByTime(WINDOW_IDLE_PAUSE_MS-1)
+    expect(root.classList.contains('window-inactive')).toBe(false)
+    vi.advanceTimersByTime(1)
+    expect(root.classList.contains('window-inactive')).toBe(true)
+    // Any user input wakes immediately and re-aligns indicator clocks.
+    synced[0].startTime=555
+    window.dispatchEvent(new Event('keydown'))
+    expect(root.classList.contains('window-inactive')).toBe(false)
+    expect(synced[0].startTime).toBe(0)
+    focus.mockReturnValue(false);window.dispatchEvent(new Event('blur'))
+    expect(root.classList.contains('window-inactive')).toBe(true)
+    stop()
+    expect(root.classList.contains('window-inactive')).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('never animates an endless indicator once per display frame, and pauses them all in the background',()=>{
-  const css=['src/renderer/src/styles.css','src/renderer/src/components/agent-activity.css'].map(file=>readFileSync(file,'utf8')).join('\n')
+  const css=[
+    'src/renderer/src/styles.css',
+    'src/renderer/src/components/agent-activity.css',
+    'src/renderer/src/components/recovery.css',
+    'src/renderer/src/components/apex-chats.css'
+  ].map(file=>readFileSync(file,'utf8')).join('\n')
   for(const rule of css.match(/animation:[^;]*\binfinite\b[^;]*;/g) ?? []) expect(rule,rule).not.toMatch(/\blinear\b/)
-  for(const selector of ['.window-inactive .agent-activity-orbit','.window-inactive .spinner','.window-inactive .msg.streaming']) expect(css).toContain(selector)
+  for(const selector of [
+    '.window-inactive .agent-activity-orbit',
+    '.window-inactive .spinner',
+    '.window-inactive .recovery-pill-icon.spinning',
+    '.window-inactive .apex-chat-spinner',
+    '.window-inactive .msg.streaming'
+  ]) expect(css).toContain(selector)
 })

@@ -92,6 +92,8 @@ const CODEX_LISTING_SLACK_S = 60
 export class CodexSessions {
   private images: ImageStore
   private threads = new Map<string, { accountId: string; thread: any; archived: boolean }>()
+  /** Moves with the thread listing: what summaries read besides the store and the runtimes. */
+  version = 0
   /** Per account: when its last listing started and when its last complete one did. */
   private listings = new Map<string, { startedAt: number; fullAt: number }>()
   private runtimes = new Map<string, Runtime>()
@@ -221,6 +223,7 @@ export class CodexSessions {
       } catch { this.listings.delete(a.id) /* account's error remains in Accounts, retain its previous catalog */ }
     }
     for (const [id, t] of this.threads) if (!this.deps.store.account(t.accountId)) { this.threads.delete(id); changed = true }
+    if (changed) this.version++
     return changed
   }
 
@@ -271,6 +274,8 @@ export class CodexSessions {
     return {paths:safe?[path]:[],texts:[...(typeof native?.preview==='string'?[native.preview]:[]),...itemReferenceTexts(this.runtimes.get(id)?.items ?? [])]}
   }
 
+  /** Conversations with a runtime: their summary can change without the store or the thread listing. */
+  liveIds(): Iterable<string> { return this.runtimes.keys() }
   summaries(): SessionSummary[] {
     const ids = new Set(this.threads.keys())
     for (const rec of Object.values(this.deps.store.state.sessions)) {
@@ -688,7 +693,7 @@ export class CodexSessions {
     } else if (method === 'thread/name/updated' && p.threadName) {
       // Do not overwrite a title the person explicitly set in Relais.
       const external = this.threads.get(`cx:${accountId}:${p.threadId}`)
-      if (external) external.thread.name = p.threadName
+      if (external) { external.thread.name = p.threadName; this.version++ }
       this.deps.changed()
     }
   }

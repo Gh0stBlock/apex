@@ -206,17 +206,20 @@ export function parseVaultDomains(input: string[] | string): string[] {
   return unique
 }
 
-/** The one tool parameter that carries a password. Its name is unique so that it can be hidden wherever it shows. */
+/** Tool parameters that carry secrets. Their names are unique so they can be hidden wherever they show. */
 export const VAULT_PASSWORD_ARG = 'vault_password'
+export const VAULT_TOTP_ARG = 'totp_secret'
 const HIDDEN_PASSWORD = '••••••••'
 
-/** A tool's parameters as they may be shown, stored or handed over: never the password an agent saves. */
+/** A tool's parameters as they may be shown, stored or handed over: never the password or 2FA secret an agent saves. */
 export function hideVaultPassword<T>(input: T): T {
   const json = JSON.stringify(input)
-  if (!json?.includes(VAULT_PASSWORD_ARG)) return input
+  if (!json || (!json.includes(VAULT_PASSWORD_ARG) && !json.includes(VAULT_TOTP_ARG))) return input
   // Some engines pass the parameters as JSON text inside a string.
-  return JSON.parse(json, (key, value) => key === VAULT_PASSWORD_ARG ? HIDDEN_PASSWORD
-    : typeof value === 'string' ? value.replace(/("vault_password"\s*:\s*")(?:[^"\\]|\\.)*("|$)/g, `$1${HIDDEN_PASSWORD}$2`) : value) as T
+  return JSON.parse(json, (key, value) => (key === VAULT_PASSWORD_ARG || key === VAULT_TOTP_ARG) ? HIDDEN_PASSWORD
+    : typeof value === 'string'
+      ? value.replace(/("(?:vault_password|totp_secret)"\s*:\s*")(?:[^"\\]|\\.)*("|$)/g, `$1${HIDDEN_PASSWORD}$2`)
+      : value) as T
 }
 
 /** Validate an optional login URL saved for quick navigation. */

@@ -51,7 +51,7 @@ import type { Store } from './store'
 import { readConversation,readConversationSince,type TranscriptMark } from './transcripts'
 import { sharedInstructions } from './instructions'
 import { EngineQueue } from './engineQueue'
-import {AVAILABILITY_INSTRUCTIONS,handsOver} from '../shared/availability'
+import {availabilityInstructions,availabilityMode,handsOver,type AvailabilityMode} from '../shared/availability'
 import { ImageStore } from './images'
 import {claudeModelTokens, claudeTokens, maxTokens, sumTokens, tokenDelta, zeroTokens, type TokenUsage} from '../shared/tokenUsage'
 import {fastModeAvailable, nativeFastMode, supportsFastMode, type FastModeStatus} from '../shared/fastMode'
@@ -130,6 +130,7 @@ interface Runtime {
   procAccountId: string | null
   procEffort?: Effort
   procModel?:string
+  procAvailability?:AvailabilityMode
   starting: Promise<ClaudeProcess> | null
   cancelStart: boolean
   status: SessionStatus
@@ -162,6 +163,10 @@ interface Runtime {
   queue?:EngineQueue
   /** Messages sent again under a new native id, mapped to the one the user sees. */
   resent?:Map<string,string>
+  /** This engine reads usage apart from its turn: messages and interrupts sent after the request do not wait. */
+  usageDetached?:boolean
+  /** Accounts.signIn() when this engine started. */
+  procSignIn?:string
   engineVersion?:string
   /** The engine says itself when it reads a message (`command_lifecycle`). */
   reportsReads?:boolean
@@ -232,6 +237,9 @@ export function processSettings(account: Account, guard: boolean, fastMode = fal
 export const HELD_MESSAGE =
   'Cette conversation tourne en ce moment dans une autre app (l’app Claude ou un terminal). Ferme-la là-bas, ou crée une copie ici pour continuer sans risque.'
 
+/** Listed by an engine whose usage reads hold nothing up (Claude Code 2.1.355). */
+const DETACHED_USAGE='get_usage_detached_v1',USAGE_WAIT_MS=10_000
+
 export class SessionManager {
   private images: ImageStore
   private runtimes = new Map<string, Runtime>()
@@ -298,6 +306,11 @@ export class SessionManager {
 
   fastModeStatus(id: string): FastModeStatus | undefined {
     return this.runtimes.get(id)?.fastModeStatus
+  }
+
+  /** Conversations with a runtime, or held by another app: their summary can change without the store. */
+  liveIds(): string[] {
+    return [...this.runtimes.keys(), ...this.held]
   }
 
   isHeld(id: string): boolean {
@@ -744,7 +757,8 @@ export class SessionManager {
     if (r.proc?.usable) {
       if(isApiAccount(account) && r.procAccountId===account.id && (r.procModel!==meta.model || r.procEffort!==meta.effort) && busy)return Promise.reject(Error('Le nouveau modèle sera utilisé après la réponse en cours. Attends sa fin avant d’envoyer le prochain message.'))
       const matches=!isApiAccount(account) || r.procModel===meta.model
-      if (!r.fastModeUncertain && !r.nativeSettingsUncertain && matches && r.procAccountId === account.id && (r.procEffort === meta.effort || busy)) return Promise.resolve(r.proc)
+      const availability=this.availabilityOf(r.id,isApiAccount(account))
+      if (!r.fastModeUncertain && !r.nativeSettingsUncertain && matches && r.procAccountId === account.id && (r.procEffort === meta.effort || busy) && (r.procAvailability === availability || busy)) return Promise.resolve(r.proc)
       if (busy) return Promise.reject(new Error('Attends la fin de la réponse (ou arrête-la) avant de changer de compte.'))
     }
     // Set synchronously, before any await: a second send during the restart waits on the same promise.
@@ -864,13 +878,12 @@ export class SessionManager {
   }
 
   /**
-   * Off for a grouped conversation (its organizer writes to it, not the user), unless it organizes others itself, and
-   * for an account billed by use.
+   * Availability tier for this conversation: off for leaf grouped workers, API-billed accounts or when disabled in
+   * Settings; orchestrator mode whenever it coordinates active grouped conversations or pull requests.
    */
-  private staysAvailable(id:string,apiAccount:boolean):boolean {
+  private availabilityOf(id:string,apiAccount:boolean):AvailabilityMode {
     const {prefs,sessions}=this.deps.store.state
-    return !apiAccount && prefs.stayAvailable!==false
-      && (!this.deps.store.session(id).coordinatorId || Object.values(sessions).some(rec=>rec.coordinatorId===id && !rec.deleted && !rec.archived))
+    return availabilityMode(id,{stayAvailable:prefs.stayAvailable,apiAccount,sessions})
   }
 
   private async restart(r: Runtime): Promise<ClaudeProcess> {
@@ -907,6 +920,7 @@ export class SessionManager {
       if(suggestions)env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION='true'
       const mcp=await this.deps.browserMcp?.(r.id,account.id)
       if(this.closing)throw new Error('Apex est en cours de fermeture.')
+      const availability=this.availabilityOf(r.id,apiAccount)
       const proc = this.spawnProc({
         bin,
         cwd: meta.cwd,
@@ -920,13 +934,15 @@ export class SessionManager {
         mode: spawnedMode,
         settings: {...processSettings(account, this.deps.store.state.prefs.guardConnectors, meta.fastMode===true && supportsFastMode(account,meta.model ?? 'default')),...(account.provider==='experiential'?{availableModels:[spawnedModel]}:{})},
         browserMcp: mcp, browserConversationId: r.id,
-        commonInstructions: sharedInstructions()+(apiAccount?`\nInference provider: ${PROVIDER_LABELS[providerOf(account)]} API. Selected model: ${spawnedModel}. This is a separate API account, not an Anthropic subscription account. Use only the tools actually exposed in this session.`:'')+(this.staysAvailable(r.id,apiAccount)?AVAILABILITY_INSTRUCTIONS:'')
+        commonInstructions: sharedInstructions()+(apiAccount?`\nInference provider: ${PROVIDER_LABELS[providerOf(account)]} API. Selected model: ${spawnedModel}. This is a separate API account, not an Anthropic subscription account. Use only the tools actually exposed in this session.`:'')+availabilityInstructions('claude',availability)
       })
       created = proc
       r.proc = proc
       r.procAccountId = account.id
+      r.procSignIn=this.deps.accounts.signIn(account.id);r.usageDetached=false
       r.procEffort = meta.effort
       r.procModel=spawnedModel
+      r.procAvailability=availability
       r.backgroundTasks = 0
       r.backgroundTaskIds.clear()
       r.backgroundLabels?.clear();r.backgroundUnconfirmed=false
@@ -1448,6 +1464,7 @@ export class SessionManager {
     switch (m.subtype) {
       case 'init':
         if(typeof m.claude_code_version==='string')r.engineVersion=m.claude_code_version
+        r.usageDetached=Array.isArray(m.capabilities) && m.capabilities.includes(DETACHED_USAGE)
         break
       case 'status':
         if (m.status === 'requesting') this.mainTurn(r)
@@ -1494,6 +1511,21 @@ export class SessionManager {
       default:
         break
     }
+  }
+
+  /**
+   * Usage of an account, read by one of its running engines: one at rest if possible. Only an engine that announces
+   * detached reads is asked: with an older one, an interrupt sent meanwhile waits for the usage server (checked on
+   * Claude Code 2.1.355 against a server that takes 3 s: 3,006 ms, against 1 ms when detached).
+   */
+  runningUsage(accountId:string):Promise<Record<string,unknown>>|undefined {
+    const able=this.usageReaders(accountId),chosen=able.find(r=>r.status==='idle') ?? able[0]
+    return chosen?.proc!.request('get_usage',{skip_behaviors:true,detached:true},USAGE_WAIT_MS)
+  }
+  canReadUsage(accountId:string):boolean {return this.usageReaders(accountId).length>0}
+  private usageReaders(accountId:string):Runtime[] {
+    const signIn=this.deps.accounts.signIn(accountId)
+    return [...this.runtimes.values()].filter(r=>r.proc?.usable && r.procAccountId===accountId && r.usageDetached && !r.starting && r.procSignIn===signIn)
   }
 
   /** The CLI reported its background tasks. Once some settle, automatic routing may act. */
@@ -1834,6 +1866,16 @@ export class SessionManager {
   /** Stops idle processes so the next message restarts them with current settings (same transcript). */
   stopIdleProcesses(): void {
     for (const r of this.runtimes.values()) if (this.idleProcess(r)) void r.proc!.stop()
+  }
+
+  /** Stops idle processes whose availability tier changed (e.g. a conversation became an orchestrator). */
+  syncAvailability(id?: string): void {
+    const targets = id ? (this.runtimes.has(id) ? [this.runtimes.get(id)!] : []) : [...this.runtimes.values()]
+    for (const r of targets) {
+      if (!this.idleProcess(r)) continue
+      const account = r.procAccountId ? this.deps.accounts.get(r.procAccountId) : undefined
+      if (r.procAvailability !== this.availabilityOf(r.id, isApiAccount(account))) void r.proc!.stop()
+    }
   }
 
   private reapIdle(): void {

@@ -420,7 +420,7 @@ export function AccountsPanel() {
                   <ToggleRow small checked={prefs.stayAvailable !== false} onChange={stayAvailable => void run(api.setPrefs({ stayAvailable }))}>
                     {t('Garder la conversation disponible : le travail long se fait en arrière-plan, avec le même modèle', 'Keep the conversation available: long work runs in the background, with the same model')}
                   </ToggleRow>
-                  <div className="muted small">{t('Pour les comptes Claude. Rien ne s’ajoute dans la barre latérale. S’applique au prochain message.', 'For Claude accounts. Nothing is added to the sidebar. Applies from the next message.')}</div>
+                  <div className="muted small">{t('Pour les comptes Claude et Google Antigravity. Rien ne s’ajoute dans la barre latérale. S’applique au prochain message.', 'For Claude and Google Antigravity accounts. Nothing is added to the sidebar. Applies from the next message.')}</div>
                 </section>
                 <section className="security settings-permissions-grid">
                   <h3>{t('Permissions par défaut', 'Default permissions')}</h3>

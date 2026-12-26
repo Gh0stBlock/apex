@@ -14,10 +14,11 @@ on the user's own Mac. The user runs many agents at once: their attention is the
   the sidebar (`src/main/conversationAlerts.ts`).
 - **An agent can ask for a decision.** A reply that opens or ends with `[ATTENTION] <what to decide>` notifies as a
   decision, even from a grouped conversation (`src/main/notificationText.ts`).
-- **A conversation stays available while it works.** Long work goes to a background fork of the same conversation (same
-  model, same context), so the user gets a quick answer and nothing is added to the sidebar; grouped conversations stay
-  for work the user wants to see separately (`src/shared/availability.ts`). The same holds for work asked by a routine
-  or another conversation, so one that coordinates others only sorts, decides and relays in its own turns. Agent Chat
+- **A conversation stays available while it works.** Long work goes to a background fork/subagent of the same conversation (same
+  model, same context/tools), so the user gets a quick answer and nothing is added to the sidebar; grouped conversations stay
+  for work the user wants to see separately (`src/shared/availability.ts`). Conversations that coordinate others (on both Claude
+  and Google Antigravity) keep one persistent background worker underneath for all worker check-ins, relays and routines so
+  their main thread answers the user in seconds. Agent Chat
   is the exception: the end of its turn posts the reply and lifts the limits of an untrusted turn. A message typed
   during a long command, a local tool or a web page does not wait for its end, and work comes before speed: where the
   engine could drop a call, the message waits (`letThrough` and `passCalls` in `src/main/sessions.ts`).

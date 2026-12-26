@@ -311,18 +311,13 @@ describe('Composer provider-first account selector', () => {
     }
   })
 
-  it('announces the load-scored account for new drafts and stays on the open conversation account when Load Manager is on', async () => {
+  it('announces the load-scored account for new drafts and stays on the open conversation account', async () => {
     // claude-fast: 5h 82% (headroom 8/0.5=16), 7d 9% (86/7=12.3) -> score 12.3.
-    // claude-weekly: give it 7d 35% resetting in 2d -> score (95-35)/2 = 30 (beats claude-fast when Load Manager is on, while claude-fast still wins legacy earliest-reset when off).
+    // claude-weekly: give it 7d 35% resetting in 2d -> score (95-35)/2 = 30 (beats claude-fast even with Load Manager off).
     const weekly = mocks.state.accounts.find(a => a.id === 'claude-weekly')!
     weekly.usage!.sevenDay = { utilization: 0.35, resetsAt: future + 2 * 86400 }
 
-    // Module off: legacy order picks claude-fast (earliest reset).
-    await render(null)
-    expect(dom.host.querySelector('.composer-account .picker-trigger')?.getAttribute('aria-label')).toContain('c2@example.com')
-
-    // Module on, new draft: follows score and announces claude-weekly (c1@example.com).
-    mocks.state.prefs.modules = { loadManager: true }
+    // Load-scored routing is always active: new draft follows score and announces claude-weekly (c1@example.com).
     await render(null)
     expect(dom.host.querySelector('.composer-account .picker-trigger')?.getAttribute('aria-label')).toContain('c1@example.com')
 

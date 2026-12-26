@@ -91,6 +91,10 @@ export interface RelaisApi {
   openDesign(preset: DesignPreset): Promise<void>
   handoffDesign(input: DesignInput): Promise<void>
   refresh(): Promise<void>
+  /** The next list event for this window is the whole list. */
+  resendCatalog(): Promise<void>
+  /** The conversations whose messages this window holds: the text of the others is not sent to it. */
+  holdsConversations(ids: string[]): Promise<void>
   searchConversations(query:string,options?:{archived?:boolean;cursor?:string}):Promise<ConversationSearchPage>
   aiSearchConversations(query:string,options?:AiConversationSearchOptions):Promise<AiConversationSearchResult>
   localRecurrences(): Promise<RecurringTask[]>

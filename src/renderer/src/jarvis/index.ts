@@ -68,10 +68,10 @@ export function startJarvis(mainWindow:boolean):Promise<void> {
   started=true
   if(mainWindow)runner=createRunner()
   api.onMessage(message=>{
-    if(message.kind==='view'){setJarvis({view:message.view});if(runner)void runner.receive(message);return}
+    if(message.kind==='view'){setJarvis({view:message.view});if(runner){store.renderWhileHidden(message.view.status!=='off');void runner.receive(message)}return}
     if(runner)void runner.receive(message)
   })
-  const firstView=api.view().then(view=>setJarvis({view})).catch(()=>undefined)
+  const firstView=api.view().then(view=>{setJarvis({view});if(runner)store.renderWhileHidden(view.status!=='off')}).catch(()=>undefined)
   if(mainWindow) {
     void store.boot().then(()=>api.ready()).then(view=>setJarvis({view})).catch(()=>undefined)
     // Esc cancels a pending card and never reaches the composer (where Esc interrupts a response).

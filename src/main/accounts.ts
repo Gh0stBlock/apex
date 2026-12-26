@@ -114,6 +114,9 @@ export function scopedWindows(rl: Record<string, any>): ScopedUsageWindow[] | un
   })
 }
 
+/** A running engine gives an account's usage; its models and fast mode are read this often by starting one. */
+const FULL_PROBE_MS=30*60_000
+
 export class Accounts {
   antigravity?: import('./antigravity').Antigravity
   onUsageUpdated?: (accountId: string) => void
@@ -157,6 +160,12 @@ export class Accounts {
     return this.store.account(id)
   }
   private authRevision(id:string):number {return this.authRevisions.get(id) ?? 0}
+  /** Changes when the account signs in, out or to someone else: an engine started before then no longer speaks for it. */
+  signIn(id:string):string {const a=this.get(id);return JSON.stringify([this.authRevision(id),a?.email,a?.orgId,a?.configDir])}
+  /** Asks an engine already running on the account for its usage. Undefined when none can answer apart from its turn. */
+  runningUsage?:(id:string)=>Promise<Record<string,unknown>>|undefined
+  /** Last start of an engine to read an account's models, fast mode and usage together. */
+  private probedAt=new Map<string,number>()
   /** True while the account still exists and no newer login, cancel or logout superseded this attempt. */
   private authGuard(id:string):()=>boolean {const revision=this.authRevision(id);return ()=>!this.disposed && !!this.get(id) && this.authRevision(id)===revision}
   private invalidateAuth(id:string):void {this.authRevisions.set(id,this.authRevision(id)+1)}
@@ -464,8 +473,29 @@ export class Accounts {
     this.changed()
   }
 
+  /** True when a running engine gave the account's usage, so none had to be started. */
+  private async readRunning(id:string):Promise<boolean> {
+    const valid=this.authGuard(id),signIn=this.signIn(id),asked=this.runningUsage?.(id)
+    if(!asked)return false
+    const usage=await asked.then(reply=>usageFromProbe(reply),()=>null)
+    if(!valid() || this.signIn(id)!==signIn)return true // Signed out or changed meanwhile: that change reads again.
+    if(!usage)return false
+    this.adoptUsage(id,usage)
+    this.readResets(id)
+    return true
+  }
+
+  private adoptUsage(id:string,usage:AccountUsage):void {
+    const remaining=this.get(id)?.usage?.modelRejections?.filter(r=>(!r.resetsAt || r.resetsAt*1000>Date.now()) && !usage.scoped?.some(w=>w.label.toLowerCase()===r.model.toLowerCase() && w.utilization<1 && w.resetsAt*1000>Date.now()))
+    if(remaining?.length)usage.modelRejections=remaining
+    this.store.patchAccount(id, { usage })
+    this.changed()
+    this.onUsageUpdated?.(id)
+  }
+
   /**
-   * Starts claude without sending anything: `initialize` gives the account and its models, `get_usage`
+   * Usage from an engine already running on the account when there is one. Otherwise, when asked explicitly and every
+   * half hour for the models and fast mode, it starts claude without sending anything: `initialize` gives the account and its models, `get_usage`
    * the usage gauges (what the app's usage ring shows). No model request, so no quota is used.
    */
   async probe(id: string, force = false): Promise<void> {
@@ -479,6 +509,7 @@ export class Accounts {
       await this.check(id)
       return
     }
+    if(!force && Date.now()-(this.probedAt.get(id) ?? 0)<FULL_PROBE_MS && await this.readRunning(id))return
     const revision=this.authRevision(id),identity=JSON.stringify([a.email,a.orgId,a.configDir])
     const valid=()=>{const current=this.get(id);return !this.disposed && this.authRevision(id)===revision && !!current?.loggedIn && providerOf(current)==='claude' && JSON.stringify([current.email,current.orgId,current.configDir])===identity}
     const bin = await claudeBin()
@@ -515,13 +546,8 @@ export class Accounts {
       const settled=await proc.request('initialize',{},15000)
       if(!valid())return
       this.applyInit(id,{...init,...settled},true)
-      if (usage) {
-        const remaining=this.get(id)?.usage?.modelRejections?.filter(r=>(!r.resetsAt || r.resetsAt*1000>Date.now()) && !usage.scoped?.some(w=>w.label.toLowerCase()===r.model.toLowerCase() && w.utilization<1 && w.resetsAt*1000>Date.now()))
-        if(remaining?.length)usage.modelRejections=remaining
-        this.store.patchAccount(id, { usage })
-        this.changed()
-        this.onUsageUpdated?.(id)
-      }
+      this.probedAt.set(id,Date.now())
+      if (usage) this.adoptUsage(id,usage)
       this.readResets(id)
     } finally {
       this.probes.delete(proc)
@@ -566,7 +592,8 @@ export class Accounts {
     return this.refreshUsage(id)
   }
 
-  async refreshAllUsage(force = false): Promise<void> {
+  /** `due`: which accounts to read, when it is not every one whose gauges are a minute old. */
+  async refreshAllUsage(force = false, due?: (account: Account) => boolean): Promise<void> {
     for (const a of this.list()) {
       if (providerOf(a) === 'claude' && a.loggedIn && a.loginExpiresAt !== undefined && a.loginExpiresAt <= Date.now()) {
         await this.check(a.id).catch(() => undefined)
@@ -574,7 +601,7 @@ export class Accounts {
       }
       const checked=isApiAccount(a)?a.checkedAt:a.usage?.updatedAt
       const needsModels = a.provider === 'antigravity' && !!this.antigravity && !this.antigravity.hasFreshModels(a.id)
-      if (a.loggedIn && (force || needsModels || !checked || Date.now() - checked >= 60000)) await this.refreshUsage(a.id, force).catch(() => undefined)
+      if (a.loggedIn && (force || needsModels || !checked || (Date.now() - checked >= 60000 && (isApiAccount(a) || !due || due(a))))) await this.refreshUsage(a.id, force).catch(() => undefined)
     }
   }
 

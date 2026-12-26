@@ -8,7 +8,7 @@ import { PasswordVault } from '../src/main/passwordVault'
 import { VaultRequests } from '../src/main/vaultRequests'
 import { restrictedBrowserTool } from '../src/shared/browser'
 import { codexItem } from '../src/shared/codex'
-import { hideVaultPassword, VAULT_PASSWORD_ARG, type VaultRequest } from '../src/shared/passwordVault'
+import { hideVaultPassword, VAULT_PASSWORD_ARG, VAULT_TOTP_ARG, type VaultRequest } from '../src/shared/passwordVault'
 import { normalizeEntry } from '../src/shared/transcript'
 
 const dirs: string[] = []
@@ -309,7 +309,34 @@ describe('Logins an agent asks for', () => {
       expect(restrictedBrowserTool(name, { permissionMode: 'default' })).toBeUndefined()
     }
     expect(BROWSER_TOOLS.find(tool => tool.name === 'browser_vault_save')?.inputSchema.properties).toHaveProperty(VAULT_PASSWORD_ARG)
+    expect(BROWSER_TOOLS.find(tool => tool.name === 'browser_vault_save')?.inputSchema.properties).toHaveProperty(VAULT_TOTP_ARG)
+    expect(BROWSER_TOOLS.find(tool => tool.name === 'browser_vault_save')?.inputSchema.properties).toHaveProperty('notes')
     expect(BROWSER_TOOLS.find(tool => tool.name === 'browser_vault_request')?.inputSchema.properties).toHaveProperty('entry_id')
     expect(BROWSER_GUIDANCE).toContain('entry_id')
+  })
+
+  it('saves notes and 2FA secrets directly without a pop-up, attaches 2FA later to its own account, and redacts totp_secret everywhere', () => {
+    const t = fixture()
+    const created = t.requests.save({ site: 'portal.example', username: 'me@example.com', generate: true, notes: 'Portal\naccount' }, t.context('a'))
+    expect(created).toMatchObject({ status: 'saved', entries: [{ notes: 'Portal account', hasPassword: true, hasTotp: false }] })
+    const entryId = 'entries' in created ? created.entries[0].id : ''
+    const initialPassword = t.vault.resolveForUrl(entryId, 'https://portal.example').password
+    // Step 2 of sign-up: attach 2FA setup key directly to the conversation's own entry without regenerating the password.
+    const withTotp = t.requests.save({ site: 'portal.example', username: 'me@example.com', totp_secret: TOTP }, t.context('a'))
+    expect(withTotp).toMatchObject({ status: 'saved', entries: [{ id: entryId, hasPassword: true, hasTotp: true }] })
+    expect(JSON.stringify(withTotp)).not.toContain(TOTP)
+    const resolved = t.vault.resolveForUrl(entryId, 'https://portal.example')
+    expect(resolved.password).toBe(initialPassword)
+    expect(resolved.totpCode).toMatch(/^\d{6}$/)
+    // Still refuses to modify a user-owned entry even when only notes or totp_secret is passed.
+    const userOwned = t.vault.add({ domains: 'owned.example', ...login })
+    expect(t.requests.save({ site: 'owned.example', username: login.username, totp_secret: TOTP, vault_password: 'x' }, t.context('a'))).toMatchObject({ status: 'already_saved', entries: [{ id: userOwned.id }] })
+    expect(t.vault.getSummary(userOwned.id)?.hasTotp).toBe(false)
+    // Redaction of totp_secret in both object and JSON-string tool inputs.
+    const call = { site: 'portal.example', username: 'me', vault_password: 'S3cret', totp_secret: TOTP }
+    expect(hideVaultPassword(call)).toEqual({ ...call, vault_password: '••••••••', totp_secret: '••••••••' })
+    const asString = JSON.stringify(hideVaultPassword({ arguments: JSON.stringify(call) }))
+    expect(asString).not.toContain('S3cret')
+    expect(asString).not.toContain(TOTP)
   })
 })

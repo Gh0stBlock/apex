@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { accountMode, accountModel, defaultAccountMode, permissionModesFor } from '../../../shared/accountModels'
-import { activeAccountCountsKey, isFullQuotaActive, loadManagerEnabled, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
+import { activeAccountCountsKey, isFullQuotaActive, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
 import { EFFORTS, isApiAccount, PERMISSION_MODES, providerOf, type AccountRouting, type Effort, type PermissionMode, type SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { useApp } from '../store'
@@ -22,7 +22,7 @@ export function AgentChatPickers({ session, busy = false, onChange }: { session?
   const { t, language } = useI18n()
   const accounts = useApp(s => s.accounts) ?? []
   const prefs = useApp(s => s.prefs)
-  const activeKey = useApp(s => loadManagerEnabled(s.prefs) ? activeAccountCountsKey(s.sessions ?? [], s.statuses, session?.id) : null)
+  const activeKey = useApp(s => activeAccountCountsKey(s.sessions ?? [], s.statuses, session?.id))
   const activeAccounts = useMemo(() => parseActiveAccountCounts(activeKey), [activeKey])
 
   const defaultAccount = useMemo(() => {

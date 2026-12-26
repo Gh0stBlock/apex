@@ -796,8 +796,10 @@ input, textarea { font: inherit; color: inherit; }
 }
 .spinner.small { width: 10px; height: 10px; }
 @keyframes spin { to { transform: rotate(360deg); } }
-/* Endless indicators hold still while the window is in the background (windowActivity.ts). */
+/* Endless indicators hold still while the window is in the background or idle (windowActivity.ts). */
 .window-inactive .spinner,
+.window-inactive .sidebar-search-ai-trigger.loading svg,
+.window-inactive .sidebar-search-ai-banner-label svg,
 .window-inactive .msg.streaming .md > :last-child::after { animation-play-state: paused; }
 
 /* ---- main ---- */

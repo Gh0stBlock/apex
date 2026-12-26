@@ -33,6 +33,7 @@ import { BrowserController } from './browser'
 import { BrowserMcp, onToolResultSent, sharedCredentialCaller } from './browserMcp'
 import { setConversationTitle } from './conversationTitle'
 import type { BrowserAction, ItemPatch } from '../shared/types'
+import { availabilityInstructions, availabilityMode } from '../shared/availability'
 import { commonRulesPath, setGitHubBridgeInstructions, setTestWalletInstructions, sharedInstructions } from './instructions'
 import { BROWSER_GUIDANCE } from './claudeProcess'
 import { Recurrences } from './recurrences'
@@ -89,6 +90,9 @@ import {Orchestration} from './orchestration'
 import {LocalServers} from './localServers'
 import {snapshotsById} from './snapshotBatch'
 import {ViewRevisions} from './viewRevisions'
+import {WindowFeed} from './windowFeed'
+import {UsagePace} from './usagePace'
+import {summaryInputs} from './summaryList'
 import {Deliveries} from './delivery'
 import {GroupStatus} from './groupStatus'
 import {conversationActivity} from '../shared/activity'
@@ -193,6 +197,7 @@ const eventSequences=new Map<string,number>()
 const viewRevisions=new ViewRevisions()
 /** The raw summaries of the last catalog event, compared by identity: the engines keep an unchanged summary's object. */
 let lastCatalog:readonly SessionSummary[]|undefined
+const windowFeed=new WindowFeed<Electron.WebContents>()
 /** Set once the engines exist: events and catalog changes may arrive while the app is still being wired. */
 let summariesSource:Engines|undefined
 let eventCursor=0
@@ -469,7 +474,11 @@ function emit(e: RelaisEvent): void {
   if (e.type === 'session-removed') { browserMcp.revokeConversation(e.sessionId); browser.closeConversation(e.sessionId) }
   if (e.type === 'session' && e.event.type === 'items' && store.session(e.sessionId).provider!=='antigravity' && journal.has(e.sessionId)) journal.append(e.sessionId, e.event.patches)
   const targets = e.type === 'open-session' ? (win ? [win] : []) : [...windows]
-  for (const window of targets) if (!window.isDestroyed()) window.webContents.send('relais:event', e)
+  for (const window of targets) {
+    if (window.isDestroyed()) continue
+    const event = windowFeed.event(window.webContents, e)
+    if (event) window.webContents.send('relais:event', event)
+  }
   // iPhone access: approvals, limits and (when on) the phones' streams. Never throws.
   remote?.observe(e)
   // Jarvis announcements: read only, never allowed to break event delivery.
@@ -556,6 +565,7 @@ const accounts = new Accounts(store, () => {
   const key = store.state.accounts.map(account => account.id).join(',')
   if (key !== accountIdsKey) { accountIdsKey = key; catalogChanged() }
 },{open:url=>shell.openExternal(url)})
+accounts.runningUsage = id => sessions.runningUsage(id)
 accounts.onUsageUpdated = (accountId) => {
   sessions.onAccountUsageUpdated(accountId)
   limitManager?.onAccountsUpdated()
@@ -601,7 +611,7 @@ const sessions: SessionManager = new SessionManager({
   resolveBin: preparedClaudeBin,
   browserMcp: (id, accountId) => browserMcp.claudeConfig(id, accountId),
   loadEnv: id => loadManager.engine('claude', id).env,
-  activeAccounts: id => loadManager.on ? engines.activeByAccount(id) : undefined,
+  activeAccounts: id => engines.activeByAccount(id),
   onPoolExhausted:failure=>engines.afterClaudeExhaustion(failure),
   onReservePause:pauseForQuota,
   onCancelLimitPause:id=>{ limitManager?.cancel(id) },
@@ -697,11 +707,13 @@ const antigravity: Antigravity = new Antigravity({
   imageRefs:(id,attachments)=>images.forMessage(id,attachments),
   mailbox, projectContext:workspaceContext,
   notify: notifyConversation,
+  availabilityOf: id => availabilityMode(id, { stayAvailable: store.state.prefs.stayAvailable, sessions: store.state.sessions }),
   workspaceConfig: async id => {
     const accountId = store.session(id).accountId
     if (!accountId) throw new Error('Le compte Antigravity de cette conversation est indisponible.')
     const connection = await browserMcp.connection({ conversationId: id, accountId })
-    return antigravityWorkspace(id, connection, BROWSER_GUIDANCE + sharedInstructions(true))
+    const mode = availabilityMode(id, { stayAvailable: store.state.prefs.stayAvailable, sessions: store.state.sessions })
+    return antigravityWorkspace(id, connection, BROWSER_GUIDANCE + sharedInstructions(true) + availabilityInstructions('antigravity', mode))
   },
   releaseTools: id => browserMcp.revokeConversation(id),
   confirmHooks:async paths=>{
@@ -729,7 +741,9 @@ const antigravity: Antigravity = new Antigravity({
   guardConnectors:()=>store.state.prefs.guardConnectors!==false
 })
 accounts.antigravity = antigravity
-const engines: Engines = new Engines({ activeAccounts: id => loadManager.on ? engines.activeByAccount(id) : undefined, mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true })
+const engines: Engines = new Engines({ activeAccounts: id => engines.activeByAccount(id), mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true,
+  summaryInputs:()=>summaryInputs(store,[catalog,codex,origins]),
+  liveSummaries:()=>[...sessions.liveIds(),...codex.liveIds(),...antigravity.liveIds(),...limitManager?.pausedIds() ?? []] })
 const alerts = new ConversationAlerts({
   summary: id => engines.listed(id),
   members: id => engines.summaries().filter(item => item.coordinatorId === id),
@@ -743,7 +757,7 @@ const quotaResumes=new QuotaResumes({store,summary:id=>engines.summary(id),pendi
   refresh:id=>accounts.refreshUsage(id),send:sendOrganizedMessage,maySteer:(source,target)=>!!orchestration?.maySteer(source,target)})
 limitManager = new LimitManager({
   store,
-  activeAccounts: id => loadManager.on ? engines.activeByAccount(id) : undefined,
+  activeAccounts: id => engines.activeByAccount(id),
   summary: id => engines.summary(id),
   pending: id => engines.hasPendingRequests(id),
   refresh: id => accounts.refreshUsage(id),
@@ -756,7 +770,7 @@ limitManager = new LimitManager({
   notify: (id, title, body, kind) => notifyConversation(id, title, body, kind)
 })
 origins=new PullRequestOrigins({dir:store.dir,transcripts:()=>catalog.transcriptFiles(),changed:catalogChanged})
-coordination=new Coordination({store,origins,summaries:()=>engines.summaries(),exists:id=>!!engines.summary(id) && !store.session(id).deleted,changed:catalogChanged})
+coordination=new Coordination({store,origins,summaries:()=>engines.summaries(),exists:id=>!!engines.summary(id) && !store.session(id).deleted,changed:()=>{sessions.syncAvailability();antigravity.syncAvailability();catalogChanged()}})
 const pendingHeldMail = new Map<string, Set<string>>()
 for(const [id,record] of Object.entries(store.state.sessions))if(!record.deleted && record.pendingHeldKeys?.length)pendingHeldMail.set(id,new Set(record.pendingHeldKeys))
 function recordHeldMail(id: string, key: string): void {
@@ -825,7 +839,7 @@ const routines=new LocalRoutines({path:join(store.dir,'routines.json'),english:(
   changed:view=>emit({type:'routines',view}),alive:()=>!quitting})
 orchestration=new Orchestration({store,routines,workerRoom:()=>loadManager.room(),routineNotice:(id,text)=>savedNotice(id,'info',text),show:showConversation,unread:setConversationUnread,
   confirmDelete:(target,source,valid)=>confirmConversationRemoval(target.id,win,source.title,valid),
-  remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>journal.readAsync(id),searchText:id=>[...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n'),snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:(input,prompt,valid,organizerAccountId)=>engines.start(input,prompt,[],[],valid,organizerAccountId),send:sendOrganizedMessage,deliverHeld:(id,key,source,text)=>{
+  remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>journal.readAsync(id),searchText:id=>[...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n'),snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:async(input,prompt,valid,organizerAccountId)=>{const childId=await engines.start(input,prompt,[],[],valid,organizerAccountId);if(input.coordinatorId){sessions.syncAvailability(input.coordinatorId);antigravity.syncAvailability(input.coordinatorId)}return childId},send:sendOrganizedMessage,deliverHeld:(id,key,source,text)=>{
   const note=mailbox.deliver(id,key,source,text)
   if(note){recordHeldMail(id,key);emit({type:'session',sessionId:id,event:{type:'items',patches:[note]}});catalogChanged()}
 },relayState:(id,key)=>mailbox.records(id).find(item=>item.id===key)?.relayState,includedMessage:(id,key)=>antigravity.includedMessage(id,key) || mailbox.records(id).some(item=>item.id===key && (item.includedInPrompt===true || item.inboxRead===true)),deliverGoogle:(id,key,source,text)=>{antigravity.receiveMessage(id,key,source,text);mailbox.deliver(id,key,source,text);recordHeldMail(id,key)},hasPending:id=>engines.hasPendingRequests(id),configure:async(id,patch,valid)=>{await engines.update(id,patch,false,valid,'organizer');void flushHeldMail(id).catch(()=>undefined)},configNotice:(id,source,patch)=>{
@@ -1212,6 +1226,8 @@ remote = new RemoteController({
 
 const catalogRefresh = catalogRescan({ scans: () => [catalog.scan(), codex.scan()], held: () => sessions.refreshHeld(), changed: catalogChanged, active: () => engines.busyCount() > 0, after: refreshOrigins })
 function rescan(force = false): Promise<void> {
+  // Also a safety net: the list is computed from scratch, whatever did not say it changed.
+  engines.list.reset()
   return catalogRefresh(force)
 }
 let lastOriginRefresh = 0
@@ -1255,7 +1271,7 @@ function createWindow(conversationId?: string, designPreset?: DesignPreset, arti
   created.webContents.on('render-process-gone',()=>{activeSessions.delete(contentId);browser.windowClosed(created)})
   windows.add(created)
   created.once('ready-to-show', () => created.show())
-  created.on('focus', () => { void rescan(); void accounts.refreshAllUsage() })
+  created.on('focus', () => { void rescan(); void refreshDueUsage() })
   created.webContents.setWindowOpenHandler(({ url }) => {
     const external = externalHttpUrl(url)
     if (external) void shell.openExternal(external)
@@ -1331,7 +1347,8 @@ function objArg<T>(value: T, message: string): NonNullable<T> {
   return value
 }
 
-handle('boot', async (): Promise<BootState> => {
+ipcMain.handle('boot', async (event): Promise<BootState> => {
+  assertUiSender(event)
   await accounts.bootstrap()
   await codexAccounts.bootstrap()
   await rescan(true)
@@ -1346,6 +1363,8 @@ handle('boot', async (): Promise<BootState> => {
     pendingOpen = null
     setTimeout(() => emit({ type: 'open-session', sessionId: id }), 300)
   }
+  const listed=engines.summaries().map(versionedSummary)
+  windowFeed.booted(event.sender,listed)
   return {
     eventCursor,
     projects:projects!.list(),
@@ -1356,7 +1375,7 @@ handle('boot', async (): Promise<BootState> => {
     githubBridge:githubBridge!.snapshot(),
     accounts: accounts.views(),
     prefs: store.state.prefs,
-    sessions: engines.summaries().map(versionedSummary),
+    sessions: listed,
     claudeVersion: nativeVersion,
     claudeBin: nativeBin,
     codexBin: openaiBin,
@@ -1366,6 +1385,17 @@ handle('boot', async (): Promise<BootState> => {
     testWallet: testWallet?.info,
     testWalletError
   }
+})
+/** A window whose list does not match the changes it received asks for the whole one. */
+ipcMain.handle('catalog:resend', (event) => {
+  assertUiSender(event)
+  windowFeed.forgetList(event.sender)
+  event.sender.send('relais:event', windowFeed.event(event.sender, { type: 'catalog', sessions: engines.summaries().map(versionedSummary), cursor: ++eventCursor }))
+})
+ipcMain.handle('conversations:held', (event, ids: string[]) => {
+  assertUiSender(event)
+  if (!Array.isArray(ids) || ids.length > 10_000 || ids.some(id => typeof id !== 'string' || id.length > 256)) throw new Error('Conversations invalides.')
+  windowFeed.holds(event.sender, ids)
 })
 handle('refresh', async () => {
   await rescan(true)
@@ -1964,6 +1994,7 @@ handle('prefs', (patch: Partial<Prefs>) => {
   }
   // Read when an engine process starts: the idle ones restart with their next message.
   if (allowed.stayAvailable !== undefined || allowed.promptSuggestions !== undefined) sessions.stopIdleProcesses()
+  if (allowed.stayAvailable !== undefined) antigravity.syncAvailability()
   emitPrefs(p)
   if (!wasFullQuota && nowFullQuota) limitManager?.onAccountsUpdated()
   // Summaries show these defaults for conversations that have none of their own: send the list again.
@@ -2217,45 +2248,37 @@ app.on('second-instance', (_event, argv) => {
   for (const arg of argv) if (openConversationLink(arg)) break
 })
 
-/** Gauges: every 5 minutes, every 45s for active accounts, and right after any limit window reopens. */
+const usagePace = new UsagePace()
+/** Accounts with a conversation at work: their usage moves, and their engines can read it. */
+function workingAccounts(): Set<string> {
+  return new Set(engines.workingConversations().filter((ctx) => ctx.provider === 'claude' || ctx.provider === 'antigravity').map((ctx) => ctx.accountId).filter((id): id is string => !!id))
+}
+function refreshDueUsage(): Promise<void> {
+  const working = workingAccounts()
+  return accounts.refreshAllUsage(false, account => usagePace.due(account, { working: working.has(account.id), cheap: sessions.canReadUsage(account.id) }))
+}
+
+/** Gauges: every 5 minutes, every 45s for active accounts, and right after any limit window reopens (see usagePace.ts). */
 function scheduleUsage(): void {
   const hasLoggedInAccount = (): boolean => accounts.list().some((a) => a.loggedIn)
   setInterval(() => {
     if (!hasLoggedInAccount()) return
-    if (hasVisibleUi() || limitManager?.hasPaused()) void accounts.refreshAllUsage()
+    if (limitManager?.hasPaused()) void accounts.refreshAllUsage()
+    else if (hasVisibleUi()) void refreshDueUsage()
   }, 5 * 60 * 1000)
   // Keep reserve gauges fresh while long turns run, even when Apex is in the background.
   setInterval(() => {
     if (engines.busyCount() === 0 || !hasLoggedInAccount()) return
-    const now = Date.now()
-    const activeAccountIds = new Set(
-      engines.workingConversations()
-        .filter((ctx) => ctx.provider === 'claude' || ctx.provider === 'antigravity')
-        .map((ctx) => ctx.accountId)
-        .filter((id): id is string => !!id)
-    )
-    for (const id of activeAccountIds) {
+    for (const id of workingAccounts()) {
       const a = accounts.get(id)
       if (!a || !a.loggedIn || a.loginPending || isApiAccount(a)) continue
-      if (!a.usage?.updatedAt || now - a.usage.updatedAt >= 40_000) {
-        void accounts.refreshUsage(a.id).catch(() => undefined)
-      }
+      if (usagePace.due(a, { working: true, cheap: sessions.canReadUsage(id) })) void accounts.refreshUsage(id).catch(() => undefined)
     }
   }, 45 * 1000)
   setInterval(() => {
     if (!hasLoggedInAccount()) return
     if (!hasVisibleUi() && !limitManager?.hasPaused()) return
-    const now = Date.now()
-    for (const a of accounts.list()) {
-      const u = a.usage
-      const resets = [
-        u?.fiveHour?.resetsAt,
-        u?.sevenDay?.resetsAt,
-        ...(u?.scoped?.map((w) => w.resetsAt) ?? []),
-        u?.resetsAt
-      ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t) && t > 0)
-      if (a.loggedIn && u && resets.some((t) => t * 1000 <= now && t * 1000 > u.updatedAt)) void accounts.refreshUsage(a.id).catch(() => undefined)
-    }
+    for (const a of accounts.list()) if (a.loggedIn && usagePace.resetDue(a)) void accounts.refreshUsage(a.id).catch(() => undefined)
   }, 30 * 1000)
 }
 

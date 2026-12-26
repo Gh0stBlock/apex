@@ -40,7 +40,7 @@ const configOptions = [
   { id: 'thought_level', currentValue: 'medium', options: [{value:'medium',name:'Medium'},{value:'high',name:'High'}] }
 ]
 
-function fixture(extra: Partial<Pick<ConstructorParameters<typeof Antigravity>[0], 'projectContext' | 'notify' | 'workspaceConfig' | 'releaseTools' | 'profileDir' | 'idleStopMs' | 'staleBackgroundStopMs' | 'pollMs' | 'reactiveFileStallMs' | 'reactiveToolStallMs' | 'modelsRefreshMs' | 'modelsRetryMs' | 'connectionLost' | 'identity' | 'forget'>> = {}) {
+function fixture(extra: Partial<Pick<ConstructorParameters<typeof Antigravity>[0], 'projectContext' | 'notify' | 'workspaceConfig' | 'availabilityOf' | 'releaseTools' | 'profileDir' | 'idleStopMs' | 'staleBackgroundStopMs' | 'pollMs' | 'reactiveFileStallMs' | 'reactiveToolStallMs' | 'modelsRefreshMs' | 'modelsRetryMs' | 'connectionLost' | 'identity' | 'forget'>> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'apex-acp-test-')); dirs.push(root)
   const store = new Store(root), journal = new ConversationJournal(join(root, 'journal'))
   activeStores.push(store)
@@ -1872,5 +1872,35 @@ describe('Antigravity transcript reader', () => {
     expect(pauses.map(pause => [pause.id, pause.reason])).toEqual([[pausedId, 'limit'], [fullId, 'limit']])
     expect(f.requests.filter(([m]) => m === 'session/prompt')).toHaveLength(sentAtLimit)
     f.store.flush()
+  })
+
+  it('restarts an idle Antigravity session with orchestrator availability instructions when it gains grouped workers', async () => {
+    const { availabilityInstructions, availabilityMode } = await import('../src/shared/availability')
+    let storeRef: Store
+    const workspaceConfig = vi.fn(async (id: string) => {
+      const mode = availabilityMode(id, { stayAvailable: storeRef.state.prefs.stayAvailable, sessions: storeRef.state.sessions })
+      return antigravityWorkspace(id, { url: 'http://127.0.0.1:3412/mcp', token: 'fixture-only' }, availabilityInstructions('antigravity', mode))
+    })
+    const f = fixture({
+      workspaceConfig,
+      availabilityOf: id => availabilityMode(id, { stayAvailable: f.store.state.prefs.stayAvailable, sessions: f.store.state.sessions })
+    })
+    storeRef = f.store
+    await f.provider.login(f.account.id)
+    const id = await f.provider.startSession(f.input, 'Start', [], [])
+    await f.finish(id)
+    const first = await workspaceConfig.mock.results[0].value
+    expect(first._meta?.antigravity.systemPrompt.append).toContain('invoke_subagent')
+    expect(first._meta?.antigravity.systemPrompt.append).not.toContain('Orchestrator mode')
+
+    // Grouping a child under this conversation upgrades it to orchestrator mode on the next turn.
+    f.store.patchSession('child-worker', { coordinatorId: id })
+    f.provider.syncAvailability(id)
+    await f.provider.send(id, 'Coordinate workers', [], [])
+    await f.finish(id)
+    expect(workspaceConfig).toHaveBeenCalledTimes(2)
+    const second = await workspaceConfig.mock.results[1].value
+    expect(second._meta?.antigravity.systemPrompt.append).toContain('Orchestrator mode')
+    expect(second._meta?.antigravity.systemPrompt.append).toContain('persistent background subagent')
   })
 })

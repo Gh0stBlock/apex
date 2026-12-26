@@ -18,6 +18,7 @@ import type { ConversationJournal } from './journal'
 import type { ReservePauseInput } from './limitManager'
 import type { SessionManager,ClaudeExhaustion } from './sessions'
 import type { Store } from './store'
+import {SummaryList} from './summaryList'
 import type {RecoveryContext} from '../shared/recovery'
 import {claudePoolExhausted,codexFallbackAccount} from '../shared/failover'
 import {validateMessageFiles,type MessageFile,type LocalMessageFile} from '../shared/fileAttachments'
@@ -51,21 +52,13 @@ interface Deps {
    * invalidateSummaries() (every event and catalog change in the app) or the end of the current synchronous run.
    */
   memoizeSummaries?:boolean
-}
-
-/** Structural equality of JSON-like summary values. */
-function sameSummaryValue(a:unknown,b:unknown):boolean {
-  if(a===b)return true
-  if(typeof a!=='object' || typeof b!=='object' || a===null || b===null || Array.isArray(a)!==Array.isArray(b))return false
-  if(Array.isArray(a)) {
-    const other=b as unknown[]
-    return a.length===other.length && a.every((value,index)=>sameSummaryValue(value,other[index]))
-  }
-  const left=a as Record<string,unknown>,right=b as Record<string,unknown>
-  const keys=Object.keys(left)
-  if(keys.length!==Object.keys(right).length)return false
-  for(const key of keys)if(!Object.hasOwn(right,key) || !sameSummaryValue(left[key],right[key]))return false
-  return true
+  /**
+   * What summaries are built from besides a conversation's own record and engine state (catalog versions, accounts,
+   * preferences). With it, only the conversations that can have changed are computed again; absent: the whole list.
+   */
+  summaryInputs?:()=>readonly unknown[]
+  /** Conversations the engines or the quota manager hold state for right now. */
+  liveSummaries?:()=>Iterable<string>
 }
 
 export class Engines {
@@ -73,10 +66,18 @@ export class Engines {
   private interruptions = new Interruptions()
   private preparedSends=new Map<string,Promise<unknown>>()
   private automaticFallbacks=new Map<string,{cancelled:boolean;task:Promise<boolean>}>()
-  private memo?:{list:SessionSummary[];byId:Map<string,SessionSummary>;revision:unknown}
-  /** Last summary handed out per conversation: kept while its content is unchanged, so consumers can compare by identity. */
-  private shared=new Map<string,SessionSummary>()
-  constructor(private deps: Deps) {}
+  private memo?:{list:readonly SessionSummary[];byId:ReadonlyMap<string,SessionSummary>;revision:unknown}
+  /** Keeps a conversation's summary object while its content is unchanged, so consumers can compare by identity. */
+  readonly list:SummaryList
+  constructor(private deps: Deps) {
+    this.list=new SummaryList({
+      build:()=>this.buildSummaries(),
+      one:(id,links)=>{const summary=this.nativeSummary(id);return summary?this.decorate(summary,links):undefined},
+      records:()=>deps.store.state.sessions,
+      ...(deps.summaryInputs?{inputs:deps.summaryInputs}:{}),
+      live:()=>[...deps.liveSummaries?.() ?? [],...this.switches.keys(),...this.automaticFallbacks.keys()]
+    })
+  }
 
   /** Something that summaries derive from changed outside the store: the next summaries() call recomputes. */
   invalidateSummaries():void {this.memo=undefined}
@@ -103,37 +104,30 @@ export class Engines {
     const limit=pauseLimit?{accountId:pauseLimit.accountId,resetsAt:pauseLimit.resetsAt,model:pauseLimit.model,reserve:pauseLimit.reserve,autoResume:pauseLimit.autoResume,resumeAt:pauseLimit.resumeAt}:undefined
     return switching || coordinatorId || scheduledAccountId || coordinatesPRs || launchRelaunch || limit?{...summary,...(coordinatesPRs?{coordinatesPRs:true}:{}),...(launchRelaunch?{launchRelaunch:true}:{}),...(scheduledAccountId?{scheduledAccountId}:{}),...(switching?{transition:'switching' as const}:{}),...(coordinatorId?{coordinatorId}:{}),...(limit?{limit}:{})}:summary
   }
-  summary(id: string): SessionSummary | undefined {const provider=this.provider(id),summary=provider==='antigravity'?this.deps.antigravity?.summary(id):provider==='codex'?this.deps.codex.summary(id):this.deps.catalog.summary(id);return summary?this.decorate(summary):undefined}
+  private nativeSummary(id:string):SessionSummary|undefined {const provider=this.provider(id);return provider==='antigravity'?this.deps.antigravity?.summary(id):provider==='codex'?this.deps.codex.summary(id):this.deps.catalog.summary(id)}
+  summary(id: string): SessionSummary | undefined {const summary=this.nativeSummary(id);return summary?this.decorate(summary):undefined}
   nativeTitle(id: string): string | undefined { return this.provider(id)==='antigravity'?undefined:this.provider(id)==='codex'?this.deps.codex.nativeTitle?.(id):this.deps.catalog.nativeTitle?.(id) }
   /** Organizer placement is a property of the whole list, so it is resolved here rather than per summary. */
   summaries(): SessionSummary[] {
-    return this.deps.memoizeSummaries?this.current().list.slice():this.computeSummaries()
+    return this.deps.memoizeSummaries?this.current().list.slice():this.buildSummaries().list
   }
   /** The listed summary of one conversation, group link included: what summaries().find(item=>item.id===id) returns. */
   listed(id:string):SessionSummary|undefined {
-    return this.deps.memoizeSummaries?this.current().byId.get(id):this.computeSummaries().find(item=>item.id===id)
+    return this.deps.memoizeSummaries?this.current().byId.get(id):this.buildSummaries().list.find(item=>item.id===id)
   }
-  private current():{list:SessionSummary[];byId:Map<string,SessionSummary>} {
+  private current():{list:readonly SessionSummary[];byId:ReadonlyMap<string,SessionSummary>} {
     const revision=this.deps.store.revision
     if(this.memo && this.memo.revision===revision)return this.memo
-    const next=new Map<string,SessionSummary>(),byId=new Map<string,SessionSummary>()
-    const list=this.computeSummaries().map(summary=>{
-      const previous=this.shared.get(summary.id),kept=previous && sameSummaryValue(previous,summary)?previous:summary
-      next.set(summary.id,kept)
-      if(!byId.has(summary.id))byId.set(summary.id,kept)
-      return kept
-    })
-    this.shared=next
-    const memo={list,byId,revision}
+    const {list,byId}=this.list.read(),memo={list,byId,revision}
     this.memo=memo
     // Never beyond the current synchronous run: state that changes without any signal is read fresh next time.
     queueMicrotask(()=>{if(this.memo===memo)this.memo=undefined})
     return memo
   }
-  private computeSummaries(): SessionSummary[] {
+  private buildSummaries():{list:SessionSummary[];links?:ReadonlyMap<string,string>} {
     const list=[...this.deps.catalog.summaries(), ...this.deps.codex.summaries(), ...(this.deps.antigravity?.summaries() ?? [])]
     const links=this.deps.coordination?.(list)
-    return list.map(summary=>this.decorate(summary,links)).sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+    return {list:list.map(summary=>this.decorate(summary,links)).sort((a, b) => b.lastActivityAt - a.lastActivityAt),links}
   }
 
   /** The engine's own id for the current native segment of the conversation. */

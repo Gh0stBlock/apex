@@ -443,6 +443,8 @@ export type RelaisEvent = (
   | {type:'engine';claudeVersion:string|null}
   | { type: 'session'; sessionId: string; event: SessionEvent;sequence?:number;revision?:number }
   | { type: 'catalog'; sessions: SessionSummary[] }
+  /** Windows only: what changed since the list this window has. The main process keeps using `catalog`. */
+  | ({ type: 'catalog-changes' } & import('./catalogChanges').CatalogChanges)
   | { type: 'accounts'; accounts: Account[] }
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'open-session'; sessionId: string }

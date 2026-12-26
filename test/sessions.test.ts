@@ -1558,11 +1558,54 @@ describe('a conversation that stays available',()=>{
   })
 
   it('hands over the work asked by another conversation or a routine as well, but never an Agent Chat turn',async()=>{
-    const {AVAILABILITY_INSTRUCTIONS:text}=await import('../src/shared/availability')
+    const {AVAILABILITY_INSTRUCTIONS:text,ORCHESTRATOR_AVAILABILITY_INSTRUCTIONS:orch,ANTIGRAVITY_AVAILABILITY_INSTRUCTIONS:ag,ANTIGRAVITY_ORCHESTRATOR_AVAILABILITY_INSTRUCTIONS:agOrch,availabilityInstructions,availabilityMode}=await import('../src/shared/availability')
     const [rule,exception]=['- A prompt the user did not type','- Work here yourself'].map(start=>text.split('\n').find(line=>line.startsWith(start))!)
     expect(rule).toContain('a scheduled routine, a message from another conversation');expect(rule).toContain('hand real work to a worker')
     expect(rule).toContain('ROUTINE OK, comes with the full result only')
     expect(exception).toContain('Agent Chat');expect(exception).not.toMatch(/routine|another conversation/)
+    expect(orch).toContain('persistent background fork');expect(orch).toContain('wait_seconds')
+    expect(ag).toContain('invoke_subagent');expect(agOrch).toContain('persistent background subagent')
+    expect(availabilityMode('o',{sessions:{o:{},w:{coordinatorId:'o'}}})).toBe('orchestrator')
+    expect(availabilityMode('p',{sessions:{p:{pullRequests:['https://github.com/org/repo/pull/1']}}})).toBe('orchestrator')
+    expect(availabilityMode('w',{sessions:{o:{},w:{coordinatorId:'o'}}})).toBe('none')
+    expect(availabilityInstructions('antigravity','orchestrator')).toContain(agOrch)
+  })
+
+  it('upgrades a Claude conversation into orchestrator mode automatically when it gains a grouped worker',async()=>{
+    const {ORCHESTRATOR_AVAILABILITY_INSTRUCTIONS}=await import('../src/shared/availability')
+    await byUser('Hello');t.procs[0].say(ok)
+    expect(t.procs[0].spec.commonInstructions).not.toContain(ORCHESTRATOR_AVAILABILITY_INSTRUCTIONS)
+    // Once a worker is grouped under s1, syncAvailability stops the idle process and the next send upgrades automatically.
+    t.store.patchSession('worker-1',{coordinatorId:'s1'})
+    t.sm.syncAvailability('s1');await tick()
+    await byUser('Status?')
+    expect(t.procs).toHaveLength(2)
+    expect(t.procs[1].spec.commonInstructions).toContain(ORCHESTRATOR_AVAILABILITY_INSTRUCTIONS)
+    t.procs[1].say(ok)
+    // Even without syncAvailability, ensureProcess upgrades on the next idle send when mode changes.
+    t.store.patchSession('worker-1',{archived:true})
+    await byUser('Alone again')
+    expect(t.procs).toHaveLength(3)
+    expect(t.procs[2].spec.commonInstructions).not.toContain(ORCHESTRATOR_AVAILABILITY_INSTRUCTIONS)
+    t.procs[2].say(ok)
+  })
+
+  it('reads usage only from running engines announcing detached reads, preferring an idle one',async()=>{
+    await byUser('Hello')
+    // Before init capability is announced, engine is not eligible.
+    expect(t.sm.canReadUsage('a')).toBe(false)
+    expect(t.sm.runningUsage('a')).toBeUndefined()
+    // Engine announces detached usage capability.
+    t.procs[0].say({type:'system',subtype:'init',claude_code_version:'2.1.355',capabilities:['get_usage_detached_v1']})
+    expect(t.sm.canReadUsage('a')).toBe(true)
+    const reply=await t.sm.runningUsage('a')
+    expect(reply).toBeDefined()
+    expect(t.procs[0].requests.some(r=>r.subtype==='get_usage' && r.extra.detached===true && r.extra.skip_behaviors===true)).toBe(true)
+    t.procs[0].say(ok)
+    // Identity change invalidates the running engine as a usage reader for that account.
+    t.store.patchAccount('a',{email:'other@example.com'})
+    expect(t.sm.canReadUsage('a')).toBe(false)
+    expect(t.sm.runningUsage('a')).toBeUndefined()
   })
 })
 

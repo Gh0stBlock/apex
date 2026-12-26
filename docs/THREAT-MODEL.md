@@ -36,8 +36,8 @@ The user, their Mac account and the official engines are trusted. An engine's ow
   Only one precise HTTPS site at a time, never a shared hosting suffix, never with the 2FA secret (`reusable` in
   `src/main/vaultRequests.ts`, `share` in `src/main/passwordVault.ts`).
 - **An agent may add a login to the vault, never read or replace one of the user's.** It saves what the user gave it in
-  the conversation, or a new account whose password Apex creates and never shows it. It can only change again what the
-  same conversation saved, until the user edits it. The password it passes is hidden wherever a tool call is shown,
+  the conversation, or a new account whose password Apex creates and never shows it (with optional notes and 2FA setup key). It can only change again what the
+  same conversation saved, until the user edits it. The password and 2FA secret it passes are hidden wherever a tool call is shown,
   stored by Apex or sent to the iPhone (`hideVaultPassword` in `src/shared/passwordVault.ts`).
 - **Claude Code does not inherit sign-in variables from the shell**, so an account always uses its own login
   (`src/main/env.ts`).

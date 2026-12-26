@@ -20,7 +20,7 @@ import type { PasswordVault } from './passwordVault'
 export const VAULT_REQUEST_WAIT_MS = 45_000
 
 export interface VaultRequestInput { site?: unknown; label?: unknown; reason?: unknown; username?: unknown; another_account?: unknown; entry_id?: unknown; same_account?: unknown }
-export interface VaultSaveInput { site?: unknown; label?: unknown; username?: unknown; vault_password?: unknown; generate?: unknown; length?: unknown; symbols?: unknown }
+export interface VaultSaveInput { site?: unknown; label?: unknown; username?: unknown; vault_password?: unknown; totp_secret?: unknown; notes?: unknown; generate?: unknown; length?: unknown; symbols?: unknown }
 export interface VaultRequestContext { conversationId: string; conversationTitle: string; currentUrl?: string; signal?: AbortSignal }
 export type VaultRequestResult =
   | { status: 'saved' | 'already_saved'; entries: VaultEntrySummary[]; note: string }
@@ -107,25 +107,30 @@ export class VaultRequests {
   save(input: VaultSaveInput, context: VaultRequestContext): VaultRequestResult {
     const site = siteOf(input.site, context), domains = parseVaultDomains(site), username = line(input.username, 320)
     const given = typeof input.vault_password === 'string' ? input.vault_password : ''
+    const totpSecret = typeof input.totp_secret === 'string' && input.totp_secret.trim() ? input.totp_secret.trim() : undefined
+    const notes = typeof input.notes === 'string' ? line(input.notes, 500) || undefined : undefined
     if (!username) throw new Error('Indique l’identifiant de ce compte (username).')
-    if (!!given === (input.generate === true)) throw new Error('Donne vault_password (reçu de la personne), ou generate:true pour qu’Apex crée le mot de passe.')
     const same = this.deps.vault.list().filter(entry => covers(entry, domains) && entry.username.toLowerCase() === username.toLowerCase())
     const own = same.find(entry => entry.savedBy === context.conversationId)
+    const updatingOwnMetadata = !!own && !given && input.generate !== true && (totpSecret !== undefined || notes !== undefined)
+    if (!updatingOwnMetadata && !!given === (input.generate === true)) {
+      throw new Error('Donne vault_password (reçu de la personne), ou generate:true pour qu’Apex crée le mot de passe.')
+    }
     if (same.length && !own) {
       return saved('already_saved', same, 'This username already has a login for this site and nothing was changed: sign in with it. If its password is out of date, tell the user to edit it in the vault (Settings > Vault).')
     }
-    const password = given || generateVaultPassword(Number.isFinite(input.length) ? Number(input.length) : undefined, input.symbols !== false)
     const label = line(input.label, 80)
+    const password = updatingOwnMetadata ? undefined : (given || generateVaultPassword(Number.isFinite(input.length) ? Number(input.length) : undefined, input.symbols !== false))
     const entry = own
-      ? this.deps.vault.update(own.id, { password, ...(label ? { label } : {}) }, context.conversationId)
-      : this.deps.vault.add({ label: label || domains[0], domains, username, password, loginUrl: loginUrlOf(site) }, context.conversationId)
+      ? this.deps.vault.update(own.id, { ...(password !== undefined ? { password } : {}), ...(label ? { label } : {}), ...(totpSecret !== undefined ? { totpSecret } : {}), ...(notes !== undefined ? { notes } : {}) }, context.conversationId)
+      : this.deps.vault.add({ label: label || domains[0], domains, username, password: password!, ...(totpSecret ? { totpSecret } : {}), ...(notes ? { notes } : {}), loginUrl: loginUrlOf(site) }, context.conversationId)
     // The agent has its login: the pop-up it may have opened for this site is no longer needed.
     const open = [...this.pending.values()].find(item => item.request.conversationId === context.conversationId && covers(entry, item.request.domains))
     if (open && this.pending.delete(open.request.id)) {
       for (const done of [...open.waiters]) done({ saved: entry })
       this.changed()
     }
-    return saved('saved', [entry], given ? SIGN_IN : 'Apex created the password; you cannot read it. On the sign-up form, call browser_vault_fill with username_ref and password_ref, then again with the confirmation field as password_ref, and submit with browser_click. If the site refuses the password, call browser_vault_save again with another length or symbols:false, then fill again.')
+    return saved('saved', [entry], (given || updatingOwnMetadata) ? SIGN_IN : 'Apex created the password; you cannot read it. On the sign-up form, call browser_vault_fill with username_ref and password_ref, then again with the confirmation field as password_ref, and submit with browser_click. If the site refuses the password, call browser_vault_save again with another length or symbols:false, then fill again.')
   }
 
   /** Saves what the user typed, or lets the saved login they were shown serve this site. A refusal throws and leaves the pop-up open. */

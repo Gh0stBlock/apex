@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react'
 import { accountModel, accountMode, defaultAccountMode, modelEffort } from '../../shared/accountModels'
 import { conversationActivity } from '../../shared/activity'
 import type { ApexChatTarget } from '../../shared/apexChats'
+import { applyCatalogChanges } from '../../shared/catalogChanges'
 import { categoryPatch, conversationFolder, isConversationFolder, newConversationCategory, type ConversationFolderId } from '../../shared/categories'
 import type { CodeTarget } from '../../shared/codeReader'
 import { conversationLinkId, REVEAL_MAIN_CONVERSATION } from '../../shared/conversationLinks'
@@ -18,7 +19,7 @@ import { isModuleEnabled, withModuleEnabled, type PrefModuleId } from '../../sha
 import type { LoadSettings, LoadView } from '../../shared/loadManager'
 import type { VaultRequest } from '../../shared/passwordVault'
 import type { ApexProject } from '../../shared/projects'
-import { activeAccountCounts, FULL_QUOTA_MAX_MS, isFullQuotaActive, loadManagerEnabled, routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
+import { activeAccountCounts, FULL_QUOTA_MAX_MS, isFullQuotaActive, routeProviderAccount, supportsAutoRouting } from '../../shared/quota'
 import { RECENT_CONVERSATION_DWELL_MS, recentConversationIds, rememberRecentConversation } from '../../shared/recentConversations'
 import type { RecoveryView } from '../../shared/recovery'
 import { EMPTY_ROUTINES, type RoutinesView } from '../../shared/localRoutines'
@@ -77,6 +78,7 @@ const storeValue = (key: string, value: unknown): void => {
   try { globalThis.localStorage?.setItem(key, JSON.stringify(value)) } catch { /* Kept for this window only. */ }
 }
 const omitKey = <T,>(record: Record<string, T>, key: string): Record<string, T> => { const n = { ...record }; delete n[key]; return n }
+const sameKeys = (a: object, b: object): boolean => { const keys = Object.keys(a); return keys.length === Object.keys(b).length && keys.every(k => k in b) }
 const sameEntries = <T,>(a: Record<string, T>, b: Record<string, T>): boolean => {
   const keys = Object.keys(a)
   return keys.length === Object.keys(b).length && keys.every(k => k in b && Object.is(a[k], b[k]))
@@ -103,11 +105,24 @@ let state: AppState = {
 }
 
 const listeners = new Set<() => void>()
+/**
+ * Nobody can see a hidden page (window covered, minimized or closed, display off, lid shut): its state stays current,
+ * and React draws once, before the first frame, when it shows again. Voice control reads the page itself: it keeps
+ * it drawn.
+ */
+let drawPending = false, drawWhileHidden = false
+const draw = (): void => { drawPending = false; for (const l of listeners) l() }
+const drawIfPending = (): void => { if (drawPending && !document.hidden) draw() }
+export function renderWhileHidden(on: boolean): void { drawWhileHidden = on; if (on && drawPending) draw() }
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', drawIfPending, { capture: true })
 const set = (patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)): void => {
-  const p = typeof patch === 'function' ? patch(state) : patch
+  const p = typeof patch === 'function' ? patch(state) : patch, held = state.convs
   state = { ...state, ...p }
   if (p.newDraft) saveNewDraft(p.newDraft)
-  for (const l of listeners) l()
+  // Before any request about a new one: the main process then sends its messages from the first on.
+  if (p.convs && !sameKeys(p.convs, held)) tellHeld()
+  if (!drawWhileHidden && typeof document !== 'undefined' && document.hidden) drawPending = true
+  else draw()
 }
 export const getState = (): AppState => state
 const subscribe = (l: () => void): (() => void) => { listeners.add(l); return () => listeners.delete(l) }
@@ -155,6 +170,8 @@ function browserSelection(s: AppState, id: string | null): Pick<AppState, 'activ
 }
 
 const api = window.relais
+/** The messages of a conversation this window does not hold are not sent to it. */
+function tellHeld(): void { void api.holdsConversations?.(Object.keys(state.convs)).catch(() => undefined) }
 let bootEvents: RelaisEvent[] = [], listedConversations = 0
 const viewRevisions = new Map<string, number>()
 // Every listed conversation keeps its revision (an unchanged summary is matched by it), plus room for unlisted ones.
@@ -214,8 +231,8 @@ export function toast(text: string, tone: 'info' | 'error' = 'error'): void {
   toastTimer = window.setTimeout(() => set({ toast: null }), tone === 'error' ? 7000 : 3500)
 }
 
-function draftActive(prefs: Prefs, sessions: SessionSummary[], statuses?: Record<string, SessionStatus>): Map<string, number> | undefined {
-  return loadManagerEnabled(prefs) ? activeAccountCounts(sessions, statuses) : undefined
+function draftActive(_prefs: Prefs, sessions: SessionSummary[], statuses?: Record<string, SessionStatus>): Map<string, number> | undefined {
+  return activeAccountCounts(sessions, statuses)
 }
 
 function resolveDraftRoute(draft: NewDraft, accounts: Account[], active?: ReadonlyMap<string, number>, fullQuota = isFullQuotaActive(state.prefs)): NewDraft {
@@ -233,6 +250,77 @@ function fail(id: string | null, e: unknown): void {
   const text = errorText(e)
   if (id) patchConv(id, () => ({ actionError: text }))
   toast(text)
+}
+
+/** The list as the main process last described it, before this window's own newer views. Undefined: being resent. */
+let listed: SessionSummary[] | undefined, resending = false
+function resendCatalog(): void {
+  listed = undefined
+  if (resending) return
+  resending = true
+  void swallow(api.resendCatalog()).then(() => { resending = false })
+}
+
+/**
+ * Shows a new list. `changed`: the conversations whose summary is new since the list already shown; the others keep
+ * the object this window has. Absent: any of them.
+ */
+function showList(list: SessionSummary[], changed?: ReadonlySet<string>): void {
+  // Build the lookup once: a catalog refresh can contain thousands of conversations.
+  const currentById = new Map<string, SessionSummary>()
+  for (const s of state.sessions) if (!currentById.has(s.id)) currentById.set(s.id, s)
+  listedConversations = list.length
+  const fresh: SessionSummary[] = []
+  let known = 0
+  const mapped = list.map(summary => {
+    const current = currentById.get(summary.id)
+    if (current) known++
+    if (changed && current && !changed.has(summary.id) && !locallyEdited.has(summary.id)) return current
+    const revision = viewRevisions.get(summary.id)
+    // The main process keeps a revision while the summary is unchanged: this window already shows it (or a newer view),
+    // so the same object is kept and its memoized sidebar row does not re-render.
+    if (summary.revision !== undefined && revision !== undefined && current && (summary.revision < revision || (summary.revision === revision && !locallyEdited.has(summary.id)))) {
+      const status = state.statuses[summary.id] ?? current.status, background = state.backgrounds[summary.id]
+      const kept = status === current.status && background === current.background ? current : { ...current, status, background }
+      fresh.push(kept)
+      return kept
+    }
+    locallyEdited.delete(summary.id)
+    rememberViewRevision(summary.id, summary.revision)
+    fresh.push(summary)
+    return summary
+  })
+  const sessions = mapped.length === state.sessions.length && mapped.every((s, i) => s === state.sessions[i]) ? state.sessions : mapped
+  const { statuses, unread, backgrounds } = changed ? changedMaps(fresh, known < currentById.size ? list : undefined) : sessionMaps(sessions, state.statuses)
+  // Unchanged lists and maps keep their identity, so the sidebar's derived state is not rebuilt for nothing.
+  const patch: Partial<AppState> = {
+    ...(sessions !== state.sessions ? { sessions } : {}),
+    ...(statuses !== state.statuses && !sameEntries(statuses, state.statuses) ? { statuses } : {}),
+    ...(unread !== state.unread && !sameEntries(unread, state.unread) ? { unread } : {}),
+    ...(backgrounds !== state.backgrounds && !sameEntries(backgrounds, state.backgrounds) ? { backgrounds } : {})
+  }
+  if (Object.keys(patch).length) set(patch)
+  if (state.activeId && state.workspace === 'projects') {
+    const projectId = sessions.find(s => s.id === state.activeId)?.projectId
+    set(projectId ? { activeProjectId: projectId } : { workspace: 'conversations', projectHome: false })
+  }
+}
+
+/** sessionMaps() when only these summaries are new. `list`: the new one, when it no longer has some conversations. */
+function changedMaps(fresh: SessionSummary[], list: SessionSummary[] | undefined): Pick<AppState, 'statuses' | 'unread' | 'backgrounds'> {
+  let { statuses, unread, backgrounds } = state
+  for (const s of fresh) {
+    if (statuses[s.id] !== s.status) { if (statuses === state.statuses) statuses = { ...statuses }; statuses[s.id] = s.status }
+    if (unread[s.id] !== (s.unread === true)) { if (unread === state.unread) unread = { ...unread }; unread[s.id] = s.unread === true }
+    if (backgrounds[s.id] !== s.background) { backgrounds = s.background ? { ...backgrounds, [s.id]: s.background } : omitKey(backgrounds, s.id) }
+  }
+  const ids = list && new Set(list.map(s => s.id))
+  if (ids) for (const s of state.sessions) {
+    if (ids.has(s.id)) continue
+    if (s.id in unread) { if (unread === state.unread) unread = { ...unread }; delete unread[s.id] }
+    if (s.id in backgrounds) backgrounds = omitKey(backgrounds, s.id)
+  }
+  return { statuses, unread, backgrounds }
 }
 
 function sessionMaps(sessions: SessionSummary[], baseStatuses: Record<string, SessionStatus> = {}) {
@@ -285,37 +373,13 @@ function onEvent(e: RelaisEvent): void {
         ...(e.reveal && !s.codeTarget && e.sessionId === (s.activeId ?? 'workspace') && s.browserOpenBySession[e.sessionId] !== false ? browserVisibility(s, true) : {})
       }))
       break
-    case 'catalog': {
-      // Build the lookup once: a catalog refresh can contain thousands of conversations.
-      const currentById = new Map<string, SessionSummary>()
-      for (const s of state.sessions) if (!currentById.has(s.id)) currentById.set(s.id, s)
-      listedConversations = e.sessions.length
-      const mapped = e.sessions.map(summary => {
-        const current = currentById.get(summary.id), known = viewRevisions.get(summary.id)
-        // The main process keeps a revision while the summary is unchanged: this window already shows it (or a newer view),
-        // so the same object is kept and its memoized sidebar row does not re-render.
-        if (summary.revision !== undefined && known !== undefined && current && (summary.revision < known || (summary.revision === known && !locallyEdited.has(summary.id)))) {
-          const status = state.statuses[summary.id] ?? current.status, background = state.backgrounds[summary.id]
-          return status === current.status && background === current.background ? current : { ...current, status, background }
-        }
-        locallyEdited.delete(summary.id)
-        rememberViewRevision(summary.id, summary.revision)
-        return summary
-      })
-      const sessions = mapped.length === state.sessions.length && mapped.every((s, i) => s === state.sessions[i]) ? state.sessions : mapped
-      const { statuses, unread, backgrounds } = sessionMaps(sessions, state.statuses)
-      // Unchanged lists and maps keep their identity, so the sidebar's derived state is not rebuilt for nothing.
-      const patch: Partial<AppState> = {
-        ...(sessions !== state.sessions ? { sessions } : {}),
-        ...(!sameEntries(statuses, state.statuses) ? { statuses } : {}),
-        ...(!sameEntries(unread, state.unread) ? { unread } : {}),
-        ...(!sameEntries(backgrounds, state.backgrounds) ? { backgrounds } : {})
-      }
-      if (Object.keys(patch).length) set(patch)
-      if (state.activeId && state.workspace === 'projects') {
-        const projectId = sessions.find(s => s.id === state.activeId)?.projectId
-        set(projectId ? { activeProjectId: projectId } : { workspace: 'conversations', projectHome: false })
-      }
+    case 'catalog': listed = e.sessions; showList(e.sessions); break
+    case 'catalog-changes': {
+      if (!listed) { resendCatalog(); break }
+      const next = applyCatalogChanges(listed, e)
+      if (!next) { resendCatalog(); break }
+      listed = next
+      showList(next, new Set(e.upsert.map(item => item.summary.id)))
       break
     }
     case 'accounts': {
@@ -377,6 +441,7 @@ async function doBoot(): Promise<void> {
   try {
     const b = await api.boot()
     listedConversations = b.sessions.length
+    listed = b.sessions
     for (const s of b.sessions) rememberViewRevision(s.id, s.revision)
     const defaultAccount = accountById(b.accounts, b.prefs.defaultAccountId) ?? b.accounts.find(a => a.loggedIn) ?? b.accounts[0]
     const defaultProvider = providerOf(defaultAccount)
@@ -404,6 +469,7 @@ async function doBoot(): Promise<void> {
       testWallet: b.testWallet, testWalletError: b.testWalletError,
       newDraft: resolveDraftRoute(restored, b.accounts, bootActive, bootFullQuota), defaultCwd: b.newConversationCwd ?? null
     })
+    tellHeld()
     const buffered = bootEvents
     bootEvents = []
     for (const ev of buffered) if (b.eventCursor === undefined || ev.cursor === undefined || ev.cursor > b.eventCursor) onEvent(ev)

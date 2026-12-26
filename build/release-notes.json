@@ -1,4 +1,7 @@
 [
+  "Much lower energy use: the conversation list now updates only what changed and skips hidden windows, running engines share their quota reads instead of spawning new ones, and activity icons share one clock and pause after a minute idle.",
+  "Orchestrator conversations on both Claude and Google Antigravity now keep a persistent background worker underneath for checking workers, relays and routines, so their main thread stays free to answer you in seconds.",
+  "Direct vault saves now accept optional notes and 2FA setup keys (redacted everywhere like passwords), and browser_vault_list explicitly directs agents to save new accounts or logins from chat directly without opening a pop-up.",
   "When a site uses a password you already keep in the Vault for another address, the agent no longer asks you to type it: the pop-up names the login and the site, and one click is enough. You can still type another password, and the agent never sees either.",
   "Messages between agents now take one quiet line each, and a run of them folds into a single line with its actions and errors: click to unfold. Your messages, replies, questions and warnings never fold. A message you send during a step just says Waiting, with a check only if the wait is abnormal.",
   "Agents can now add logins to the Vault themselves: one you already gave them in the chat, or a new account whose password Apex creates and never shows them. They never change a login of yours, and the password stays hidden in the conversation.",
@@ -7,8 +10,5 @@
   "Use full quota: a switch under Accounts, in the sidebar, for the days you want every last point. Apex goes past its 90% / 95% margins and resumes what they had paused, for 24 hours at most. Included quota only: it never moves on to paid extra usage.",
   "Quick access above the conversation list: right-click a conversation, then Add to quick access. It stays in view with its live state, one click away. Up to 4 conversations, next to your pinned tools.",
   "Routines (formerly Scheduled tasks) now stay in view above the list once Apex runs one, with a red count when one needs you. The panel says each state in words: running, waiting, relaunched, needs a look. Finished ones are folded away.",
-  "Agents no longer ask you to copy a message from one conversation to another: they send it themselves.",
-  "Suggested replies: after Claude answers you, the empty message box shows your likely next message. Tab uses it, Enter sends it. It uses a little quota, only after your own messages, never on an account billed by use. Turn it off in Settings > General.",
-  "Claude conversations now stay available: a message you send while Claude works gets its answer in seconds, even during a long command, and nothing is stopped. Long jobs run out of sight in the same conversation, with nothing added to the sidebar. Turn that off in Settings > General.",
-  "New module: Load Manager, off by default (Settings > Modules). Heavy commands from every conversation wait for their turn, so your Mac keeps free cores. The Activity panel shows what runs, what waits and why. With a connector you choose, projects you allow can run on your own machines."
+  "Agents no longer ask you to copy a message from one conversation to another: they send it themselves."
 ]

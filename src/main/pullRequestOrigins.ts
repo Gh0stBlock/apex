@@ -22,6 +22,8 @@ export class PullRequestOrigins {
   private files=new Map<string,FileState>()
   private trackers=new Map<string,PullRequestCreationTracker>()
   private running:Promise<boolean> | null=null
+  /** Moves when a pull request gets a creator, which can group conversations. */
+  version=0
   private file:string
   private now:()=>number
   constructor(private deps:Deps) {
@@ -73,7 +75,7 @@ export class PullRequestOrigins {
     if(!ref) return false
     const key=ref.url.toLowerCase(),known=this.origins.get(key)
     if(known && known.at<=at) return false
-    this.origins.set(key,{owner,at})
+    this.origins.set(key,{owner,at});this.version++
     if(this.origins.size>MAX_ORIGINS) {
       const oldest=[...this.origins].sort((a,b)=>a[1].at-b[1].at).slice(0,this.origins.size-MAX_ORIGINS)
       for(const [old] of oldest) this.origins.delete(old)
