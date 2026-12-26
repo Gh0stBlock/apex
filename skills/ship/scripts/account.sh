@@ -13,7 +13,7 @@ load_cloud_account() {
   fi
   ACCOUNT_ID=$(cloud_account_field id)
   EXPECTED_ORG=$(cloud_account_field orgId)
-  ACCOUNT_LINE="$(cloud_account_field label) ($(cloud_account_field email))"
+  ACCOUNT_LINE="$(cloud_account_field label) [$ACCOUNT_ID] ($(cloud_account_field email))"
   CONFIG_FILE=$(cloud_account_field configFile)
   ENV_ID=$(cloud_account_field envId)
   local settings=$(node -e 'process.stdout.write(JSON.stringify({remote:{defaultEnvironmentId:process.argv[1]}}))' "$ENV_ID")

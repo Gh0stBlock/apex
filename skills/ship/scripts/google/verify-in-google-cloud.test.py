@@ -1510,6 +1510,32 @@ class TestIdleSessionIsNotAReport(unittest.TestCase):
             self.assertIn(words, header)
         self.assertLess(len(rgc.REPORT_NUDGE), rgc.PTY_COLS - 4)  # one row: no marker can land alone on a line
 
+    def test_fail_fast_banners_and_structured_error_kind(self):
+        cases = [
+            ("⚠ Send Message Error\n  ⎿ Failed to send message: Daily allowance exceeded\n", "DAILY_ALLOWANCE"),
+            ("⚠ Send Message Error\n  ⎿ Failed to send message: Maximum of 15 concurrent environments reached\n", "ENV_CAP_15"),
+            ("⚠ Remote Agent Error\n  ⎿ Remote agent listing did not load\n", "LISTING_LOAD"),
+            ("⚠ Remote Agent Error\n  ⎿ Agent execution terminated due to error\n", "EXECUTION_TERMINATED"),
+            ("⚠ Connection Error\n  ⎿ Temporary network issue while streaming\n", "NETWORK_ISSUE"),
+            ("⚠ Conversation Not Found\n  ⎿ Remote agent conversation xyz not found\n", "CONVERSATION_NOT_FOUND"),
+        ]
+        for banner, want_kind in cases:
+            with self.subTest(want_kind=want_kind):
+                detail = rgc.extract_send_error(banner)
+                self.assertIsNotNone(detail, f"missed banner: {banner!r}")
+                self.assertEqual(rgc.classify_error_kind(detail), want_kind)
+        self.assertIsNone(rgc.extract_send_error("Please check Daily allowance exceeded in docs"))
+
+    def test_nudge_never_overpaints_a_send_error_banner(self):
+        code, out, heard = self._run(
+            "say(CLEAR + '⚠ Send Message Error\\r\\n  ⎿ Failed to send message: Daily allowance exceeded\\r\\n' + IDLE)\n"
+            "time.sleep(5)\n"
+        )
+        self.assertEqual(code, 4)
+        self.assertIn("STATUS=SEND_ERROR", out)
+        self.assertIn("ERROR_KIND=DAILY_ALLOWANCE", out)
+        self.assertEqual(heard, "", "must not send REPORT_NUDGE on top of an error banner")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

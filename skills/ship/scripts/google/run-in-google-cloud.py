@@ -93,6 +93,10 @@ CONVERSATION_NOT_FOUND_RE = re.compile(
     r"^[ \t]*⚠\ufe0f?[ \t]+Conversation Not Found[ \t]*\n[ \t]*⎿[ \t]+(Remote agent conversation\b[^\n]*)",
     re.M,
 )
+REMOTE_RUNTIME_ERROR_RE = re.compile(
+    r"^[ \t]*⚠\ufe0f?[ \t]+[^\n]*Error[^\n]*\n[ \t]*⎿[ \t]+([^\n]*(?:listing did not load|Agent execution terminated due to error|network issue|connection dropped)[^\n]*)",
+    re.M | re.I,
+)
 SEMVER_DIR_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$")
 
 PTY_ROWS = 600
@@ -270,7 +274,28 @@ def extract_send_error(text: str) -> str | None:
     m2 = CONVERSATION_NOT_FOUND_RE.search(src)
     if m2:
         return m2.group(1).strip()
+    m3 = REMOTE_RUNTIME_ERROR_RE.search(src)
+    if m3:
+        return m3.group(1).strip()
     return None
+
+
+def classify_error_kind(detail: str | None) -> str:
+    """Structured error classifier so shell wrappers never grep raw prompt text."""
+    s = (detail or "").lower()
+    if "allowance" in s or "daily" in s or "quota" in s:
+        return "DAILY_ALLOWANCE"
+    if "concurrent" in s or "15 " in s or "too many" in s or "active environment" in s:
+        return "ENV_CAP_15"
+    if "listing did not load" in s:
+        return "LISTING_LOAD"
+    if "terminated due to error" in s:
+        return "EXECUTION_TERMINATED"
+    if "network issue" in s or "connection dropped" in s:
+        return "NETWORK_ISSUE"
+    if "remote agent conversation" in s:
+        return "CONVERSATION_NOT_FOUND"
+    return "OTHER"
 
 
 def has_send_error(text: str) -> bool:
@@ -867,6 +892,14 @@ def run_remote_task(
                     if idle_since is None:
                         idle_since = now
                     if now - idle_since >= (WAITING_GRACE_S if waiting else IDLE_GRACE_S):
+                        # Never overpaint an error banner with REPORT_NUDGE.
+                        err_footer = _tui_footer(viewport) + "\n" + _tui_footer(full_now)
+                        if has_lost_connection(err_footer):
+                            lost_connection = True
+                            break
+                        if has_send_error(err_footer):
+                            send_error = True
+                            break
                         # A report that only lost its closing marker is read now. Anything else on the screen is no report.
                         report = extract_report(full_now, final=True, prompt=full_prompt)
                         if report or nudged:
@@ -1007,6 +1040,7 @@ def main() -> int:
         return 0
     if res.status == "LOST_CONNECTION":
         print("STATUS=LOST_CONNECTION")
+        print("ERROR_KIND=LOST_CONNECTION")
         print(
             f"ERROR: Antigravity CLI ({binary}) lost the remote agent update stream "
             f"for {res.account_id} ({res.account_email}). Check CLI version / remote backend health and log: {res.log_path}"
@@ -1015,6 +1049,7 @@ def main() -> int:
     if res.status == "SEND_ERROR":
         detail = extract_send_error(res.full_text) or "Send Message Error"
         print("STATUS=SEND_ERROR")
+        print(f"ERROR_KIND={classify_error_kind(detail)}")
         print(
             f"ERROR: Google Remote Agents refused or failed to launch task for {res.account_id} ({res.account_email}): "
             f"{detail} (log: {res.log_path})"
