@@ -123,7 +123,7 @@ All on the same `HEAD`: a new commit reopens the gates it touches, on the delta.
 
 - On your own initiative: a merge, a real blocker, a decision taken, the end. Briefly, the effect for the end user before the technical detail.
 - "Where are we?" or `/orchestrate status`: re-read the real state, then a short table (work stream, state, what is left, estimate), and what is waiting on the owner. Say an estimate is an estimate.
-- `STATE.md` is updated at every event, before answering. After a context summary: re-read this skill and `STATE.md`, nothing from memory.
+- `STATE.md` is updated at every event, before answering. After a context summary: re-read this skill and `STATE.md`, nothing from memory. When a long campaign's `STATE.md` grows past about 80 KB, archive closed or merged batches into `STATE-archive.md` (same folder) so `STATE.md` keeps only active items and open decisions (reason: long campaign logs can reach hundreds of KB and get re-read after every compaction).
 
 ## 8. Finish
 
