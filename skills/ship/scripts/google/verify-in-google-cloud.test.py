@@ -65,6 +65,7 @@ CONFIG_FILE.write_text(
 )
 os.environ["SHIP_CONFIG"] = str(CONFIG_FILE)
 os.environ.pop("SHIP_REVIEW_PUSH_URL", None)
+os.environ.pop("SHIP_IGNORE_GOOGLE_ALLOWANCE_COOLDOWN", None)
 os.environ.pop("ANTIGRAVITY_APP_DATA_DIR", None)
 os.environ.pop("ANTIGRAVITY_BIN", None)
 
@@ -1535,6 +1536,128 @@ class TestIdleSessionIsNotAReport(unittest.TestCase):
         self.assertIn("STATUS=SEND_ERROR", out)
         self.assertIn("ERROR_KIND=DAILY_ALLOWANCE", out)
         self.assertEqual(heard, "", "must not send REPORT_NUDGE on top of an error banner")
+
+    def test_daily_allowance_overpainted_banner_and_pacific_day_cooldown(self):
+        # 1. Real TUI-overpainted daily-allowance banner classifies as DAILY_ALLOWANCE.
+        overpainted = (
+            "⚠ Send Message Error\n"
+            "  ⎿  Failed to send message: resource_exhausted: You've used today' it whole, in plain text\n"
+        )
+        detail = rgc.extract_send_error(overpainted)
+        self.assertIsNotNone(detail)
+        self.assertEqual(rgc.classify_error_kind(detail), "DAILY_ALLOWANCE")
+        self.assertTrue(rgc.is_daily_allowance_lockout(detail))
+        # Generic transient quota wording classifies as DAILY_ALLOWANCE but must NOT lock out the whole Pacific day.
+        self.assertFalse(rgc.is_daily_allowance_lockout("Failed to send message: resource_exhausted: per-minute quota exceeded"))
+        self.assertFalse(rgc.is_daily_allowance_lockout("Failed to send message: resource_exhausted: Reached the limit of 15 running environments"))
+        # Override flag and env var both bypass cooldown cleanly.
+        self.assertFalse(rgc.allowance_cooldown_ignored(False, env={}))
+        self.assertTrue(rgc.allowance_cooldown_ignored(True, env={}))
+        self.assertTrue(rgc.allowance_cooldown_ignored(False, env={"SHIP_IGNORE_GOOGLE_ALLOWANCE_COOLDOWN": "1"}))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "cooldown"
+            # Cold state: no file -> not in cooldown.
+            self.assertIsNone(rgc.read_allowance_cooldown("main", state_dir=state_dir))
+
+            # Record at Dec 26 23:30 PT (= Dec 27 07:30 UTC).
+            before_midnight_pt = datetime(2026, 12, 27, 7, 30, tzinfo=timezone.utc)
+            same_day_pt = datetime(2026, 12, 27, 7, 59, tzinfo=timezone.utc)
+            after_midnight_pt = datetime(2026, 12, 27, 8, 1, tzinfo=timezone.utc)
+            p = rgc.record_allowance_cooldown(
+                "main",
+                "Failed to send message: resource_exhausted: You've used today's allowance",
+                Path(tmp) / "orig.log",
+                state_dir=state_dir,
+                now=before_midnight_pt,
+            )
+            self.assertIsNotNone(p)
+            # Active on same Pacific date, untouched for another account.
+            rec = rgc.read_allowance_cooldown("main", state_dir=state_dir, now=same_day_pt)
+            self.assertIsNotNone(rec)
+            assert rec is not None
+            self.assertEqual(rec["pacificDate"], "2026-12-26")
+            self.assertIsNone(rgc.read_allowance_cooldown("acct-second", state_dir=state_dir, now=same_day_pt))
+            # Auto-expires immediately after midnight Pacific Time (08:00 UTC in PST).
+            self.assertIsNone(rgc.read_allowance_cooldown("main", state_dir=state_dir, now=after_midnight_pt))
+
+            # Corrupt JSON file fails open (returns None, never bricks launches).
+            assert p is not None
+            p.write_text("{broken json", encoding="utf-8")
+            self.assertIsNone(rgc.read_allowance_cooldown("main", state_dir=state_dir, now=same_day_pt))
+
+    def test_cached_daily_allowance_blocks_retry_without_spawning_cli_and_override_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            state_dir = tpath / "state" / "allowance-cooldown"
+            launched = tpath / "launched"
+            cli = tpath / "antigravity"
+            cli.write_text(
+                f"#!/bin/sh\ntouch '{launched}'\n"
+                "printf 'FINAL_REPORT_START\\r\\nOK\\r\\nFINAL_REPORT_END\\r\\n'\n",
+                encoding="utf-8",
+            )
+            cli.chmod(0o755)
+            account = ("main", {"email": "a@example.com", "label": "Main"})
+            rgc.record_allowance_cooldown(
+                "main",
+                "resource_exhausted: You've used today's allowance",
+                tpath / "prior.log",
+                state_dir=state_dir,
+            )
+            fakes = {
+                "find_antigravity_bin": lambda *a, **k: str(cli),
+                "load_account": lambda *a, **k: account,
+                "load_project": lambda *a, **k: ("my-app", {"projectId": "1", "repo": "org/repo"}),
+                "tasks_dir": lambda: tpath / "tasks",
+            }
+            with mock.patch.multiple(rgc, **fakes):
+                # Same Pacific day: fails fast as SEND_ERROR / DAILY_ALLOWANCE without spawning CLI or writing new log.
+                res = rgc.run_remote_task(task_text="hello", timeout=10, allowance_state_dir=state_dir)
+                self.assertEqual(res.status, "SEND_ERROR")
+                self.assertEqual(rgc.classify_error_kind(rgc.extract_send_error(res.full_text)), "DAILY_ALLOWANCE")
+                self.assertEqual(res.log_path, tpath / "prior.log")
+                self.assertFalse(launched.exists(), "must not spawn CLI while daily allowance cooldown is active")
+                self.assertFalse((tpath / "tasks").exists(), "must not create bogus task logs on fast-fail")
+
+                # Explicit override bypasses the cooldown and runs the CLI.
+                res2 = rgc.run_remote_task(
+                    task_text="hello", timeout=10, ignore_allowance_cooldown=True, allowance_state_dir=state_dir
+                )
+                self.assertEqual(res2.status, "COMPLETED")
+                self.assertTrue(launched.exists())
+
+    def test_verify_in_google_cloud_fast_fails_on_active_allowance_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            state_dir = tpath / "state" / "allowance-cooldown"
+            rgc.record_allowance_cooldown(
+                "main",
+                "resource_exhausted: You've used today's allowance",
+                tpath / "prior.log",
+                state_dir=state_dir,
+            )
+            account = ("main", {"email": "a@example.com", "label": "Main"})
+            with mock.patch.object(vgc, "_load_rgc", return_value=rgc), mock.patch.multiple(
+                rgc,
+                load_account=lambda *a, **k: account,
+                load_project=lambda *a, **k: ("my-app", {"projectId": "1", "repo": "org/repo"}),
+                ALLOWANCE_STATE_DIR=state_dir,
+            ):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = vgc.main([str(tpath)])
+                text = out.getvalue()
+                self.assertEqual(code, 4, text)
+                self.assertIn("STATUS=SEND_ERROR", text)
+                self.assertIn("ERROR_KIND=DAILY_ALLOWANCE", text)
+                self.assertIn("midnight Pacific Time", text)
+                self.assertNotIn("15-environment cap", text)
+        # Hint helper separates daily allowance from 15-env cap cleanly.
+        self.assertIn("midnight Pacific Time", vgc.send_error_hint("DAILY_ALLOWANCE"))
+        self.assertNotIn("15-environment cap", vgc.send_error_hint("DAILY_ALLOWANCE"))
+        self.assertIn("15-environment cap", vgc.send_error_hint("ENV_CAP_15"))
+        self.assertEqual(vgc.send_error_hint("OTHER"), "")
 
 
 if __name__ == "__main__":

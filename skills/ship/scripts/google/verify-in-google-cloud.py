@@ -23,7 +23,8 @@ Usage:
                             [--model <gemini-model>] [--shard-model <gemini-model>]
                             [--scope full|fixes] [--fixed-since <commit>] [--base <ref>]
                             [--test-shards <N>] [--round <N>] [--prompt <file|smoke>]
-                            [--continue <reason>] [--skip-preflight] [--dry-run] [--timeout <sec>]
+                            [--continue <reason>] [--ignore-allowance-cooldown]
+                            [--skip-preflight] [--dry-run] [--timeout <sec>]
                             <worktree> [round-file]
 
 Review rounds past the cap (settings roundCap, default 6; from --round or the round file's name)
@@ -746,6 +747,21 @@ def ledger_row_refusal(review_report: str | None, count_check: str, *, models_la
     return None
 
 
+def send_error_hint(err_kind: str) -> str:
+    """Return an accurate action hint for Google Remote Agents SEND_ERROR kinds."""
+    if err_kind == "DAILY_ALLOWANCE":
+        return (
+            " (account exhausted its daily remote-agent environment-time allowance: stop on this account "
+            "and do not retry until midnight Pacific Time, or pass --ignore-allowance-cooldown to override)"
+        )
+    if err_kind == "ENV_CAP_15":
+        return (
+            " (account hit the 15-environment cap: keep --test-shards 0 when running parallel Google /ship rounds, "
+            "or wait for active VMs to stop)"
+        )
+    return ""
+
+
 def aggregate_run_status(review_status: str, shard_summaries: list[dict]) -> str:
     """Resolve overall round status across the review VM and every shard VM (fail-closed)."""
     statuses = [review_status, *(s.get("status", "COMPLETED") for s in shard_summaries)]
@@ -925,6 +941,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Never push the reviewed commit under refs/ship-review/: send the diff in the prompt instead",
     )
+    parser.add_argument(
+        "--ignore-allowance-cooldown",
+        action="store_true",
+        help="Bypass the per-account Pacific-day cooldown recorded after a daily allowance exhaustion",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print the resolved settings, transport plan and prompt without launching")
     parser.add_argument(
         "--timeout",
@@ -989,6 +1010,24 @@ def main(argv: list[str] | None = None) -> int:
     proj_key, proj = rgc.load_project(account_id, account, args.project)
     project_id = proj["projectId"]
     cloud_url = proj.get("url", f"https://antigravity.google.com/remote?project={project_id}")
+
+    if not args.dry_run and not rgc.allowance_cooldown_ignored(args.ignore_allowance_cooldown):
+        cached = rgc.read_allowance_cooldown(account_id)
+        if cached is not None:
+            prior_log = cached.get("log") or "unknown"
+            print(f"ACCOUNT_ID={account_id}")
+            print(f"ACCOUNT_LABEL={account_label}")
+            print(f"ACCOUNT_EMAIL={account_email}")
+            print(f"PROJECT_ID={project_id}")
+            print(f"CLOUD_URL={cloud_url}")
+            print("STATUS=SEND_ERROR")
+            print("ERROR_KIND=DAILY_ALLOWANCE")
+            print(
+                f"ERROR: Google Remote Agents daily allowance is already exhausted for {account_id} ({account_email}) "
+                f"on {cached['pacificDate']} PT (resets at midnight Pacific Time; prior log: {prior_log}; "
+                "pass --ignore-allowance-cooldown to override)."
+            )
+            return 4
 
     repo = Path(args.worktree).expanduser().resolve()
     git(repo, "rev-parse", "--is-inside-work-tree")
@@ -1234,12 +1273,14 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.dry_run:
+        cooldown = rgc.read_allowance_cooldown(account_id)
         print(f"ACCOUNT_ID={account_id}")
         print(f"ACCOUNT_LABEL={account_label}")
         print(f"ACCOUNT_EMAIL={account_email}")
         print(f"PROJECT_KEY={proj_key}")
         print(f"PROJECT_ID={project_id}")
         print(f"CLOUD_URL={cloud_url}")
+        print(f"ALLOWANCE_COOLDOWN={'active (' + cooldown['pacificDate'] + ' PT)' if cooldown else 'none'}")
         print(f"BRANCH={branch}")
         print(f"HEAD={head_short}")
         print(f"BASE={base_short} ({args.base})")
@@ -1278,6 +1319,7 @@ def main(argv: list[str] | None = None) -> int:
             model=review_model,
             timeout=args.timeout,
             log_prefix=f"ship-r{args.round or 'x'}-review",
+            ignore_allowance_cooldown=args.ignore_allowance_cooldown,
         )
         return res, time.time() - t0
 
@@ -1292,6 +1334,7 @@ def main(argv: list[str] | None = None) -> int:
             model=args.shard_model,
             timeout=args.shard_timeout,
             log_prefix=f"ship-r{args.round or 'x'}-s{idx}of{args.test_shards}",
+            ignore_allowance_cooldown=args.ignore_allowance_cooldown,
         )
         shard_src = (res.report or res.full_text) if res.status == "COMPLETED" else ""
         parsed = parse_shard_result(shard_src, idx, args.test_shards)
@@ -1388,12 +1431,10 @@ def main(argv: list[str] | None = None) -> int:
             (s.get("send_error") for s in shard_summaries if s.get("send_error")),
             "Send Message Error",
         )
-        hint = (
-            " (account hit the 15-environment cap: keep --test-shards 0 when running parallel Google /ship rounds, or wait for active VMs to stop)"
-            if "resource_exhausted" in detail.lower() or "15 running environments" in detail.lower()
-            else ""
-        )
+        err_kind = rgc.classify_error_kind(detail)
+        hint = send_error_hint(err_kind)
         print("STATUS=SEND_ERROR")
+        print(f"ERROR_KIND={err_kind}")
         print(
             f"ERROR: Google Remote Agents failed to start a VM for {account_id} ({account_email}): "
             f"{detail}{hint} (REVIEW_LOG={review_res.log_path})."

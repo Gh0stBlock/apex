@@ -14,7 +14,7 @@
 //   node ship-merge-guard.mjs --pr <number> [--github-repo <owner/repo>] [--head <sha>]
 //                             [--repo <worktree>] [--ledger <file>] [--base <ref>]
 //                             [--allowed-base <branch>] [--require <name1,name2,...>]
-//                             [--skip-local-checks] [--fixture <json-file>]
+//                             [--grade <A|B|C>] [--skip-local-checks] [--fixture <json-file>]
 // Settings (ship-config.cjs): merge.requiredChecks, merge.requiredStatuses, merge.authorEmail, merge.allowedBase,
 // merge.localChecks, merge.recheckOverlap, commits.*, nonBehaviourPaths, forbidEmDash, githubRepo, remote, packageManager.
 //
@@ -41,6 +41,21 @@ const BAD_CONCLUSIONS = new Set([
 
 const CC_RE = /^(?:Revert "|(?:feat|fix|chore|refactor|perf|test|docs|style|build|ci|revert)(?:\([^)]+\))?!?: .+)/;
 const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
+const RISK_GRADE_HEADER_RE = /\brisk[ _-]+grade\b[\s:*_`-]*([abc])\b/gi;
+
+// A Grade C PR must declare "Risk grade: C" within the first 90 chars of its body (never downgraded by hand).
+function checkGradeCHeader(body) {
+  if (typeof body !== 'string') {
+    return 'PR body is missing; Grade C PRs must start with "Risk grade: C" within the first 90 characters (protocol.md)';
+  }
+  const header = body.slice(0, 90);
+  const marks = new Set([...header.matchAll(RISK_GRADE_HEADER_RE)].map((m) => m[1].toUpperCase()));
+  if (marks.size === 1 && marks.has('C')) return null;
+  if (marks.size > 0) {
+    return `PR body header declares Risk grade ${[...marks].sort().join('/')} instead of reviewed Grade C (first 90 chars must declare "Risk grade: C", never downgraded)`;
+  }
+  return 'Grade C PR body must start with "Risk grade: C" within the first 90 characters (protocol.md)';
+}
 
 function parseArgs(argv) {
   const out = {};
@@ -211,9 +226,19 @@ function compareStatuses(a, b) {
 const args = parseArgs(process.argv.slice(2));
 if (!args.pr && !args.fixture) {
   process.stderr.write(
-    'usage: node ship-merge-guard.mjs --pr <number> [--github-repo <owner/repo>] [--head <sha>] [--repo <worktree>] [--ledger <file>] [--base <ref>] [--allowed-base <branch>] [--require <names>] [--skip-local-checks]\n'
+    'usage: node ship-merge-guard.mjs --pr <number> [--github-repo <owner/repo>] [--head <sha>] [--repo <worktree>] [--ledger <file>] [--base <ref>] [--allowed-base <branch>] [--require <names>] [--grade <A|B|C>] [--skip-local-checks]\n'
   );
   process.exit(2);
+}
+
+let explicitGrade = null;
+if (args.grade !== undefined) {
+  const g = typeof args.grade === 'string' ? args.grade.trim().toUpperCase() : '';
+  if (!/^[ABC]$/.test(g)) {
+    process.stderr.write(`ERROR: --grade must be A, B, or C (got "${args.grade}")\n`);
+    process.exit(2);
+  }
+  explicitGrade = g;
 }
 
 const worktree = args.repo ? path.resolve(String(args.repo).replace(/^~/, os.homedir())) : null;
@@ -245,7 +270,7 @@ try {
       '--repo',
       ghRepo,
       '--json',
-      'number,title,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,reviewDecision',
+      'number,title,body,state,isDraft,baseRefName,headRefName,headRefOid,mergeable,reviewDecision',
     ]);
     if (!prData?.headRefOid || !FULL_SHA_RE.test(prData.headRefOid)) {
       throw new Error(`PR #${args.pr} returned invalid headRefOid: ${prData?.headRefOid}`);
@@ -415,6 +440,8 @@ if (commitStatus?.sha && String(commitStatus.sha).toLowerCase() !== headSha) {
   }
 }
 
+let reviewedGrade = null;
+
 // Optional local worktree checks: HEAD match, ship-reviewed.mjs READY, and each `merge.localChecks` script (checks the
 // CI does not run, `{ script, when }`: run when a changed file matches `when` and package.json has the script).
 if (worktree) {
@@ -437,6 +464,9 @@ if (worktree) {
   if (revRes.status !== 0) {
     const out = ((revRes.stdout || '') + (revRes.stderr || '')).trim().replace(/\n/g, ' | ');
     problems.push(`ship-reviewed.mjs is NOT READY: ${out}`);
+  } else {
+    const gm = String(revRes.stdout || '').match(/^- review grade:\s*([ABC])\b/m);
+    if (gm) reviewedGrade = gm[1];
   }
 
   const localChecks = cfg.merge.localChecks || [];
@@ -467,6 +497,12 @@ if (worktree) {
       }
     }
   }
+}
+
+const effectiveGrade = explicitGrade === 'C' || reviewedGrade === 'C' ? 'C' : (explicitGrade || reviewedGrade);
+if (effectiveGrade === 'C') {
+  const gradeErr = checkGradeCHeader(prData?.body);
+  if (gradeErr) problems.push(gradeErr);
 }
 
 if (problems.length > 0) {
@@ -500,6 +536,7 @@ process.stdout.write(
     `MERGEABLE: ${ghRepo}#${prNum} -> ${allowedBase} at ${headSha}`,
     `- checks on exact SHA: ${checkSummary}`,
     ...(worktree ? ['- local ship-reviewed.mjs: READY'] : []),
+    ...(effectiveGrade === 'C' ? ['- PR body header: Risk grade C confirmed'] : []),
     `- merge command: ${mergeCmd}`,
   ].join('\n') + '\n'
 );

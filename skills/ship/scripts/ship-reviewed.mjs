@@ -228,6 +228,7 @@ const isSmoke = (c) => /smoke|checks/i.test(c[3] || '') || /\bsmoke=checks-only\
 let reviewed = null;
 let round = null;
 let smoke = false;
+let reviewedGrade = null;
 let lastReview = null;
 let reviewBeforeSmoke = null;
 let lastEmptyIdx = -1;
@@ -250,6 +251,7 @@ for (let i = 0; i < rows.length; i += 1) {
   }
   const rest = nonContinueCols(c).join('\t');
   const empty = /verdict=empty\b/.test(rest);
+  const rowGrade = (rest.match(/\bgrade=([ABC])\b/) || [])[1] || null;
   if (!isSmoke(c)) {
     const bm = (rest.match(/\bbm=(\d+)\b/) || [])[1];
     const gates = (rest.match(/\bgates=(pass|fail)\b/) || [])[1] || null;
@@ -261,6 +263,7 @@ for (let i = 0; i < rows.length; i += 1) {
     lastReview = {
       sha: git('rev-parse', sha),
       round: c[3],
+      grade: rowGrade,
       empty,
       bm: bm === undefined ? null : Number(bm),
       gates,
@@ -275,6 +278,7 @@ for (let i = 0; i < rows.length; i += 1) {
     round = c[3];
     smoke = isSmoke(c);
     reviewBeforeSmoke = smoke ? lastReview : null;
+    reviewedGrade = smoke ? (lastReview?.grade ?? null) : rowGrade;
     lastEmptyIdx = i;
   }
 }
@@ -349,6 +353,7 @@ if (lastReview && !lastReview.empty && lastReviewIdx > lastEmptyIdx) {
         if (commentNotes.size) parts.push(`comment-only: ${[...commentNotes].slice(0, 5).join(', ')}`);
         say(true, [
           `${lastLabel} (bm=0, gates=${lastReview.gates || 'pass'}, proofs ok)`,
+          ...(lastReview.grade ? [`- review grade: ${lastReview.grade}`] : []),
           `- closed by non-behaviour fix only (${parts.join('; ')}); run pre-ship-check.mjs and verify PR CI with ship-merge-guard.mjs before merging`,
         ]);
       }
@@ -364,6 +369,7 @@ if (lastReview && !lastReview.empty && lastReviewIdx > lastEmptyIdx) {
         if (net.commentOnly.length) parts.push(`comment-only: ${net.commentOnly.slice(0, 5).join(', ')}`);
         say(true, [
           `${lastLabel} (bm=0, gates=${lastReview.gates || 'pass'}, proofs ok)`,
+          ...(lastReview.grade ? [`- review grade: ${lastReview.grade}`] : []),
           `- history rewritten, closed by non-behaviour fix only (${parts.join('; ')}); run pre-ship-check.mjs and verify PR CI with ship-merge-guard.mjs before merging`,
         ]);
       }
@@ -440,6 +446,7 @@ if (tryGit('merge-base', '--is-ancestor', reviewed, head) === null) {
   const extra = commentOnly.length ? ` (comment-only: ${commentOnly.slice(0, 5).join(', ')})` : '';
   say(true, [
     last,
+    ...(reviewedGrade ? [`- review grade: ${reviewedGrade}`] : []),
     `- not an ancestor of HEAD (history rewritten), but the branch's behaviour is as reviewed${extra} (verify PR CI with ship-merge-guard.mjs before merging)`,
   ]);
 }
@@ -485,6 +492,7 @@ if (nonBehaviourCommits) {
 }
 say(true, [
   last,
+  ...(reviewedGrade ? [`- review grade: ${reviewedGrade}`] : []),
   notes.length
     ? `- since then: ${notes.join('; ')} (run pre-ship-check.mjs and verify PR CI with ship-merge-guard.mjs before merging)`
     : '- nothing since',

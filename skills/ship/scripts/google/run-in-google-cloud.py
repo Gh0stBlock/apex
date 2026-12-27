@@ -43,12 +43,14 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent
 SCRIPTS_DIR = ROOT.parent
@@ -60,6 +62,8 @@ from ship_config import load_config  # noqa: E402
 from vt_screen import VTScreen  # noqa: E402
 
 NEUTRAL_CWD = Path("/tmp/ship-google-launch")
+ALLOWANCE_STATE_DIR: Path | None = None
+PACIFIC_TZ = ZoneInfo("America/Los_Angeles")
 
 
 def registry_path() -> Path:
@@ -283,7 +287,7 @@ def extract_send_error(text: str) -> str | None:
 def classify_error_kind(detail: str | None) -> str:
     """Structured error classifier so shell wrappers never grep raw prompt text."""
     s = (detail or "").lower()
-    if "allowance" in s or "daily" in s or "quota" in s:
+    if "allowance" in s or "daily" in s or "quota" in s or "you've used today" in s:
         return "DAILY_ALLOWANCE"
     if "concurrent" in s or "15 " in s or "too many" in s or "active environment" in s:
         return "ENV_CAP_15"
@@ -296,6 +300,99 @@ def classify_error_kind(detail: str | None) -> str:
     if "remote agent conversation" in s:
         return "CONVERSATION_NOT_FOUND"
     return "OTHER"
+
+
+def is_daily_allowance_lockout(detail: str | None) -> bool:
+    """True only when the CLI banner confirms Pacific-day allowance exhaustion (not generic short-term quota)."""
+    s = (detail or "").lower()
+    return "allowance" in s or "daily" in s or "you've used today" in s or "midnight pacific" in s
+
+
+def default_allowance_state_dir() -> Path:
+    """Derive per-account daily-allowance cooldown directory from tasks_dir() unless explicitly overridden."""
+    if ALLOWANCE_STATE_DIR is not None:
+        return ALLOWANCE_STATE_DIR
+    return tasks_dir().parent / "google-allowance-cooldown"
+
+
+def pacific_today(now: datetime | None = None) -> str:
+    """Current YYYY-MM-DD in America/Los_Angeles (Google Remote Agents daily allowance reset boundary)."""
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    return current.astimezone(PACIFIC_TZ).date().isoformat()
+
+
+def _allowance_cooldown_path(account_id: str, state_dir: Path | None = None) -> Path:
+    base = state_dir if state_dir is not None else default_allowance_state_dir()
+    safe = re.sub(r"[^a-zA-Z0-9._-]+", "-", account_id).strip("-") or "default"
+    return base / f"{safe}.json"
+
+
+def allowance_cooldown_ignored(flag: bool = False, env: dict[str, str] | None = None) -> bool:
+    source_env = os.environ if env is None else env
+    return bool(flag) or source_env.get("SHIP_IGNORE_GOOGLE_ALLOWANCE_COOLDOWN") == "1"
+
+
+def read_allowance_cooldown(
+    account_id: str,
+    *,
+    state_dir: Path | None = None,
+    now: datetime | None = None,
+) -> dict | None:
+    """Return active daily-allowance cooldown record for this account on the current Pacific date, else None."""
+    path = _allowance_cooldown_path(account_id, state_dir=state_dir)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("pacificDate") != pacific_today(now):
+        return None
+    return data
+
+
+def record_allowance_cooldown(
+    account_id: str,
+    detail: str,
+    log_path: Path | str,
+    *,
+    state_dir: Path | None = None,
+    now: datetime | None = None,
+) -> Path | None:
+    """Atomically persist a per-account daily-allowance marker valid until midnight Pacific Time."""
+    path = _allowance_cooldown_path(account_id, state_dir=state_dir)
+    current = now if now is not None else datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    payload = {
+        "accountId": account_id,
+        "pacificDate": pacific_today(current),
+        "recordedAtUtc": current.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "detail": (detail or "")[:300],
+        "log": str(log_path),
+    }
+    tmp_path: Path | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp", delete=False
+        ) as fh:
+            json.dump(payload, fh, indent=2)
+            fh.write("\n")
+            tmp_path = Path(fh.name)
+        os.replace(tmp_path, path)
+        return path
+    except OSError:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return None
 
 
 def has_send_error(text: str) -> bool:
@@ -755,6 +852,8 @@ def run_remote_task(
     timeout: int = 900,
     raw_prompt: bool = False,
     log_prefix: str | None = None,
+    ignore_allowance_cooldown: bool = False,
+    allowance_state_dir: Path | None = None,
 ) -> RemoteTaskResult:
     account_id, account = load_account(account_selector)
     account_email = account.get("email", "")
@@ -763,6 +862,29 @@ def run_remote_task(
     project_id = proj["projectId"]
     repo = proj.get("repo", "")
     url = proj.get("url", f"https://antigravity.google.com/remote?project={project_id}")
+    if not allowance_cooldown_ignored(ignore_allowance_cooldown):
+        cached = read_allowance_cooldown(account_id, state_dir=allowance_state_dir)
+        if cached is not None:
+            cached_log = Path(str(cached.get("log") or (tasks_dir() / "cooldown-cached.log")))
+            cached_detail = (
+                f"resource_exhausted: daily remote agent allowance already exhausted for {account_id} "
+                f"on {cached['pacificDate']} PT (resets at midnight Pacific Time; prior log: {cached_log}; "
+                "pass --ignore-allowance-cooldown to override)"
+            )
+            cached_text = f"⚠ Send Message Error\n  ⎿  Failed to send message: {cached_detail}\n"
+            return RemoteTaskResult(
+                status="SEND_ERROR",
+                account_id=account_id,
+                account_label=account_label,
+                account_email=account_email,
+                project_key=proj_key,
+                project_id=project_id,
+                cloud_url=url,
+                log_path=cached_log,
+                report=None,
+                full_text=cached_text,
+                real_model=None,
+            )
     binary = find_antigravity_bin()
     env, _target_home = build_child_env(account_id, account)
     label = require_model(model, account_selector) if model else None
@@ -943,6 +1065,15 @@ def run_remote_task(
         send_error=send_error,
         prompt=full_prompt,
     )
+    if status == "SEND_ERROR":
+        err_detail = extract_send_error(rendered)
+        if is_daily_allowance_lockout(err_detail):
+            record_allowance_cooldown(
+                account_id,
+                err_detail or "daily allowance exhausted",
+                log_path,
+                state_dir=allowance_state_dir,
+            )
     real_model = banner_model(rendered)
     if label and status == "COMPLETED" and not same_model(label, real_model, effort_set=bool(effort)):
         status = "WRONG_MODEL"
@@ -977,6 +1108,11 @@ def main() -> int:
     parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="Optional reasoning effort")
     parser.add_argument("--timeout", type=int, default=900, help="Timeout in seconds (default: 900)")
     parser.add_argument("--prompt-file", help="Path to a secret-free prompt file")
+    parser.add_argument(
+        "--ignore-allowance-cooldown",
+        action="store_true",
+        help="Bypass the per-account Pacific-day cooldown recorded after a daily allowance exhaustion",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print resolved command and prompt without launching")
     parser.add_argument("prompt", nargs="?", help="Inline task prompt")
     args = parser.parse_args()
@@ -1000,6 +1136,7 @@ def main() -> int:
     full_prompt = build_prompt(task_text, repo, args.branch)
 
     if args.dry_run:
+        cooldown = read_allowance_cooldown(account_id)
         print(f"ACCOUNT_ID={account_id}")
         print(f"ACCOUNT_LABEL={account_label}")
         print(f"ACCOUNT_EMAIL={account_email}")
@@ -1008,6 +1145,7 @@ def main() -> int:
         print(f"PROJECT_ID={project_id}")
         print(f"CLOUD_URL={url}")
         print(f"BINARY={binary}")
+        print(f"ALLOWANCE_COOLDOWN={'active (' + cooldown['pacificDate'] + ' PT)' if cooldown else 'none'}")
         print("--- PROMPT ---")
         print(full_prompt)
         return 0
@@ -1021,6 +1159,7 @@ def main() -> int:
         model=args.model,
         effort=args.effort,
         timeout=args.timeout,
+        ignore_allowance_cooldown=args.ignore_allowance_cooldown,
     )
 
     print(f"ACCOUNT_ID={res.account_id}")

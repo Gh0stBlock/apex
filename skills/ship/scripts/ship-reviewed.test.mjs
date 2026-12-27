@@ -41,16 +41,17 @@ function fixture() {
   // A non-empty round defaults to one kept [S] and no [B/M]; `bm` and `extra` override it.
   const review = (round, verdict, sha, bm = 0, extra = {}) => {
     const s = verdict === 'empty' ? 0 : bm ? 0 : 1;
+    const grade = extra.grade || 'C';
     const gates = extra.gates || 'pass';
     const bugproof = extra.bugproof || '0/0';
     const fixproof = extra.fixproof || '0/0';
     rows.push(
-      ['2026-12-02', BRANCH, 'cli', round, `cse_${round}`, 'grade=C', `gates=${gates}`, `bugproof=${bugproof}`, `fixproof=${fixproof}`, `important=${bm + s}`, `bm=${bm}`, `s=${s}`, 'nits=0', 'rejected=0', 'preexisting=0', 'scope=full', `verdict=${verdict}`, 'models=opus-xhigh', sha].join('\t')
+      ['2026-12-02', BRANCH, 'cli', round, `cse_${round}`, `grade=${grade}`, `gates=${gates}`, `bugproof=${bugproof}`, `fixproof=${fixproof}`, `important=${bm + s}`, `bm=${bm}`, `s=${s}`, 'nits=0', 'rejected=0', 'preexisting=0', 'scope=full', `verdict=${verdict}`, 'models=opus-xhigh', sha].join('\t')
     );
   };
-  const smoke = (round, sha, style = 'claude') =>
+  const smoke = (round, sha, style = 'claude', grade = 'C') =>
     rows.push(
-      ['2026-12-02', BRANCH, 'cli', round, `cse_${round}`, 'grade=C', 'gates=pass', 'smoke=checks-only', ...(style === 'claude' ? ['scope=checks'] : []), 'verdict=empty', 'models=none', sha].join('\t')
+      ['2026-12-02', BRANCH, 'cli', round, `cse_${round}`, `grade=${grade}`, 'gates=pass', 'smoke=checks-only', ...(style === 'claude' ? ['scope=checks'] : []), 'verdict=empty', 'models=none', sha].join('\t')
     );
   const run = (opts = {}) => {
     if (!opts.noLedger) {
@@ -409,7 +410,40 @@ test('trailing continue= column after SHA never hides a blocking round or spoofs
     r = f.run();
     assert.equal(r.code, 0, `empty round with trailing continue= must be READY:\n${r.out}`);
     assert.match(r.out, /^READY/);
+    assert.match(r.out, /^- review grade: C$/m);
   } finally {
     f.done();
+  }
+});
+
+test('reports the authoritative review grade (tracks narrowing from C to B, ignores smoke grade)', () => {
+  const f = fixture();
+  try {
+    const sha1 = f.commit('fix: broad', { 'src/a.ts': 'export const a = 2;\n' });
+    f.review('1', 'non-empty', sha1, 1, { grade: 'C' });
+    const sha2 = f.commit('fix: narrow', { 'src/a.ts': 'export const a = 3;\n' });
+    f.review('2', 'empty', sha2, 0, { grade: 'B' });
+    const rNarrow = f.run();
+    assert.equal(rNarrow.code, 0, rNarrow.out);
+    assert.match(rNarrow.out, /^- review grade: B$/m);
+  } finally {
+    f.done();
+  }
+
+  const f2 = fixture();
+  try {
+    const s1 = f2.commit('fix: first', { 'src/a.ts': 'export const a = 2;\n' });
+    f2.review('1', 'non-empty', s1, 0, { grade: 'C' });
+    const s2 = f2.commit('docs: comment', { 'src/a.ts': 'export const a = 2; // ok\n' });
+    const rDirect = f2.run();
+    assert.equal(rDirect.code, 0, rDirect.out);
+    assert.match(rDirect.out, /^- review grade: C$/m);
+    // Smoke row carrying grade=B must not downgrade the authoritative review row's grade=C.
+    f2.smoke('2-smoke', s2, 'claude', 'B');
+    const rSmoke = f2.run();
+    assert.equal(rSmoke.code, 0, rSmoke.out);
+    assert.match(rSmoke.out, /^- review grade: C$/m);
+  } finally {
+    f2.done();
   }
 });

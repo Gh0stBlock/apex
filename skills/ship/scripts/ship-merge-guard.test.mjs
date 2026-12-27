@@ -272,14 +272,25 @@ test('local --repo integration checks HEAD match, ship-reviewed.mjs READY, and a
       { mode: 0o755 }
     );
 
-    const payload = makeGreenPayload(headSha);
+    const payload = makeGreenPayload(headSha, { pr: { body: '## Risk grade: C\n\nSummary\n' } });
     const common = ['--repo', repo, '--base', 'dev', '--ledger', ledger, '--github-repo', 'acme/widgets'];
     const envOk = { PATH: `${bin}:${process.env.PATH}` };
 
-    // Comment-only close after a bm=0 round + green CI + green local check -> MERGEABLE.
+    // Comment-only close after a bm=0 round + green CI + green local check + Grade C PR header -> MERGEABLE.
     let r = runGuard(payload, common, envOk);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /local ship-reviewed\.mjs: READY/);
+    assert.match(r.out, /PR body header: Risk grade C confirmed/);
+
+    // Missing Grade C header on a reviewed Grade C PR blocks merge fail-closed.
+    r = runGuard(makeGreenPayload(headSha, { pr: { body: '## Summary\n\nFixes stuff.\n' } }), common, envOk);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /Grade C PR body must start with "Risk grade: C"/);
+
+    // Manually downgrading reviewed Grade C to Grade A in PR header blocks merge.
+    r = runGuard(makeGreenPayload(headSha, { pr: { body: '## Risk grade: A\n\nWords only.\n' } }), common, envOk);
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /declares Risk grade A instead of reviewed Grade C/);
 
     // A failing local check blocks the merge even when GitHub CI is green.
     r = runGuard(payload, common, { ...envOk, FAKE_I18N_FAIL: '1' });
@@ -359,7 +370,11 @@ test('live: the three GitHub reads are made as written, and any of them failing 
       `#!${process.execPath}
 const answers = ${JSON.stringify(answers)};
 const a = process.argv.slice(2);
-if (a[0] === 'pr') { console.log(${JSON.stringify(JSON.stringify(p.pr))}); process.exit(0); }
+if (a[0] === 'pr') {
+  if (!a.join(' ').includes('body')) { console.error('missing body in gh pr view --json'); process.exit(1); }
+  console.log(${JSON.stringify(JSON.stringify(p.pr))});
+  process.exit(0);
+}
 const key = a.at(-1).replace('repos/acme/widgets/', '');
 if (!(key in answers) || (process.env.GH_DOWN && key.startsWith(process.env.GH_DOWN))) { console.error('HTTP 502 ' + key); process.exit(1); }
 console.log(typeof answers[key] === 'string' ? answers[key] : JSON.stringify(answers[key]));
@@ -405,4 +420,42 @@ test('merge.recheckOverlap: false turns the check off, and CI that is not GitHub
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('Grade C PR body header check enforces Risk grade C within first 90 chars and never blocks Grade A/B', () => {
+  // Cold state: missing or empty PR body fails closed on Grade C.
+  for (const [label, body, pattern] of [
+    ['undefined body', undefined, /PR body is missing/],
+    ['empty body', '', /Grade C PR body must start with "Risk grade: C"/],
+    ['missing header', '## Summary\n\nFixed withdrawal math.\n', /Grade C PR body must start with "Risk grade: C"/],
+    ['late mention past 90 chars', '## Summary\n\n' + 'x'.repeat(100) + '\n\nRisk grade: C\n', /Grade C PR body must start with "Risk grade: C"/],
+    ['downgraded to A', '## Risk grade: A\n\nWords only.\n', /declares Risk grade A instead of reviewed Grade C/],
+    ['conflicting C and B in header', 'Risk grade: C (was Risk grade: B)\n', /declares Risk grade B\/C instead of reviewed Grade C/],
+  ]) {
+    const r = runGuard(makeGreenPayload(SHA, { pr: { body } }), ['--grade', 'C']);
+    assert.equal(r.code, 1, `${label} must be NOT MERGEABLE:\n${r.out}`);
+    assert.match(r.out, pattern, label);
+  }
+
+  // Accepted Grade C header formats within the first 90 characters.
+  for (const body of [
+    '## Risk grade: C\n\nSummary',
+    '**Risk grade: C (money path), computed from the diff.**',
+    '**Risk grade C** - deep review.\n\n## Summary',
+    'Risk grade: C, deep review\n',
+  ]) {
+    const r = runGuard(makeGreenPayload(SHA, { pr: { body } }), ['--grade', 'C']);
+    assert.equal(r.code, 0, `valid header "${body}" must be MERGEABLE:\n${r.out}`);
+    assert.match(r.out, /PR body header: Risk grade C confirmed/);
+  }
+
+  // Grade A and B PRs do not require a Grade C header.
+  for (const g of ['A', 'B']) {
+    const r = runGuard(makeGreenPayload(SHA, { pr: { body: '## Summary\n\nSmall tweak.\n' } }), ['--grade', g]);
+    assert.equal(r.code, 0, `grade ${g} without header must be MERGEABLE:\n${r.out}`);
+  }
+
+  // Invalid --grade fails closed with exit code 2.
+  const bad = runGuard(makeGreenPayload(SHA), ['--grade', 'Z']);
+  assert.equal(bad.code, 2, bad.out);
 });

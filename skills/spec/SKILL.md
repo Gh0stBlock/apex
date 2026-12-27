@@ -95,6 +95,6 @@ Mandatory as soon as an attack ran (cold critics and other model families includ
 ## 5. Deliver (you)
 
 - Write `spec.md` (in the `language` setting of /ship, default English) and `intention.md` (the 5 lines plus "Planned tests").
-- Append a line to `<specsDir>/ledger.tsv`: date, slug, `lane` (`lite` or `full`), `split_plan` (planned PRs with estimated lines, or `single`), and `lines_removed_by_simplification` (lines the second pass removed). The ledger lets you see over time whether the light lane and the split pay off.
+- Append a line to `<specsDir>/ledger.tsv`, always recording `minutes` (total elapsed duration from intake to `spec.md`), along with date, slug, `lane` (`lite` or `full`), `split_plan` (planned PRs with estimated lines, or `single`), and `lines_removed_by_simplification` (lines the second pass removed). The ledger lets you see over time whether the light lane and the split pay off.
 - Remove the throwaway worktree: delete its `node_modules` symlink if you made one, then `git worktree remove` without `--force`.
 - Answer the owner briefly, conclusion first: summary and size, out of scope, money paths, the 3 key changes from the attack, lines 4 and 5 of the intention, questions A to C, time spent, full path of `spec.md`, and "Spec ready, waiting for your go."
