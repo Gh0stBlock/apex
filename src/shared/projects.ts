@@ -1,6 +1,6 @@
 import type {Item} from './types'
 import {conversationTurns} from './process'
-import {promptWithHandoff} from './handoff'
+import {promptWithHandoff,withoutHandoff} from './handoff'
 import {decodeFilePrompt} from './fileAttachments'
 
 export interface ApexProject {id:string;name:string;context:string;cwd?:string;createdAt:number;updatedAt:number;revision:number}
@@ -17,7 +17,7 @@ export function promptWithProjectContext(text:string,context:string|undefined,ha
 }
 export function visibleProjectPrompt(text:string):string {
   text=decodeFilePrompt(text).text
-  if(!text.startsWith(PREFIX))return text
+  if(!text.startsWith(PREFIX))return withoutHandoff(text)
   const end=text.indexOf(MESSAGE,PREFIX.length)
   if(end<0)return text
   try {const value=JSON.parse(text.slice(PREFIX.length,end));if(typeof value?.context!=='string')return text} catch{return text}

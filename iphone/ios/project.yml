@@ -16,7 +16,7 @@ settings:
     APEX_BUNDLE_ID: com.apex.mobile
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "1.0"
-    CURRENT_PROJECT_VERSION: "43"
+    CURRENT_PROJECT_VERSION: "45"
     TARGETED_DEVICE_FAMILY: "1"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     SWIFT_STRICT_CONCURRENCY: minimal
@@ -53,7 +53,7 @@ targets:
         NSCameraUsageDescription: To scan the QR code shown by Apex on your Mac.
         NSPhotoLibraryAddUsageDescription: To save the videos you choose to Photos.
         NSFaceIDUsageDescription: To unlock Apex and approve sends and sensitive actions.
-        NSMicrophoneUsageDescription: To dictate your messages, transcribed on the iPhone or on your Mac.
+        NSMicrophoneUsageDescription: To dictate your messages, transcribed on the iPhone, then corrected by your Mac.
         NSSpeechRecognitionUsageDescription: To transcribe your dictation directly on the iPhone.
         NSAppTransportSecurity:
           NSExceptionDomains:

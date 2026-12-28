@@ -208,6 +208,9 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
     lastActivityAt: Date.now(), source: 'relais', hasTranscript: false, status, heldElsewhere: false
   } as SessionSummary)
   const activity = conversationActivity(s, { status, background, error })
+  const reading = !!conv?.loading && !scroll.loadingEarlier
+  // The turn at work and the background tasks already say this in the thread and above the composer.
+  const saidBelow = !reading && !activity.queued && !activity.unconfirmed && ['starting', 'running', 'background'].includes(activity.kind)
 
   return (
     <CodeSessionContext.Provider value={compact ? null : sessionId}><LocalFileContext.Provider value={s.cwd}><KnownFilesContext.Provider value={knownFiles}>
@@ -220,8 +223,8 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
           </div>
         )}
         {(memberSignature || summary?.coordinatesPRs) && <OrganizerMergeProgress id={sessionId} signature={memberSignature} />}
-        {(activity.kind !== 'idle' || (conv?.loading && !scroll.loadingEarlier)) && (
-          <div className="conversation-status" role="status">
+        {(activity.kind !== 'idle' || reading) && (
+          <div className={saidBelow ? 'visually-hidden' : 'conversation-status'} role="status">
             <span>{conv?.loading ? t('Lecture de l’historique…', 'Reading history…') : t(...ACTIVITY_LABELS[activity.kind])}</span>
             {activity.queued > 0 && <span>{activity.queued} {t('message(s) en attente', 'queued message(s)')}</span>}
             {activity.unconfirmed > 0 && <span>{activity.unconfirmed} {t('état(s) non confirmé(s)', 'unconfirmed state(s)')}</span>}

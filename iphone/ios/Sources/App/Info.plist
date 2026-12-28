@@ -48,7 +48,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>To unlock Apex and approve sends and sensitive actions.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>To dictate your messages, transcribed on the iPhone or on your Mac.</string>
+	<string>To dictate your messages, transcribed on the iPhone, then corrected by your Mac.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>To save the videos you choose to Photos.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

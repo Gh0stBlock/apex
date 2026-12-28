@@ -117,6 +117,9 @@ struct ApexLayoutProbe: App {
         case "history-error": model.items = []; model.loaded = false; model.loadFailed = true; model.revision += 1
         case "offline": store.online = false; store.connecting = false
         case "transcribing": store.composerDraft("parent").dictation.state = .transcribing
+        case "refining":
+            let dictation = store.composerDraft("parent").dictation
+            dictation.liveText = "Merge la poule request sur versailles et relance le bilde."; dictation.refining = true; dictation.state = .transcribing
         case "activity": store.sessions[1].status = "waiting"
         case "unpaired": store.phase = .unpaired
         case "custom-folder":
@@ -134,6 +137,68 @@ struct ApexLayoutProbe: App {
             // A long conversation on screen, whose composer really sends (see simulateSend).
             model.items = longHistory(turns: Int(env("APEX_PROBE_TURNS") ?? "14") ?? 14); model.revision += 1
         case "groups": nestedGroups(store)
+        case "traffic":
+            let longPrompt = (1...12).map { "Ligne \($0) d’un long message collé par l’utilisateur." }.joined(separator: "\n")
+            model.items = [
+                ChatItem(id: "u-long", kind: "user", text: longPrompt),
+                ChatItem(id: "a-long", kind: "text", text: "Bien reçu. Voir aussi [la conversation cible](apex://conversation/demo-1).", phase: "final"),
+                ChatItem(id: "t-1", kind: "user", text: "[Message from Apex conversation: Worker Alpha]\nSource: apex://conversation/demo-1\n\nBuild green across 12 checks."),
+                ChatItem(id: "t-1-tool", kind: "tool", name: "Bash", input: .object(["command": .string("swift test")]), result: "ok", isError: false, done: true),
+                ChatItem(id: "t-2", kind: "user", text: "[Message from Apex conversation: Worker Beta]\nSource: apex://conversation/demo-2\n\nLint failed on 1 file."),
+                ChatItem(id: "t-2-tool", kind: "tool", name: "Bash", input: .object(["command": .string("eslint")]), result: "err", isError: true, done: true),
+                ChatItem(id: "t-3", kind: "user", text: "[Routine Apex : Veille]\nPrévue le 26/12/2026.\n\nAucune anomalie détectée."),
+                ChatItem(id: "t-attn", kind: "user", text: "[Message from Apex conversation: Release Bot]\nSource: apex://conversation/demo-1\n\n[ATTENTION] Validation requise avant publication.")
+            ]
+            model.revision += 1
+        case "automatic":
+            // One conversation as Apex really fills it: three messages of the user's, the rest written by programs.
+            let resume = "Continue the unfinished task in this conversation from its latest interruption, using this conversation history. First check the current state of any commands, files, remote jobs and external actions already started. Reuse their existing results or identifiers; do not repeat completed actions."
+            func tools(_ id: String, _ count: Int) -> [ChatItem] {
+                (1...count).map { ChatItem(id: "tool-\(id)-\($0)", kind: "tool", name: "Bash", input: .object(["command": .string("swift test")]), result: "ok", isError: false, done: true) }
+            }
+            model.items = [ChatItem(id: "u-1", kind: "user", text: "Le panier se vide quand on change de page, tu peux corriger ?")] + tools("a", 3) + [
+                ChatItem(id: "w-1", kind: "notice", text: "Erreur réseau ou API, nouvel essai : 529 Overloaded", tone: "warn"),
+                ChatItem(id: "a-1", kind: "text", text: "Corrigé. Le panier attend maintenant la fin de l’enregistrement.", phase: "final"),
+                ChatItem(id: "u-2", kind: "user", text: resume)] + tools("b", 2) + [
+                ChatItem(id: "a-2", kind: "text", text: "Rien ne restait en cours : la correction est complète et testée.", phase: "final"),
+                ChatItem(id: "u-3", kind: "user", text: "Super. Tu peux aussi vérifier le paiement ?")] + tools("c", 4) + [
+                ChatItem(id: "a-3", kind: "text", text: "Le paiement est bon sur les trois parcours.", phase: "final"),
+                ChatItem(id: "u-4", kind: "user", text: "[Scheduled quota resume]\nSource: apex://conversation/lead\n\n" + resume)] + tools("d", 1) + [
+                ChatItem(id: "u-5", kind: "user", text: "[Routine Apex : Tri du matin]\nPrévue le 27/12/2026 08:00.\n\nTrie les nouvelles alertes.")] + tools("e", 2) + [
+                ChatItem(id: "a-5", kind: "text", text: "Deux alertes triées, aucune ne demande ton attention.\n\nROUTINE OK 4fa21c", phase: "final"),
+                ChatItem(id: "u-6", kind: "user", text: "Oui, désactive le bouton pendant l’envoi.")] + tools("f", 5) + [
+                ChatItem(id: "a-6", kind: "text", text: "C’est fait : le bouton se désactive dès le premier clic.", phase: "final")]
+            model.revision += 1
+        case "rich-layout":
+            model.items = [
+                ChatItem(id: "u-rich", kind: "user", text: "Affiche le tableau de bord complet avec grille et métriques."),
+                ChatItem(id: "a-rich", kind: "text", text: """
+                ### Synthèse produit
+
+                | Module | État | Latence |
+                | :--- | :---: | ---: |
+                | Bridge Mac | OK | 18 ms |
+                | Rendu iOS | OK | 12 ms |
+
+                > [!NOTE]
+                > Tous les indicateurs sont dans les seuils prévus.
+
+                - [x] Trafic inter-conversations discret
+                - [x] Lecture vidéo plein écran
+
+                <details><summary>Détails techniques</summary>
+
+                Bloc repliable vérifié.
+
+                </details>
+
+                ````apex-view
+                <style>.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.card{padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface)}.k{font-size:11px;color:var(--muted)}.v{font-size:20px;font-weight:700;color:var(--accent)}</style>
+                <div class="grid"><div class="card"><div class="k">Tests</div><div class="v">100%</div></div><div class="card"><div class="k">Latence</div><div class="v">18 ms</div></div></div>
+                ````
+                """, phase: "final")
+            ]
+            model.revision += 1
         case _ where scenario.hasPrefix("media"): store.phase = .loading
         default: break
         }

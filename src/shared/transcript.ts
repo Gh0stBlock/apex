@@ -3,10 +3,12 @@
 
 import type { Item, ItemPatch, MessageImage } from './types'
 import {claudeTokens, maxTokens} from './tokenUsage'
+import {RETRY_NOTICE} from './process'
 import {visibleProjectPrompt} from './projects'
 import {decodeFilePrompt} from './fileAttachments'
 import {queuedCommandUserEntry} from './pendingMessages'
 import {hideVaultPassword} from './passwordVault'
+import {isTechnicalPrompt,missionEnd} from './userMessage'
 
 const MAX_TEXT = 20000
 const MAX_RESULT = 8000
@@ -19,6 +21,12 @@ const nextId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}
 export function clip(s: string, max: number): string {
   if (s.length <= max) return s
   return s.slice(0, max) + `\n… (${s.length - max} caractères de plus)`
+}
+
+/** Clips what was sent to the agent, but never the line that says an agent wrote it. */
+export function clipSent(s: string, max: number): string {
+  const end = s.length > max ? missionEnd(s) : ''
+  return end ? clip(s.slice(0, -end.length), max) + end : clip(s, max)
 }
 
 /** Clips long strings inside a tool input so a 2 MB Write does not travel to the window. */
@@ -84,7 +92,7 @@ function userTextPatch(text: string, id: string): ItemPatch | null {
     return { id, kind: 'notice', tone: 'info', text: `Tâche planifiée ${name}` }
   }
   if(t.startsWith('Base directory for this skill:'))return {id,kind:'notice',tone:'info',text:'Instructions du skill chargées.'}
-  return { id, kind: 'user', text: clip(t, MAX_TEXT) }
+  return { id, kind: 'user', text: clipSent(t, MAX_TEXT) }
 }
 
 function userPatches(e: Record<string, any>, image?: (block: unknown) => MessageImage | undefined,fallbackId?:string): ItemPatch[] {
@@ -178,7 +186,7 @@ function systemPatches(e: Record<string, any>,fallbackId?:string): ItemPatch[] {
       let detail = ''
       if (typeof e.error === 'string') detail = e.error
       else if (e.error && typeof e.error === 'object') detail = String(e.error.formatted ?? e.error.message ?? '')
-      return [{ id, kind: 'notice', tone: 'warn', text: `Erreur réseau ou API, nouvel essai${detail ? ' : ' + clip(detail, 200) : ''}` }]
+      return [{ id, kind: 'notice', tone: 'warn', text: `${RETRY_NOTICE}${detail ? ' : ' + clip(detail, 200) : ''}` }]
     }
     default:
       return []
@@ -260,5 +268,5 @@ export function titleFromPrompt(text: string): string {
 /** True when a user text is a real prompt typed by a person (used for titles). */
 export function isTypedPrompt(text: string): boolean {
   const t = text.trim()
-  return t.length > 0 && !t.startsWith('<') && !t.startsWith('[Request interrupted') && !t.startsWith('Base directory for this skill:')
+  return t.length > 0 && !t.startsWith('<') && !t.startsWith('[Request interrupted') && !t.startsWith('Base directory for this skill:') && !isTechnicalPrompt(t)
 }

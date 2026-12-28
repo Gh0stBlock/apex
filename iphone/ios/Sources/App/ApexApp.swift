@@ -50,8 +50,19 @@ struct RootView: View {
         .background(Theme.bg.ignoresSafeArea())
         .overlay(alignment: .top) { ToastView() }
         .transaction(value: store.locked) { $0.animation = nil } // locking never animates the content away
-        // Links from model output open only as https (no app or custom schemes).
-        .environment(\.openURL, OpenURLAction { url in url.scheme?.lowercased() == "https" ? .systemAction : .discarded })
+        // Links from model output open only as https, or jump to an existing local conversation.
+        .environment(\.openURL, OpenURLAction { url in
+            if let id = ConversationLinks.id(from: url) {
+                if store.summary(id) != nil {
+                    Haptics.selection()
+                    store.select(id)
+                } else {
+                    store.show(L("Conversation introuvable sur cet iPhone.", "Conversation not found on this iPhone."), error: true)
+                }
+                return .handled
+            }
+            return url.scheme?.lowercased() == "https" ? .systemAction : .discarded
+        })
         .environment(\.locale, Language.locale)
         .preferredColorScheme(store.preferredColorScheme)
         .onAppear { PrivacyShield.setAppearance(store.preferredColorScheme) }

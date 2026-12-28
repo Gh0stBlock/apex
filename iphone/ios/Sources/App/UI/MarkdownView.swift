@@ -1,5 +1,6 @@
-// Native Markdown rendering: parsed once per text (cached), links open in Safari. Raw HTML is never
-// rendered, except agents' collapsible sections and sandboxed rich views (ApexViewBlock).
+// Native Markdown rendering: parsed once per text (cached), links open in Safari or jump to a local
+// conversation (apex://conversation/<id>). Raw HTML is never rendered, except agents' collapsible
+// sections and sandboxed rich views (ApexViewBlock).
 
 import SwiftUI
 
@@ -27,15 +28,17 @@ final class MarkdownCache: @unchecked Sendable {
     }
 
     private static func stableSplitIndex(in text: String) -> String.Index? {
-        var fence: String?, detailsDepth = 0, lastSafe: String.Index?, idx = text.startIndex
+        var fence: (char: Character, length: Int)?
+        var detailsDepth = 0, lastSafe: String.Index?, idx = text.startIndex
         let end = text.endIndex
         while idx < end {
             let lineEnd = text[idx...].firstIndex(of: "\n") ?? end
-            let trimmed = text[idx..<lineEnd].trimmingCharacters(in: .whitespaces)
+            let line = String(text[idx..<lineEnd])
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
             if let f = fence {
-                if trimmed.hasPrefix(f) { fence = nil }
-            } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
-                fence = String(trimmed.prefix(3))
+                if Markdown.isFenceClose(line, char: f.char, minLength: f.length) { fence = nil }
+            } else if let opener = Markdown.fenceOpen(trimmed) {
+                fence = (opener.char, opener.length)
             } else {
                 let lower = trimmed.lowercased()
                 if lower.contains("<details") { detailsDepth += 1 }
@@ -46,6 +49,18 @@ final class MarkdownCache: @unchecked Sendable {
             idx = text.index(after: lineEnd)
         }
         return lastSafe
+    }
+}
+
+private enum InlineStyle {
+    /// Adds a subtle warm pill tint behind inline code runs (mirroring Apex Mac's `.md code`).
+    static func styled(_ text: String, codeFont: Font = .system(.callout, design: .monospaced)) -> AttributedString {
+        var attr = Markdown.inline(text)
+        for run in attr.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            attr[run.range].font = codeFont
+            attr[run.range].backgroundColor = Theme.codePill
+        }
+        return attr
     }
 }
 
@@ -69,69 +84,230 @@ struct MarkdownView: View, Equatable {
 }
 
 private struct BlockView: View, Equatable {
-    let block: MDBlock; let serif: Bool; var live = false; var firstView = 0
+    let block: MDBlock; let serif: Bool; var live = false; var firstView = 0; var insideDetails = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.serif == rhs.serif && lhs.live == rhs.live && lhs.firstView == rhs.firstView && lhs.block == rhs.block
+        lhs.serif == rhs.serif && lhs.live == rhs.live && lhs.firstView == rhs.firstView &&
+            lhs.insideDetails == rhs.insideDetails && lhs.block == rhs.block
     }
 
     private var bodyFont: Font { serif ? .system(.body, design: .serif) : .body }
 
+    private func headingFont(_ level: Int) -> Font {
+        switch level {
+        case 1: .title2.weight(.semibold)
+        case 2: .title3.weight(.semibold)
+        case 3: .headline.weight(.semibold)
+        default: .body.weight(.semibold)
+        }
+    }
+
     var body: some View {
         switch block {
         case .heading(let level, let text):
-            Text(Markdown.inline(text))
-                .font(level <= 1 ? .title3.weight(.semibold) : level == 2 ? .headline.weight(.semibold) : .subheadline.weight(.semibold))
-                .foregroundStyle(Theme.text).padding(.top, level <= 2 ? 6 : 4).textSelection(.enabled)
+            Text(InlineStyle.styled(text))
+                .font(headingFont(level))
+                .foregroundStyle(Theme.text)
+                .padding(.top, level <= 2 ? 10 : 6)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         case .paragraph(let text):
-            Text(Markdown.inline(text)).font(bodyFont).foregroundStyle(Theme.text)
+            Text(InlineStyle.styled(text)).font(bodyFont).foregroundStyle(Theme.text)
                 .lineSpacing(3.5).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
         case .list(_, let items):
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, item in
+                    let hasChildren = idx + 1 < items.count && items[idx + 1].indent > item.indent
+                    let afterNested = idx > 0 && items[idx - 1].indent > item.indent
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(item.marker).font(bodyFont.monospacedDigit()).foregroundStyle(Theme.muted).frame(minWidth: 14, alignment: .trailing)
-                        Text(Markdown.inline(item.text)).font(bodyFont).foregroundStyle(Theme.text)
-                            .lineSpacing(3.5).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        if let done = item.task {
+                            Image(systemName: done ? "checkmark.square.fill" : "square")
+                                .font(.footnote)
+                                .foregroundStyle(done ? Theme.ok : Theme.muted)
+                                .frame(minWidth: 16, alignment: .center)
+                        } else {
+                            Text(item.marker)
+                                .font(bodyFont.monospacedDigit())
+                                .foregroundStyle(item.indent > 0 ? Theme.faint : Theme.muted)
+                                .frame(minWidth: 14, alignment: .trailing)
+                        }
+                        Text(InlineStyle.styled(item.text))
+                            .font(bodyFont)
+                            .foregroundStyle(Theme.text)
+                            .lineSpacing(3.5)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }
                     .padding(.leading, CGFloat(item.indent) * 16)
+                    .padding(.top, (hasChildren && idx > 0) || afterNested ? 5 : 0)
                 }
             }
         case .code(let language, let text):
             CodeBlock(language: language, text: text)
-        case .quote(let text):
-            HStack(spacing: 10) {
+        case .quote(let blocks):
+            let views = Markdown.viewOrdinals(blocks, from: firstView).ordinals
+            HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 1.5).fill(Theme.borderStrong).frame(width: 3)
-                Text(Markdown.inline(text)).font(bodyFont).foregroundStyle(Theme.muted)
-                    .lineSpacing(3).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            }
-            .padding(.vertical, 2)
-        case .table(let header, let rows):
-            ScrollView(.horizontal, showsIndicators: false) {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 8) {
-                    GridRow {
-                        ForEach(Array(header.enumerated()), id: \.offset) { _, cell in
-                            Text(Markdown.inline(cell)).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).textSelection(.enabled)
-                        }
-                    }
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
-                        GridRow {
-                            ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                Text(Markdown.inline(cell)).font(.subheadline).foregroundStyle(Theme.text).textSelection(.enabled)
-                            }
-                        }
-                        if rIdx + 1 < rows.count { Divider().opacity(0.45).gridCellUnsizedAxes(.horizontal) }
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { i, inner in
+                        BlockView(block: inner, serif: serif, live: live, firstView: views[i], insideDetails: insideDetails)
+                            .opacity(0.88)
                     }
                 }
-                .padding(12).cardSurface(radius: 10, lineWidth: 0.75)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-        case .rule: Divider().padding(.vertical, 4)
+            .padding(.vertical, 2)
+        case .callout(let kind, let blocks):
+            CalloutBlock(kind: kind, blocks: blocks, serif: serif, live: live, firstView: firstView, insideDetails: insideDetails)
+        case .table(let header, let alignments, let rows):
+            TableBlock(header: header, alignments: alignments, rows: rows)
+        case .rule:
+            Divider().padding(.vertical, 4)
         case .view(let html, let closed):
-            ApexViewBlock(html: html, pending: live && !closed, deferred: firstView >= ApexViewTemplate.livePerReply)
+            ApexViewBlock(html: html, pending: live && !closed, deferred: firstView >= ApexViewTemplate.livePerReply, mountImmediately: insideDetails)
         case .details(let summary, let open, let blocks):
             DetailsBlock(summary: summary, initiallyOpen: open, blocks: blocks, serif: serif, live: live, firstView: firstView)
         }
+    }
+}
+
+private struct TableBlock: View {
+    let header: [String]
+    let alignments: [MDAlignment]
+    let rows: [[String]]
+
+    private func colAlignment(_ index: Int) -> HorizontalAlignment {
+        guard index < alignments.count else { return .leading }
+        switch alignments[index] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+
+    private func textAlignment(_ index: Int) -> TextAlignment {
+        guard index < alignments.count else { return .leading }
+        switch alignments[index] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+
+    private func frameAlignment(_ index: Int) -> Alignment {
+        guard index < alignments.count else { return .topLeading }
+        switch alignments[index] {
+        case .leading: return .topLeading
+        case .center: return .top
+        case .trailing: return .topTrailing
+        }
+    }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(Array(header.enumerated()), id: \.offset) { col, cell in
+                        Text(InlineStyle.styled(cell, codeFont: .system(.caption, design: .monospaced)))
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(Theme.text)
+                            .multilineTextAlignment(textAlignment(col))
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(minWidth: 52, maxWidth: 230, alignment: frameAlignment(col))
+                            .padding(.horizontal, 11).padding(.vertical, 8)
+                            .overlay(alignment: .leading) {
+                                if col > 0 { Rectangle().fill(Theme.border).frame(width: 0.75) }
+                            }
+                            .textSelection(.enabled)
+                            .gridColumnAlignment(colAlignment(col))
+                    }
+                }
+                .background(Theme.tableHeader)
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rIdx, row in
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
+                            Text(InlineStyle.styled(cell, codeFont: .system(.caption, design: .monospaced)))
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(Theme.text)
+                                .multilineTextAlignment(textAlignment(col))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(minWidth: 52, maxWidth: 230, alignment: frameAlignment(col))
+                                .padding(.horizontal, 11).padding(.vertical, 7)
+                                .overlay(alignment: .leading) {
+                                    if col > 0 { Rectangle().fill(Theme.border.opacity(0.85)).frame(width: 0.75) }
+                                }
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .background(rIdx.isMultiple(of: 2) ? Theme.panel : Theme.panel.opacity(0.6))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border, lineWidth: 1))
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct CalloutBlock: View {
+    let kind: MDCallout
+    let blocks: [MDBlock]
+    let serif: Bool
+    let live: Bool
+    let firstView: Int
+    let insideDetails: Bool
+
+    private var accentColor: Color {
+        switch kind {
+        case .note: Theme.info
+        case .tip: Theme.tip
+        case .important: Theme.important
+        case .warning: Theme.warn
+        case .caution: Theme.danger
+        }
+    }
+
+    private var iconName: String {
+        switch kind {
+        case .note: "info.circle.fill"
+        case .tip: "lightbulb.fill"
+        case .important: "exclamationmark.bubble.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .caution: "octagon.fill"
+        }
+    }
+
+    private var label: String {
+        switch kind {
+        case .note: L("Note", "Note")
+        case .tip: L("Astuce", "Tip")
+        case .important: L("Important", "Important")
+        case .warning: L("Attention", "Warning")
+        case .caution: L("Prudence", "Caution")
+        }
+    }
+
+    var body: some View {
+        let views = Markdown.viewOrdinals(blocks, from: firstView).ordinals
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: iconName).font(.caption.weight(.semibold))
+                Text(label).font(.caption.weight(.semibold))
+            }
+            .foregroundStyle(accentColor)
+            ForEach(Array(blocks.enumerated()), id: \.offset) { i, inner in
+                BlockView(block: inner, serif: serif, live: live, firstView: views[i], insideDetails: insideDetails)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 1.5).fill(accentColor).frame(width: 3).padding(.vertical, 8).padding(.leading, 1)
+        }
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(accentColor.opacity(0.24), lineWidth: 0.75))
     }
 }
 
@@ -151,12 +327,12 @@ private struct DetailsBlock: View {
                 withAnimation(.easeInOut(duration: 0.18)) { expanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    Text(summary.isEmpty ? AttributedString(L("Détails", "Details")) : Markdown.inline(summary))
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
-                    Spacer(minLength: 6)
                     Image(systemName: "chevron.right")
                         .font(.caption2.weight(.semibold)).foregroundStyle(Theme.muted)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text(summary.isEmpty ? AttributedString(L("Détails", "Details")) : InlineStyle.styled(summary))
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.text).multilineTextAlignment(.leading)
+                    Spacer(minLength: 6)
                 }
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .contentShape(Rectangle())
@@ -166,14 +342,14 @@ private struct DetailsBlock: View {
                 let views = Markdown.viewOrdinals(blocks, from: firstView).ordinals
                 VStack(alignment: .leading, spacing: 10) {
                     ForEach(Array(blocks.enumerated()), id: \.offset) { i, block in
-                        BlockView(block: block, serif: serif, live: live, firstView: views[i])
+                        BlockView(block: block, serif: serif, live: live, firstView: views[i], insideDetails: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.border, lineWidth: 1))
     }
 }
 
@@ -189,10 +365,10 @@ struct CodeBlock: View {
                 Button {
                     UIPasteboard.copyLocal(text); copied = true
                     Task { try? await Task.sleep(nanoseconds: 1_500_000_000); copied = false }
-                } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption).frame(width: 44, height: 44) }
+                } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.caption).frame(width: 44, height: 34) }
                 .foregroundStyle(Theme.muted).accessibilityLabel(L("Copier le code", "Copy code"))
             }
-            .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
+            .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 2)
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(text).font(.system(.footnote, design: .monospaced)).foregroundStyle(Theme.text)
                     .padding(.horizontal, 12).padding(.bottom, 12)

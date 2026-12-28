@@ -252,7 +252,15 @@ import XCTest
         tap(button(prefix: "media.open."))
         let player = any(prefix: "media.player.")
         waitFor(player); screenshot("inline-native-video-player")
-        rotate(.landscapeRight, landscape: true); waitFor(player)
+        let fullscreen = button(prefix: "media.fullscreen.")
+        waitFor(fullscreen); tap(fullscreen)
+        let close = app.buttons["media.fullscreen.close"]
+        waitFor(close)
+        rotate(.landscapeRight, landscape: true); waitFor(close)
+        screenshot("fullscreen-native-video-player")
+        tap(close)
+        waitFor(player)
+        rotate(.portrait, landscape: false); waitFor(player)
     }
 
     func testGeneratedAudioUsesTheInlineNativePlayer() {
@@ -451,5 +459,41 @@ import XCTest
         open()
         XCTAssertFalse(app.keyboards.firstMatch.exists)
         closeDrawer()
+    }
+
+    func testQuietTrafficRunFoldsAndUnfoldsAndAttentionStaysVisible() {
+        launch("traffic")
+        let runButton = button(prefix: "traffic.run.")
+        waitFor(runButton)
+        // Members of a folded run stay hidden until the run is unfolded.
+        XCTAssertFalse(app.buttons["traffic.line.t-1"].exists)
+        // [ATTENTION] stays open and visible immediately.
+        waitFor(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Validation requise")).firstMatch)
+        screenshot("traffic-folded")
+        tap(runButton)
+        waitFor(app.buttons["traffic.line.t-1"])
+        waitFor(app.buttons["traffic.line.t-2"])
+        screenshot("traffic-unfolded")
+        // Tapping Open on an inter-conversation message jumps directly to that conversation.
+        let openSource = app.buttons["traffic.open.t-attn"]
+        waitFor(openSource); tap(openSource)
+        XCTAssertEqual(app.staticTexts["conversation.title"].label, "Corriger le cadrage sous la Dynamic Island")
+    }
+
+    func testRichLayoutTableCalloutAndExpandableApexView() {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        launch("rich-layout")
+        waitFor(app.staticTexts["Bridge Mac"])
+        waitFor(app.staticTexts["Note"])
+        let expand = app.buttons["apex.view.expand"]
+        reveal(expand); waitFor(expand)
+        screenshot("rich-layout-inline")
+        tap(expand)
+        let close = app.buttons["apex.view.close"]
+        waitFor(close)
+        rotate(.landscapeRight, landscape: true); waitFor(close)
+        screenshot("rich-layout-fullscreen")
+        tap(close); expectLandscape(false)
+        waitFor(expand)
     }
 }

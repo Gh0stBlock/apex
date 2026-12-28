@@ -2,7 +2,7 @@
 // Normalize only the public app-server fields; no dependency on ChatGPT's internal databases.
 
 import { hideVaultPassword } from './passwordVault'
-import { clip, clipValue } from './transcript'
+import { clip, clipSent, clipValue } from './transcript'
 import type { ItemPatch, MessageImage, PermissionMode } from './types'
 import {visibleProjectPrompt} from './projects'
 import {decodeFilePrompt} from './fileAttachments'
@@ -21,7 +21,7 @@ export function codexItem(item: any, completed = true, image?: (block: unknown) 
       const content = Array.isArray(item.content) ? item.content : []
       const attachments = content.filter((b: any) => b.type === 'image').flatMap((b: unknown) => {const preview = image?.(b); return preview ? [preview] : []}).slice(0, 8)
       const raw=content.filter((b:any)=>b.type==='text').map((b:any)=>b.text).join('\n\n'),files=decodeFilePrompt(raw).files
-      return [{ id: item.clientId ?? id, kind: 'user', text: clip(visibleProjectPrompt(raw), 30000), images: content.filter((b: any) => b.type === 'image' || b.type === 'localImage').length || undefined, ...(attachments.length ? {attachments} : {}),...(files.length?{files}:{}) }]
+      return [{ id: item.clientId ?? id, kind: 'user', text: clipSent(visibleProjectPrompt(raw), 30000), images: content.filter((b: any) => b.type === 'image' || b.type === 'localImage').length || undefined, ...(attachments.length ? {attachments} : {}),...(files.length?{files}:{}) }]
     }
     case 'agentMessage':
     case 'plan':

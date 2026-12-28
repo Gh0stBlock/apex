@@ -34,6 +34,16 @@ it('creates a named folder inline and offers a new conversation inside it',async
   await act(async()=>section.querySelector<HTMLButtonElement>('.category-new')!.click())
   expect(mocks.newSession).toHaveBeenCalledExactlyOnceWith(folder.id)
 })
+it('shows an empty folder as its heading only, still ready to receive or start a conversation',async()=>{
+  mocks.state.prefs.customFolders=[folder];await render()
+  const empty=dom.host.querySelector<HTMLElement>(`[data-category="${folder.id}"]`)!,full=dom.host.querySelector<HTMLElement>('[data-category="operation"]')!
+  expect([empty.hasAttribute('data-empty'),empty.dataset.expanded,full.hasAttribute('data-empty'),full.dataset.expanded]).toEqual([true,'false',false,'true'])
+  expect(empty.querySelector('.category-content')!.textContent).toBe('')
+  await act(async()=>empty.querySelector<HTMLButtonElement>('.category-toggle')!.click())
+  expect(mocks.collapse).not.toHaveBeenCalled()
+  await act(async()=>empty.querySelector<HTMLButtonElement>('.category-new')!.click())
+  expect(mocks.newSession).toHaveBeenCalledExactlyOnceWith(folder.id)
+})
 it('retains invalid input on a backend error and lets Escape cancel the editor',async()=>{
   mocks.create.mockRejectedValue(Error('Duplicate folder'))
   await render();await act(async()=>dom.host.querySelector<HTMLButtonElement>('.new-folder')!.click());await typeName('Research')

@@ -12,7 +12,7 @@ import UIKit
         let gen = generation, epoch = MediaCache.epoch
         let handle = known != nil ? known : await self.handle(of: item, in: conversation)
         guard isMediaAlive(client, gen: gen), let handle else { throw CancellationError() }
-        let response = try await mediaRead(client, target: Wire.target(["conv", conversation, "item", handle, "media"]))
+        let response = try await mediaRead(client, gen: gen, target: Wire.target(["conv", conversation, "item", handle, "media"]))
         let manifest = try JSONDecoder().decode(ConversationMediaManifest.self, from: response.data)
         guard isMediaAlive(client, gen: gen) else { throw CancellationError() }
         guard manifest.isValid else { throw ConversationMediaError.invalidDownload }
@@ -32,7 +32,7 @@ import UIKit
             return image
         }
         guard let client else { throw ConversationMediaError.unavailable }
-        let response = try await mediaRead(client, target: Wire.target(["conv", conversation, "media", ref.id, "preview"]))
+        let response = try await mediaRead(client, gen: gen, target: Wire.target(["conv", conversation, "media", ref.id, "preview"]))
         guard isMediaAlive(client, gen: gen) else { throw CancellationError() }
         guard ApexClient.header("content-type", in: response.headers)?.hasPrefix("image/") == true,
               let image = await Task.detached(priority: .userInitiated, operation: { UIImage.downsampled(from: response.data, maxPixels: maxPixels) }).value else { throw ConversationMediaError.unavailable }
@@ -48,8 +48,21 @@ import UIKit
         guard let client else { throw ConversationMediaError.unavailable }
         let gen = generation, epoch = MediaCache.epoch, length = MediaTransfer.chunkBytes
         let writer = try MediaDownloadWriter(conversation: conversation, ref: ref, epoch: epoch)
-        func fetchChunk(_ offset: Int) async throws -> Data {
-            let response = try await mediaRead(client, target: Wire.target(["conv", conversation, "media", ref.id], query: [("offset", String(offset)), ("length", String(length))]))
+        var throttled = false
+        var lastFetchStart: UInt64 = 0
+
+        func fetchChunk(_ offset: Int, chunkIndex: Int) async throws -> Data {
+            if chunkIndex >= MediaTransfer.burstChunks || throttled {
+                let now = DispatchTime.now().uptimeNanoseconds
+                let elapsed = now >= lastFetchStart ? (now - lastFetchStart) : MediaTransfer.steadyIntervalNanoseconds
+                if elapsed < MediaTransfer.steadyIntervalNanoseconds {
+                    try await Task.sleep(nanoseconds: MediaTransfer.steadyIntervalNanoseconds - elapsed)
+                }
+            }
+            lastFetchStart = DispatchTime.now().uptimeNanoseconds
+            let response = try await mediaRead(client, gen: gen, target: Wire.target(["conv", conversation, "media", ref.id], query: [("offset", String(offset)), ("length", String(length))]), onRateLimit: {
+                throttled = true
+            })
             guard MediaTransfer.acceptsChunk(ref, offset: offset, count: response.data.count,
                 offsetHeader: ApexClient.header("x-apex-media-offset", in: response.headers),
                 sizeHeader: ApexClient.header("x-apex-media-size", in: response.headers),
@@ -57,19 +70,29 @@ import UIKit
             return response.data
         }
         do {
-            var offset = 0, prefetched: (offset: Int, task: Task<Data, Error>)? = nil
+            var offset = 0, chunkIndex = 0
+            var prefetched: (offset: Int, task: Task<Data, Error>)? = nil
             defer { prefetched?.task.cancel() }
             while offset < ref.size {
                 guard isMediaAlive(client, gen: gen, requireActive: true) else { throw CancellationError() }
                 let currentTask: Task<Data, Error>
                 if let p = prefetched, p.offset == offset { currentTask = p.task; prefetched = nil }
-                else { prefetched?.task.cancel(); prefetched = nil; let start = offset; currentTask = Task { try await fetchChunk(start) } }
+                else {
+                    prefetched?.task.cancel(); prefetched = nil
+                    let start = offset, idx = chunkIndex
+                    currentTask = Task { try await fetchChunk(start, chunkIndex: idx) }
+                }
                 let nextOffset = offset + length
-                if nextOffset < ref.size { prefetched = (nextOffset, Task { try await fetchChunk(nextOffset) }) }
+                let canPrefetch = !throttled && chunkIndex + 1 < MediaTransfer.burstChunks && nextOffset < ref.size
+                if canPrefetch {
+                    let nextIdx = chunkIndex + 1
+                    prefetched = (nextOffset, Task { try await fetchChunk(nextOffset, chunkIndex: nextIdx) })
+                }
                 let data = try await currentTask.value
                 guard isMediaAlive(client, gen: gen, requireActive: true) else { throw CancellationError() }
                 try await writer.append(data)
                 offset += data.count
+                chunkIndex += 1
                 progress(Double(offset) / Double(ref.size))
             }
             guard isMediaAlive(client, gen: gen) else { throw CancellationError() }
@@ -80,10 +103,14 @@ import UIKit
         }
     }
 
-    private func mediaRead(_ client: ApexClient, target: String) async throws -> ApexClient.Response {
-        for attempt in 0..<3 {
+    private func mediaRead(_ client: ApexClient, gen: Int, target: String, onRateLimit: (@MainActor () -> Void)? = nil) async throws -> ApexClient.Response {
+        for attempt in 0...MediaTransfer.maxRateLimitRetries {
+            guard isMediaAlive(client, gen: gen) else { throw CancellationError() }
             do { return try await client.request("GET", target, timeout: 60) }
-            catch ApexError.server(429, _) where attempt < 2 { try await Task.sleep(for: .milliseconds(250 * (attempt + 1))) }
+            catch ApexError.server(429, _) where attempt < MediaTransfer.maxRateLimitRetries {
+                onRateLimit?()
+                try await Task.sleep(nanoseconds: MediaTransfer.retryDelayNanoseconds(attempt: attempt))
+            }
             catch ApexError.server(410, _) { throw ConversationMediaError.changed }
             catch ApexError.server(413, _) { throw ConversationMediaError.tooLarge }
         }

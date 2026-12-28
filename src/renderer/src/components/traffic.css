@@ -1,8 +1,9 @@
 /* What agents say to each other: one muted line per message, no box. See Traffic.tsx and docs/DESIGN.md. */
 .quiet-turn + .quiet-turn { margin-top: -8px; }
 /* The lines of a run that is open, under the line that stands for it. */
-.in-run, .in-run + .process.quiet { margin-left: 18px; }
-.traffic { color: var(--muted); font-size: 12px; }
+.in-run { margin-left: 18px; }
+.in-run + .process.quiet { margin-left: 12px; }
+.traffic { margin-left: -6px; color: var(--muted); font-size: 12px; }
 .traffic-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
 .traffic-toggle, .process.quiet > .process-head {
   display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 24px; padding: 2px 6px; border-radius: 6px; text-align: left;
@@ -15,7 +16,7 @@
 .traffic.open > .traffic-toggle > .chev, .traffic.open > .traffic-line .chev { transform: rotate(90deg); }
 .traffic-kind { flex-shrink: 0; }
 .traffic-title { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.traffic-run .traffic-title { max-width: none; font-weight: 400; }
+.traffic-run .traffic-title, .traffic-title.unnamed { max-width: none; font-weight: 400; }
 .traffic-preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .traffic-preview:empty { display: none; }
 .traffic-work { flex-shrink: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -35,9 +36,14 @@
 .traffic-less svg { transform: rotate(-90deg); }
 .quiet-turn .msg.assistant, .quiet-turn > [data-message-id] > .notice { margin-top: 8px; }
 
-.process.quiet { margin: 0; border: 0; }
+.process.quiet { margin: 0 0 0 -6px; border: 0; }
 .process.quiet > .process-head > .process-state { flex: 0 1 auto; }
 .process.quiet > .process-progress { padding: 0 6px 4px 24px; }
 .process.quiet > .process-body { margin: 2px 0 6px 11px; padding: 2px 0 2px 18px; border-top: 0; border-left: 1px solid var(--border); }
 /* The live line says what is happening. The model and the count of tokens wait for a look. */
 .process.quiet.live:not(.open) > .process-head:not(:hover, :focus-visible) > :is(.response-model-badges, .process-tokens) { display: none; }
+.conversation-turn:not(.quiet-turn) > .process.done { margin: 8px 0 6px -6px; }
+/* A finished turn: what it did, then the rest on hover, at a place already kept for it. */
+.process.done > .process-head > :is(.process-count, .process-errors) { order: 1; }
+.process.done > .process-head > :is(.process-state, .response-model-badges, .process-tokens) { order: 2; }
+.process.done:not(.open) > .process-head:not(:hover, :focus-visible) > :is(.process-state, .response-model-badges, .process-tokens) { visibility: hidden; }

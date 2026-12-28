@@ -484,7 +484,13 @@ Other routes:
 - `POST /v1/stt`: audio at most 25 MiB, allowlisted types mapped to a Mac-chosen extension, files in
   a 0700 directory removed in `finally`, fixed `execFile` arguments, `lang` in `fr, en, auto`, at most
   2 at once; text returned to the caller only, never logged. A local whisper server must require a
-  per-launch secret.
+  per-launch secret. The engine is `<Apex data>/dictation/bin/transcribe` when the user installed one,
+  else whisper.cpp in `<Apex data>/whisper`: a regular file inside its own folder, owned by the user (or
+  root), not writable by others, started with fixed arguments. `<Apex data>/dictation/dictionary.json` (the
+  user's words, read only, at most 512 KiB) corrects the text. Recordings a crash left behind are erased at
+  the next dictation. Since build 45 the iPhone sends every dictation recording when the Mac is connected, not
+  only after an on-device failure; Settings > Dictation limits it to those failures again. The recording goes to
+  the paired Mac only, over the same pinned and signed link as messages.
 - `POST /v1/push/register`: `{token, keyId, key}`: APNs token `^[0-9a-f]{64,200}$`, `keyId` 128 bits
   base64url, `key` exactly 32 bytes base64url; one registration per device. Re-registering the same
   `keyId` with the same key keeps its encryption count; the same `keyId` with another key is refused. `POST /v1/push/seen`: this device only.

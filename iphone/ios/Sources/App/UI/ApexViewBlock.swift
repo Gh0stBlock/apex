@@ -1,6 +1,7 @@
 // Rich views on the iPhone: an agent's ```apex-view HTML rendered live in a sandboxed WKWebView, as on
 // the Mac. No network (CSP), no storage (non-persistent data store), no navigation beyond the initial
-// load and no access to the app. Links become an explicit open button.
+// load and no access to the app. Links become an explicit open button. Supports Light/Dark appearance
+// override, stays mounted once revealed, and opens in a rotatable full-screen sheet for wide grids/charts.
 
 import SwiftUI
 import UIKit
@@ -29,22 +30,26 @@ import WebKit
 }
 
 struct ApexViewBlock: View {
+    @Environment(\.colorScheme) private var colorScheme
     let html: String
     var pending = false
     var deferred = false
+    var mountImmediately = false
     @State private var height: CGFloat
     @State private var error: String?
     @State private var showCode = false
     @State private var revealed = false
-    @State private var visible = false
+    @State private var mounted: Bool
+    @State private var expanded = false
     @State private var chartScript: String?
     @State private var link: URL?
 
     private var needsChart: Bool { ApexViewTemplate.usesChart(html) }
 
-    init(html: String, pending: Bool = false, deferred: Bool = false) {
-        self.html = html; self.pending = pending; self.deferred = deferred
+    init(html: String, pending: Bool = false, deferred: Bool = false, mountImmediately: Bool = false) {
+        self.html = html; self.pending = pending; self.deferred = deferred; self.mountImmediately = mountImmediately
         _height = State(initialValue: ApexViewResources.heights[html.hashValue] ?? 160)
+        _mounted = State(initialValue: mountImmediately)
         _chartScript = State(initialValue: ApexViewResources.cachedChart)
     }
 
@@ -55,7 +60,7 @@ struct ApexViewBlock: View {
                 .font(.footnote).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, alignment: .leading)
                 .padding(14).overlay(dashedBorder)
         } else if deferred && !revealed {
-            Button { revealed = true } label: {
+            Button { revealed = true; mounted = true } label: {
                 Label(L("Afficher la vue interactive", "Show interactive view"), systemImage: "play.rectangle")
                     .font(.footnote).foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 14)
@@ -68,41 +73,157 @@ struct ApexViewBlock: View {
                 Text(L("Vue trop volumineuse pour être affichée.", "View too large to display.")).font(.caption).foregroundStyle(Theme.muted)
             }
         } else {
-            VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
                 if showCode {
                     CodeBlock(language: ApexViewTemplate.language, text: html)
-                } else if visible && (!needsChart || chartScript != nil) {
-                    ApexWebView(html: html, chart: needsChart ? (chartScript ?? "") : "", height: $height, error: $error, link: $link)
-                        .frame(height: height).accessibilityLabel(L("Vue interactive", "Interactive view"))
+                } else if mounted && (!needsChart || chartScript != nil) {
+                    ApexWebView(
+                        html: html,
+                        chart: needsChart ? (chartScript ?? "") : "",
+                        colorScheme: colorScheme,
+                        scrollable: false,
+                        height: $height,
+                        error: $error,
+                        link: $link
+                    )
+                    .frame(height: height)
+                    .accessibilityLabel(L("Vue interactive", "Interactive view"))
+                    .accessibilityIdentifier("apex.view")
                 } else {
-                    Color.clear.frame(maxWidth: .infinity).frame(height: height)
-                        .overlay { if visible { ProgressView().controlSize(.small) } }
+                    Color.clear.frame(maxWidth: .infinity).frame(height: max(44, height))
+                        .overlay { if mounted { ProgressView().controlSize(.small) } }
                 }
-                HStack(spacing: 8) {
-                    if let error { Text(L("Erreur dans la vue : ", "Error in view: ") + error).font(.caption).foregroundStyle(Theme.warn).lineLimit(1) }
+                HStack(spacing: 10) {
+                    if let error {
+                        Text(L("Erreur dans la vue : ", "Error in view: ") + error)
+                            .font(.caption).foregroundStyle(Theme.warn).lineLimit(1)
+                    }
                     if let target = link {
                         Button(L("Ouvrir ", "Open ") + ApexViewTemplate.linkLabel(target) + " ↗") {
                             UIApplication.shared.open(target); link = nil
                         }
-                        .font(.caption).foregroundStyle(Theme.accentText).lineLimit(1).frame(minHeight: 44)
+                        .font(.caption.weight(.medium)).foregroundStyle(Theme.accentText).lineLimit(1)
+                        .padding(.vertical, 6)
                     }
                     Spacer(minLength: 0)
-                    Button(showCode ? L("Vue", "View") : L("Code", "Code")) { showCode.toggle() }
-                        .font(.caption).foregroundStyle(Theme.muted).frame(minWidth: 44, minHeight: 44)
+                    if !showCode {
+                        Button {
+                            Haptics.selection()
+                            expanded = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                Text(L("Agrandir", "Expand"))
+                            }
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 6).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("apex.view.expand")
+                        .accessibilityLabel(L("Agrandir la vue interactive", "Expand interactive view"))
+                    }
+                    Button {
+                        Haptics.selection()
+                        showCode.toggle()
+                    } label: {
+                        Text(showCode ? L("Vue", "View") : L("Code", "Code"))
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                            .padding(.horizontal, 6).padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("apex.view.code")
                 }
             }
-            .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
-            .task(id: visible) {
-                guard visible, needsChart, chartScript == nil else { return }
+            .onScrollVisibilityChange(threshold: 0.01) { if $0 { mounted = true } }
+            .task(id: mounted) {
+                guard mounted, needsChart, chartScript == nil else { return }
                 chartScript = await ApexViewResources.loadChart()
+            }
+            .fullScreenCover(isPresented: $expanded) {
+                ApexViewFullscreen(html: html, chart: needsChart ? (chartScript ?? "") : "", colorScheme: colorScheme)
+            }
+            .allowsMediaRotation(while: expanded)
+        }
+    }
+}
+
+/// Full-screen, rotatable viewer for rich interactive views (wide CSS grids, dashboards, tables, charts).
+private struct ApexViewFullscreen: View {
+    @Environment(\.dismiss) private var dismiss
+    let html: String
+    let chart: String
+    let colorScheme: ColorScheme
+    @State private var height: CGFloat = 400
+    @State private var error: String?
+    @State private var link: URL?
+    @State private var showCode = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if showCode {
+                    ScrollView {
+                        CodeBlock(language: ApexViewTemplate.language, text: html).padding(16)
+                    }
+                } else {
+                    ApexWebView(
+                        html: html,
+                        chart: chart,
+                        colorScheme: colorScheme,
+                        scrollable: true,
+                        height: $height,
+                        error: $error,
+                        link: $link
+                    )
+                    .padding(.horizontal, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if error != nil || link != nil {
+                    Divider()
+                    HStack(spacing: 10) {
+                        if let error {
+                            Text(L("Erreur : ", "Error: ") + error).font(.caption).foregroundStyle(Theme.warn).lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                        if let target = link {
+                            Button(L("Ouvrir ", "Open ") + ApexViewTemplate.linkLabel(target) + " ↗") {
+                                UIApplication.shared.open(target); link = nil
+                            }
+                            .font(.caption.weight(.semibold)).foregroundStyle(Theme.accentText)
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(Theme.sidebar)
+                }
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle(L("Vue interactive", "Interactive view"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(showCode ? L("Vue", "View") : L("Code", "Code")) { showCode.toggle() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("Fermer", "Close")) { dismiss() }
+                        .accessibilityIdentifier("apex.view.close")
+                }
             }
         }
     }
 }
 
 private struct ApexWebView: UIViewRepresentable {
-    let html: String; let chart: String
-    @Binding var height: CGFloat; @Binding var error: String?; @Binding var link: URL?
+    let html: String
+    let chart: String
+    let colorScheme: ColorScheme
+    let scrollable: Bool
+    @Binding var height: CGFloat
+    @Binding var error: String?
+    @Binding var link: URL?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -116,14 +237,21 @@ private struct ApexWebView: UIViewRepresentable {
         cfg.userContentController.add(WeakMessageHandler(context.coordinator), name: Coordinator.channel)
         let view = WKWebView(frame: .zero, configuration: cfg)
         view.isOpaque = false; view.backgroundColor = .clear; view.scrollView.backgroundColor = .clear
-        view.scrollView.isScrollEnabled = false; view.scrollView.bounces = false; view.allowsLinkPreview = false
+        view.scrollView.isScrollEnabled = scrollable
+        view.scrollView.bounces = scrollable
+        view.scrollView.alwaysBounceVertical = scrollable
+        view.allowsLinkPreview = false
+        view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light
         view.navigationDelegate = context.coordinator; view.uiDelegate = context.coordinator
-        context.coordinator.load(html, chart: chart, in: view)
+        context.coordinator.load(html, chart: chart, colorScheme: colorScheme, in: view)
         return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
-        context.coordinator.parent = self; context.coordinator.load(html, chart: chart, in: view)
+        context.coordinator.parent = self
+        let style: UIUserInterfaceStyle = colorScheme == .dark ? .dark : .light
+        if view.overrideUserInterfaceStyle != style { view.overrideUserInterfaceStyle = style }
+        context.coordinator.load(html, chart: chart, colorScheme: colorScheme, in: view)
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
@@ -137,14 +265,15 @@ private struct ApexWebView: UIViewRepresentable {
         private var loaded: String?
         private var loadedHash: Int?
         private var loadedLength: Int?
+        private var loadedScheme: ColorScheme?
         private var awaitingInitialLoad = false
 
         init(_ parent: ApexWebView) { self.parent = parent }
 
-        func load(_ html: String, chart: String, in view: WKWebView) {
+        func load(_ html: String, chart: String, colorScheme: ColorScheme, in view: WKWebView) {
             let len = html.utf8.count, h = html.hashValue
-            if loadedLength == len, loadedHash == h, html == loaded { return }
-            loaded = html; loadedHash = h; loadedLength = len; awaitingInitialLoad = true
+            if loadedLength == len, loadedHash == h, loadedScheme == colorScheme, html == loaded { return }
+            loaded = html; loadedHash = h; loadedLength = len; loadedScheme = colorScheme; awaitingInitialLoad = true
             view.loadHTMLString(ApexViewTemplate.document(html, chart: chart), baseURL: nil)
         }
 

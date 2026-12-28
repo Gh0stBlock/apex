@@ -1,4 +1,5 @@
 import { memo, useEffect, useState, type ReactNode } from 'react'
+import { withoutRoutineReceipt } from '../../../shared/localRoutines'
 import type { ReceiptEngine } from '../../../shared/pendingMessages'
 import type { ConversationTurn } from '../../../shared/process'
 import { isTraffic, sentMessage } from '../../../shared/traffic'
@@ -215,27 +216,28 @@ export const ItemView = memo(function ItemView({ item, work, engine, onCheckDeli
         <div className="msg user">
           <div className={`bubble${message?.kind === 'long' ? ' bubble-has-long' : ''}`}>
             {attached}
-            {item.resumeRequest
-              ? t(item.delivery === 'sent' ? 'Reprise confirmée par Google' : 'Reprise demandée', item.delivery === 'sent' ? 'Google confirmed the restart' : 'Resume requested')
-              : message && <UserMessageContent key={item.id} parsed={message} searchHighlight={searchHighlight} onInspect={onInspect} />}
+            {message && <UserMessageContent key={item.id} parsed={message} searchHighlight={searchHighlight} onInspect={onInspect} />}
             {delivery}
           </div>
         </div>
       )
     }
-    case 'text':
+    case 'text': {
+      const text = withoutRoutineReceipt(item.text)
+      if (!text.trim() && item.text.trim()) return <div className="notice info">{t('Routine terminée', 'Routine done')}</div>
       return (
         <div className="msg assistant">
-          <Markdown text={item.text} />
+          <Markdown text={text} />
           {item.phase !== 'progress' && (
             <button type="button" className="message-copy" title={t('Copier la réponse', 'Copy response')} aria-label={t('Copier la réponse', 'Copy response')}
-              onClick={() => void navigator.clipboard.writeText(item.text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500) }).catch(() => toast(t('Copie impossible.', 'Could not copy.')))}>
+              onClick={() => void navigator.clipboard.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500) }).catch(() => toast(t('Copie impossible.', 'Could not copy.')))}>
               {copied ? <IconCheck width={13} height={13} /> : <IconCopy width={13} height={13} />}
               <span>{t(copied ? 'Copié' : 'Copier', copied ? 'Copied' : 'Copy')}</span>
             </button>
           )}
         </div>
       )
+    }
     case 'thinking': return <Thinking text={item.text} />
     case 'tool': return <ToolRow item={item} />
     case 'notice':

@@ -1,7 +1,9 @@
 // Dictation. On the iPhone first: iOS 26's on-device speech model (SpeechAnalyzer) transcribes live.
-// If that model is unavailable or fails, a temporary AAC recovery recording is transcribed on the Mac
-// by whisper. Successful local transcription sends no audio. Calls pause capture; leaving the composer
-// or backgrounding retains recoverable audio in its protected draft.
+// The AAC recording then goes to the user's own Mac, whose engine and dictionary write names and technical
+// words better; the iPhone's text stays on screen meanwhile and is kept when the Mac is away, slow or worse
+// (Settings > Dictation turns this off). If the local model is unavailable or fails, the Mac transcribes alone,
+// whatever that setting. Calls pause capture; leaving the composer or backgrounding retains
+// recoverable audio in its protected draft.
 
 import AVFoundation
 import Observation
@@ -186,6 +188,9 @@ final class Dictation {
     private var runID = UUID()
     private var starting: Task<Void, Never>?
     private var finishing: Task<String?, Never>?
+    /// The Mac is improving a text that can already be used.
+    var refining = false
+    private var stopRefining: (() -> Void)?
 
     func start(store: AppStore) {
         guard state == .idle, store.canAskFaceID, !store.locked else { return }
@@ -332,6 +337,7 @@ final class Dictation {
 
     func cancel() {
         runID = UUID(); starting?.cancel(); starting = nil; finishing?.cancel(); finishing = nil
+        stopRefining?(); stopRefining = nil; refining = false
         teardown()
         if let t = live { live = nil; t.cancelCapture(); Task { await t.cancel() } }
         try? FileManager.default.removeItem(at: url)
@@ -372,6 +378,26 @@ final class Dictation {
         return await runFinishing { await self.finishRecording(id: $0) }
     }
 
+    private func refined(_ local: String, audio: Data?, id: UUID) async -> String {
+        guard let audio, let store, AppStore.refinesDictation, store.online else { return local }
+        let limit = DictationRefinement.budget(seconds: seconds)
+        liveText = local; refining = true
+        // Whichever comes first: the Mac's text, the time limit, "Use this text" or a cancelled dictation.
+        let (answers, wait) = AsyncStream<String?>.makeStream()
+        let request = Task { wait.yield(await store.refineTranscription(audio, within: limit)); wait.finish() }
+        let deadline = Task { try? await Task.sleep(for: .seconds(limit)); wait.finish() }
+        let stop = { request.cancel(); deadline.cancel(); wait.finish() }
+        stopRefining = stop
+        var mac: String?
+        for await answer in answers { mac = answer; break }
+        stop()
+        if id == runID { stopRefining = nil; refining = false }
+        return DictationRefinement.best(local: local, mac: mac)
+    }
+
+    /// "Use this text": stop waiting for the Mac.
+    func keepLocalText() { stopRefining?() }
+
     private func finishRecording(id: UUID) async -> String? {
         guard id == runID, !Task.isCancelled else { return nil }
         if let t = live {
@@ -381,10 +407,16 @@ final class Dictation {
             guard id == runID else { return nil }
             live = nil; liveText = ""
             store?.note("dictation local frames \(result.frames), text \(result.text.isEmpty ? "empty" : "present"), failed \(result.failed)")
-            if !result.failed, !result.text.isEmpty { pending = nil; state = .idle; Haptics.success(); return result.text }
+            if !result.failed, !result.text.isEmpty {
+                let text = await refined(result.text, audio: result.audio, id: id)
+                guard id == runID else { return nil }
+                liveText = ""; pending = nil; state = .idle; Haptics.success(); return text
+            }
             if let audio = result.audio, let store {
                 onDevice = false; store.note("dictation fallback to Mac, audio bytes \(audio.count)")
-                return await transcribeOnMac(audio, store: store, id: id)
+                let text = await transcribeOnMac(audio, store: store, id: id)
+                // The Mac heard nothing: what the iPhone caught before it failed is still worth keeping.
+                return text ?? (id == runID && state == .idle && !result.text.isEmpty ? result.text : nil)
             }
             state = .idle
             if !result.text.isEmpty { return result.text }
@@ -419,7 +451,7 @@ struct DictationBar: View {
                     Text(L("Audio gardé dans ce brouillon.", "Audio kept in this draft.")).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2)
                 case .transcribing:
                     ProgressView().controlSize(.small)
-                    Text(dictation.onDevice ? L("Finalisation sur l’iPhone…", "Finishing on the iPhone…") : L("Transcription sur le Mac…", "Transcribing on the Mac…")).font(.footnote).foregroundStyle(Theme.muted)
+                    Text(dictation.refining ? L("Relecture par ton Mac…", "Your Mac is improving it…") : dictation.onDevice ? L("Finalisation sur l’iPhone…", "Finishing on the iPhone…") : L("Transcription sur le Mac…", "Transcribing on the Mac…")).font(.footnote).foregroundStyle(Theme.muted).lineLimit(1).layoutPriority(1)
                 case .preparing:
                     ProgressView().controlSize(.small)
                     Text(L("Préparation du micro et de la dictée…", "Preparing the microphone and dictation…")).font(.footnote).foregroundStyle(Theme.muted).lineLimit(2)
@@ -435,14 +467,16 @@ struct DictationBar: View {
                 }
                 Spacer()
                 Button {
+                    if dictation.refining { dictation.keepLocalText(); return }
                     Task { done(dictation.state == .failed || dictation.state == .retained ? await dictation.retry(store: store) : await dictation.finish()) }
                 } label: {
-                    Text(dictation.state == .retained ? L("Transcrire", "Transcribe") : dictation.state == .failed ? L("Réessayer", "Retry") : L("Terminer", "Done"))
-                        .font(.footnote.weight(.semibold)).frame(minHeight: 44)
+                    Text(dictation.refining ? L("Garder ce texte", "Use this text") : dictation.state == .retained ? L("Transcrire", "Transcribe") : dictation.state == .failed ? L("Réessayer", "Retry") : L("Terminer", "Done"))
+                        .font(.footnote.weight(.semibold)).lineLimit(1).fixedSize().frame(minHeight: 44)
                 }
-                .disabled(dictation.state == .transcribing || dictation.state == .preparing)
+                .disabled(!dictation.refining && (dictation.state == .transcribing || dictation.state == .preparing))
+                .accessibilityIdentifier("dictation.done")
             }
-            if dictation.onDevice, !dictation.liveText.isEmpty {
+            if dictation.onDevice || dictation.refining, !dictation.liveText.isEmpty {
                 Text(dictation.liveText).font(.body).foregroundStyle(Theme.text).lineLimit(4).truncationMode(.head)
                     .frame(maxWidth: .infinity, alignment: .leading).contentTransition(.opacity)
                     .animation(.easeOut(duration: 0.12), value: dictation.liveText)

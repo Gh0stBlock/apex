@@ -104,8 +104,8 @@ struct Checks {
         let blocks = Markdown.parse("## Résumé\n\n- un\n- deux\n  suite\n\n1. premier\n2. second\n\n```ts\nconst a = 1\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n> cité\n\n---\nTexte **gras** et <script>alert(1)</script>")
         check(blocks.first == .heading(level: 2, text: "Résumé"), "md heading")
         check(blocks.contains(.code(language: "ts", text: "const a = 1")), "md code")
-        check(blocks.contains(.table(header: ["A", "B"], rows: [["1", "2"]])), "md table")
-        check(blocks.contains(.quote("cité")), "md quote")
+        check(blocks.contains(.table(header: ["A", "B"], alignments: [.leading, .leading], rows: [["1", "2"]])), "md table")
+        check(blocks.contains(.quote(blocks: [.paragraph("cité")])), "md quote")
         check(blocks.contains(.rule), "md rule")
         if case .list(false, let items) = blocks[1] { check(items.map(\.text) == ["un", "deux\nsuite"], "md list continuation") } else { check(false, "md list") }
         if case .paragraph(let p) = blocks.last { check(p.contains("<script>"), "md keeps html as text") } else { check(false, "md paragraph") }
@@ -121,7 +121,7 @@ struct Checks {
 
         conversationChecks(); outboxAuditChecks(); draftChoiceChecks(); organizingChecks(); modelNameChecks()
         loadOwnershipChecks(); sidebarChecks(); groupingChecks(); dictationAudioChecks(); drawerPanChecks()
-        drawerPresentationChecks(); storageChecks(); mediaChecks(); richViewChecks(); streamReliabilityChecks()
+        drawerPresentationChecks(); storageChecks(); mediaChecks(); richViewChecks(); streamReliabilityChecks(); trafficAndLayoutChecks()
 
         print("\(passed) passed, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
@@ -1029,5 +1029,138 @@ struct Checks {
         var completed = false
         delegate.attachStreamHandlers(5, onData: { captured.append($0) }, onComplete: { _ in completed = true })
         check(completed && String(data: captured, encoding: .utf8) == "{\"error\":\"epoch\"}", "stream: fast 401 preserves body before attachStreamHandlers")
+    }
+
+    @MainActor static func trafficAndLayoutChecks() {
+        // Conversation links
+        check(ConversationLinks.id(from: "apex://conversation/conv-42") == "conv-42", "conversation link parses valid id")
+        check(ConversationLinks.id(from: "apex://conversation/bad?send=true") == nil && ConversationLinks.id(from: "apex://conversation/..") == nil, "conversation link rejects malformed or traversal ids")
+        let refs = ConversationLinks.references(in: "Voir apex://conversation/demo-1, puis apex://conversation/demo-2.")
+        check(refs.map(\.id) == ["demo-1", "demo-2"], "bare conversation links keep trailing punctuation outside")
+
+        // UserMessage parsing (cold/empty + conversation + Agent Chat + routine + long plain + [ATTENTION])
+        check(UserMessage.parse("") == .plain(body: "", lineCount: 0), "user message cold empty case stays plain")
+        let rawConv = "[Message from Apex conversation: Route Planner · Audit]\nSource: apex://conversation/conv-42\n\nAUDIT_DONE\n\nZero blockers found."
+        if case .traffic(let msg) = UserMessage.parse(rawConv) {
+            check(msg.kind == .conversation && msg.title == "Route Planner · Audit" && msg.sourceId == "conv-42" && !msg.attention && msg.preview == "AUDIT_DONE · Zero blockers found.", "inter-conversation message parses title, source and combined preview")
+        } else { check(false, "inter-conversation message parses as traffic") }
+
+        let attn = UserMessage.parse("[Message from Apex conversation: Worker]\n\nChecked.\n[ATTENTION] Needs your approval.")
+        check(attn.traffic?.attention == true, "leading [ATTENTION] line flags attention")
+        let noAttn = UserMessage.parse("[Message from Apex conversation: Worker]\n\nMention [ATTENTION] inline only.")
+        check(noAttn.traffic?.attention == false, "inline [ATTENTION] mention does not flag attention")
+
+        let chatWake = UserMessage.parse("[Agent Chat · org/room#1]\nNew message(s) in https://github.com/org/room/issues/1:\n\nAlex:\nShip today?")
+        check(chatWake.traffic?.kind == .agentChat && chatWake.traffic?.preview == "Alex: · Ship today?", "Agent Chat wake skips boilerplate in preview")
+
+        let frRoutine = UserMessage.parse("[Routine Apex : Tri du matin]\nPrévue le 26/12/2026.\n\nVérifie les alertes.")
+        let enRoutine = UserMessage.parse("[Apex routine: Morning check]\nDue 26/12/2026.\n\nCheck inbox.")
+        check(frRoutine.traffic?.kind == .routine && frRoutine.traffic?.title == "Tri du matin" && frRoutine.traffic?.preview == "Vérifie les alertes.", "French routine strips due line from preview")
+        check(enRoutine.traffic?.kind == .routine && enRoutine.traffic?.title == "Morning check" && enRoutine.traffic?.preview == "Check inbox.", "English routine strips due line from preview")
+
+        let manyLines = (1...UserMessage.plainCollapseLines).map { "Line \($0)" }.joined(separator: "\n")
+        if case .long(_, _, let lines) = UserMessage.parse(manyLines) { check(lines == UserMessage.plainCollapseLines, "long pasted prompt collapses by line count") }
+        else { check(false, "long pasted prompt collapses") }
+        check(UserMessage.parse(String(repeating: "a", count: UserMessage.plainCollapseChars - 1)) == .plain(body: String(repeating: "a", count: UserMessage.plainCollapseChars - 1), lineCount: 1), "prompt below char threshold stays plain")
+
+        // What Apex or an agent wrote in the user's place (same cases as test/userMessage.test.ts on the Mac)
+        let resumePrompt = "Continue the unfinished task in this conversation from its latest interruption, using this conversation history. First check the current state."
+        let resumed = UserMessage.parse(resumePrompt).traffic
+        check(resumed?.kind == .resume && resumed?.reason == .interrupted && resumed?.preview == "" && resumed?.title == "" && resumed?.body == resumePrompt, "resume prompt is quiet, with its text kept")
+        let quota = UserMessage.parse("[Scheduled quota resume]\nSource: apex://conversation/lead\n\n\(resumePrompt)").traffic
+        check(quota?.reason == .quota && quota?.sourceId == "lead" && quota?.preview == "", "quota resume names its source")
+        let launch = UserMessage.parse("[Apex relaunch: sent automatically when Apex opened]\nCheck the night run.\n[ATTENTION] rules apply.").traffic
+        check(launch?.reason == .launch && launch?.preview == "Check the night run. · [ATTENTION] rules apply." && launch?.attention == false, "custom relaunch prompt is quiet without a false attention")
+        let mission = UserMessage.parse("You are the reviewer.\n\nRead the form.\n\nApex delegated work: focus on this assigned task. Use an isolated worktree.").traffic
+        check(mission?.kind == .mission && mission?.body == "You are the reviewer.\n\nRead the form.", "mission shows the task without what Apex adds")
+        let peer = UserMessage.parse("<cross-session-message from=\"uds:/tmp/a.sock\" from-name=\"Night watch &amp; checks\">\n[ATTENTION] The deposit needs you.\n</cross-session-message>").traffic
+        check(peer?.kind == .conversation && peer?.title == "Night watch & checks" && peer?.attention == true, "message from another session of the engine keeps its request for attention")
+        check(UserMessage.parse(["a", "b", "c"].map { "[Message from Apex conversation: \($0)]\nSource: apex://conversation/\($0)\n\nDone." }.joined(separator: "\n\n")).traffic?.title == "a +2", "messages delivered together are counted")
+        check(UserMessage.parse("This is a handover in the same Relais conversation from Claude. Continue").traffic?.kind == .context, "carried context is quiet")
+        check(UserMessage.parse("The login for example.com is saved in the vault (\"Work (main)\"). Sign in and continue.").traffic?.reason == .login && UserMessage.parse("L’identifiant pour example.com est enregistré dans le coffre (« Work »). Connecte-toi et continue.").traffic?.reason == .login, "saved login follow-up is quiet")
+        check(UserMessage.traffic(ChatItem(id: "i", kind: "user", text: resumePrompt, images: 1)) == nil, "a message with images keeps the bubble that draws them")
+        check(!["Continue the unfinished task", "Apex delegated work: focus on this assigned task.", "Look: [Scheduled quota resume]", "[Apex relaunch bug]\nWhy does this happen?", "Explain this.\n\nApex delegated work: focus on this assigned task.\nWhat does it mean?"].contains { UserMessage.parse($0).isTraffic }, "typed messages are never taken for technical ones")
+        check(UserMessage.withoutRoutineReceipt("Two alerts sorted.\n\nROUTINE OK abc123") == "Two alerts sorted." && UserMessage.withoutRoutineReceipt("ROUTINE OK abc123").isEmpty && UserMessage.withoutRoutineReceipt("ROUTINE KO abc123: no data") == "ROUTINE KO abc123: no data" && UserMessage.withoutRoutineReceipt("ROUTINE OK abc123: [ATTENTION] Approve?") == "ROUTINE OK abc123: [ATTENTION] Approve?", "routine receipt hidden, failure kept")
+        func retry(_ id: String) -> ChatItem { ChatItem(id: id, kind: "notice", text: "\(Turn.retryNotice) : 529 Overloaded", tone: "warn") }
+        func shown(_ items: [ChatItem], working: Bool) -> [String] { Turn.build([ChatItem(id: "u", kind: "user", text: "Go")] + items, working: working)[0].messages.map(\.id) }
+        check(shown([retry("r1"), retry("r2")], working: true) == ["r2"] && shown([retry("r1"), ChatItem(id: "t", kind: "tool", name: "Read", done: true)], working: true).isEmpty && shown([retry("r1"), ChatItem(id: "t", kind: "tool", name: "Read", done: true)], working: false) == ["r1"], "a retry stays in sight only while nothing has followed it")
+
+        // Traffic runs + Turn.build promotion of incoming conversation notices
+        func mail(_ from: String, _ body: String = "Done.") -> String {
+            "[Message from Apex conversation: \(from)]\nSource: apex://conversation/\(from.lowercased())\n\n\(body)"
+        }
+        let turns = Turn.build([
+            ChatItem(id: "a", kind: "user", text: mail("One")),
+            ChatItem(id: "a1", kind: "tool", name: "Read", isError: false, done: true),
+            ChatItem(id: "a2", kind: "tool", name: "Bash", isError: true, done: true),
+            ChatItem(id: "b", kind: "user", text: mail("Two")),
+            ChatItem(id: "b1", kind: "tool", name: "Edit", isError: false, done: true),
+            ChatItem(id: "r1", kind: "text", text: "Visible answer", phase: "final"),
+            ChatItem(id: "c", kind: "user", text: mail("Three")),
+            ChatItem(id: "d", kind: "user", text: mail("Four", "[ATTENTION] Please confirm")),
+            ChatItem(id: "e", kind: "user", text: mail("Five")),
+            ChatItem(id: "n1", kind: "notice", text: mail("Six"), tone: "info"),
+            ChatItem(id: "n2", kind: "notice", text: mail("Seven"), tone: "info")
+        ], working: false)
+        let runs = Traffic.runs(turns)
+        check(runs["a"]?.ids == ["a", "b"] && runs["a"]?.actions == 3 && runs["a"]?.errors == 1 && runs["a"]?.relayed == true, "consecutive quiet turns fold into one run with summed actions and errors")
+        check(runs["c"] == nil && runs["d"] == nil, "single turn before [ATTENTION] and [ATTENTION] itself never fold")
+        check(runs["e"]?.ids == ["e", "n1", "n2"] && runs["n1"] == runs["e"], "incoming info notices from other conversations promote into turns and join traffic runs")
+        check(Traffic.runs([]).isEmpty, "traffic runs empty cold case")
+
+        // Upgraded Markdown: 4-backtick apex-view, GFM tables (alignments, escaped/code pipes, no outer pipes), task lists, callouts, depth cap, bare conversation links
+        let richMd = """
+        ````apex-view
+        <div>```nested```</div>
+        ````
+
+        Name | Score | Formula
+        :--- | :---: | ---:
+        Alpha | 95 | `a | b`
+        Beta \\| 2 | 100
+
+        - [x] Done task
+          - Nested child
+        - [ ] Open task
+
+        > [!WARNING]
+        > Check **carefully**.
+
+        """ + String(repeating: "<details><summary>D</summary>\n", count: 22) + "Deep\n" + String(repeating: "</details>\n", count: 22) + "After"
+        let parsedRich = Markdown.parse(richMd)
+        check(parsedRich.contains(.view(html: "<div>```nested```</div>", closed: true)), "4-backtick apex-view fence preserves inner triple backticks")
+        check(parsedRich.contains(.table(header: ["Name", "Score", "Formula"], alignments: [.leading, .center, .trailing], rows: [["Alpha", "95", "`a | b`"], ["Beta | 2", "100", ""]])), "GFM table supports pipe-less edges, alignments, escaped/code pipes and normalized column counts")
+        if let listBlock = parsedRich.first(where: { if case .list = $0 { return true }; return false }),
+           case .list(false, let listItems) = listBlock {
+            check(listItems.count == 3 && listItems[0].task == true && listItems[1].indent == 1 && listItems[2].task == false, "Markdown parses GFM task lists and normalized nested indents")
+        } else { check(false, "Markdown list block parsed") }
+        check(parsedRich.contains(.callout(kind: .warning, blocks: [.paragraph("Check **carefully**.")])), "Markdown parses GitHub alert callout blocks")
+        func detailsDepth(_ blocks: [MDBlock]) -> Int {
+            blocks.map { block in
+                if case .details(_, _, let inner) = block { return 1 + detailsDepth(inner) }
+                return 0
+            }.max() ?? 0
+        }
+        check(detailsDepth(parsedRich) == Markdown.maxDetailsDepth && parsedRich.last == .paragraph("After"), "details nesting caps at 16 without losing trailing content")
+        let inlineConv = Markdown.inline("Open apex://conversation/demo-1 and keep `apex://conversation/demo-2` literal.")
+        let linkedUrls = inlineConv.runs.compactMap { $0.link?.absoluteString }
+        check(linkedUrls == ["apex://conversation/demo-1"], "Markdown.inline linkifies bare conversation URLs outside inline code")
+
+        // Dictation: the Mac's better text replaces the iPhone's, never a worse or missing one.
+        check(DictationRefinement.best(local: "merge la poule request", mac: " Merge la pull request. ") == "Merge la pull request.", "the Mac's transcript wins when it is complete")
+        check(DictationRefinement.best(local: "bonjour", mac: nil) == "bonjour" && DictationRefinement.best(local: "bonjour", mac: " \n") == "bonjour", "no Mac answer keeps the iPhone's transcript")
+        check(DictationRefinement.best(local: "ajoute un bouton et corrige la page", mac: "Et puis,") == "ajoute un bouton et corrige la page", "a truncated or invented Mac transcript is refused")
+        check(DictationRefinement.budget(seconds: -1) == 4 && DictationRefinement.budget(seconds: 40) < 9 && DictationRefinement.budget(seconds: 600) == 25, "the wait for the Mac is bounded")
+
+        // Upgraded Media hints, rate-limit backoff, and 2-column image grid grouping
+        check(MediaHints.containsReference("Exported ~/Claude/out/clip.mp4."), "MediaHints catches trailing sentence punctuation after video path")
+        check(MediaHints.containsExplicitLink("![Shot](./shot.png)") && !MediaHints.containsExplicitLink("[Web](https://example.com/a.mp4)"), "MediaHints distinguishes explicit local media links from external URLs")
+        check(MediaTransfer.retryDelayNanoseconds(attempt: 0) < MediaTransfer.retryDelayNanoseconds(attempt: 4) && MediaTransfer.retryDelayNanoseconds(attempt: 7) == 2_000_000_000, "MediaTransfer backoff grows monotonically for 429 retries")
+        let img1 = ConversationMedia(id: Data(repeating: 1, count: 16).base64URL, name: "a.png", kind: .image, mediaType: "image/png", size: 100, width: 400, height: 300, available: true)
+        let img2 = ConversationMedia(id: Data(repeating: 2, count: 16).base64URL, name: "b.png", kind: .image, mediaType: "image/png", size: 100, width: 400, height: 300, available: true)
+        let vid1 = ConversationMedia(id: Data(repeating: 3, count: 16).base64URL, name: "v.mp4", kind: .video, mediaType: "video/mp4", size: 100, available: true)
+        let img3 = ConversationMedia(id: Data(repeating: 4, count: 16).base64URL, name: "c.png", kind: .image, mediaType: "image/png", size: 100, width: 400, height: 300, available: true)
+        check(MediaGallerySection.group([]).isEmpty, "MediaGallerySection empty cold case")
+        check(MediaGallerySection.group([img1, img2, vid1, img3]) == [.imageGrid([img1, img2]), .single(vid1), .single(img3)], "MediaGallerySection groups 2+ consecutive images into a grid and keeps single images and videos full-width")
     }
 }

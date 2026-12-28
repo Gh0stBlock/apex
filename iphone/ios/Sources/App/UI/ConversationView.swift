@@ -82,6 +82,7 @@ struct ConversationView: View {
     @State private var fundingMessage: String?
     @State private var findQuery = ""
     @State private var findIndex = 0
+    @State private var openedTraffic: Set<String> = []
     @FocusState private var findFocused: Bool
 
     private var summary: Summary? { store.summary(model.id) }
@@ -115,13 +116,15 @@ struct ConversationView: View {
         let labels = modelLabelsByEngine
         let matches = showFind ? findMatches : []
         let turns = model.turns, first = TurnWindow.start(turns.map(\.id), anchor: windowAnchor)
+        let visibleTurns = Array(turns[first...])
+        let trafficRuns = Traffic.runs(visibleTurns)
         let activeMatchId = (!matches.isEmpty && findIndex < matches.count) ? matches[findIndex] : matches.first
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
                 if showFind { findBar(matches: matches, proxy: proxy) }
                 ZStack(alignment: .bottomTrailing) {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 10) {
                             if first > 0 || model.cursor != nil {
                                 Button {
                                     if revealLoaded() { return }
@@ -153,10 +156,18 @@ struct ConversationView: View {
                                     ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                                 }
                             }
-                            ForEach(turns[first...]) { turn in
-                                TurnRow(turn: turn, model: model, provider: provider, summaryStatus: summaryStatus,
-                                        modelLabel: label(for: turn.engineModel, in: labels), conversationId: model.id,
-                                        highlighted: activeMatchId == turn.id).id(turn.id)
+                            ForEach(visibleTurns) { turn in
+                                let tState = trafficState(for: turn, runs: trafficRuns, activeMatchId: activeMatchId)
+                                if !tState.isEmpty {
+                                    TurnRow(turn: turn, model: model, provider: provider, summaryStatus: summaryStatus,
+                                            modelLabel: label(for: turn.engineModel, in: labels), conversationId: model.id,
+                                            highlighted: activeMatchId == turn.id, traffic: tState,
+                                            onToggleRun: { toggleTrafficRun($0) },
+                                            onToggleLine: { id, msg, open in setTrafficLine(id, message: msg, open: open) },
+                                            onToggleProcess: { open in setTrafficKey("process:\(turn.id)", open: open) })
+                                        .padding(.top, tState.quiet ? 0 : 4)
+                                        .id(turn.id)
+                                }
                             }
                             ForEach(model.outgoing) { OutgoingBubble(out: $0, conversationId: model.id) }
                             ActiveDraftFooter(model: model)
@@ -371,6 +382,103 @@ struct ConversationView: View {
         return true
     }
 
+    private func isRunOpen(_ run: TrafficRun) -> Bool {
+        run.ids.contains { openedTraffic.contains("run:\($0)") }
+    }
+
+    private func toggleTrafficRun(_ run: TrafficRun) {
+        atBottom = false; model.followsLatest = false
+        let open = !isRunOpen(run)
+        withAnimation(.snappy(duration: 0.2)) {
+            if open { openedTraffic.insert("run:\(run.ids[0])") }
+            else { for id in run.ids { openedTraffic.remove("run:\(id)") } }
+        }
+    }
+
+    private func setTrafficKey(_ key: String, open: Bool) {
+        if open { atBottom = false; model.followsLatest = false; openedTraffic.insert(key) }
+        else { openedTraffic.remove(key) }
+    }
+
+    private func isTrafficLineOpen(_ id: String, message: TrafficMessage) -> Bool {
+        if openedTraffic.contains("closed:\(id)") { return false }
+        if openedTraffic.contains(id) { return true }
+        return message.attention
+    }
+
+    private func setTrafficLine(_ id: String, message: TrafficMessage, open: Bool) {
+        if open { atBottom = false; model.followsLatest = false }
+        withAnimation(.snappy(duration: 0.2)) {
+            if open {
+                openedTraffic.insert(id)
+                openedTraffic.remove("closed:\(id)")
+            } else {
+                openedTraffic.remove(id)
+                if message.attention { openedTraffic.insert("closed:\(id)") }
+            }
+        }
+    }
+
+    private func trafficState(for turn: Turn, runs: [String: TrafficRun], activeMatchId: String?) -> TurnTrafficState {
+        let userTraffic = UserMessage.traffic(turn.user)
+        let quiet = userTraffic != nil
+        let highlight = activeMatchId == turn.id
+        let processKey = "process:\(turn.id)"
+        let turnLineOpen = userTraffic.map { isTrafficLineOpen(turn.id, message: $0) } ?? false
+        let showProcess = !quiet || turn.active || turnLineOpen || openedTraffic.contains(processKey) || highlight
+        let turnRun = runs[turn.id]
+        let turnInRun = turnRun != nil
+        let turnRunOpen = turnRun.map(isRunOpen) ?? false
+        let startsTurnRun = turnRun?.ids.first == turn.id
+        let turnFolded = quiet && !showProcess && turnInRun && !turnRunOpen && !openedTraffic.contains(turn.id) && !highlight
+
+        var messageRuns: [String: TrafficRun] = [:]
+        var messageRunOpen: Set<String> = []
+        var messageInRun: Set<String> = []
+        var messageFolded: Set<String> = []
+        var messageLineOpen: Set<String> = []
+        var hasVisibleMessage = false
+
+        for item in turn.messages {
+            if let run = runs[item.id] {
+                messageInRun.insert(item.id)
+                let open = isRunOpen(run)
+                if run.ids.first == item.id {
+                    messageRuns[item.id] = run
+                    if open { messageRunOpen.insert(item.id) }
+                    hasVisibleMessage = true
+                }
+                if !open && !openedTraffic.contains(item.id) && !highlight {
+                    messageFolded.insert(item.id)
+                } else {
+                    hasVisibleMessage = true
+                }
+            } else {
+                hasVisibleMessage = true
+            }
+            if let noteTraffic = UserMessage.traffic(item), isTrafficLineOpen(item.id, message: noteTraffic) {
+                messageLineOpen.insert(item.id)
+            }
+        }
+
+        let isEmpty = turnFolded && !startsTurnRun && !hasVisibleMessage
+        return TurnTrafficState(
+            quiet: quiet,
+            startsTurnRun: startsTurnRun ? turnRun : nil,
+            turnRunOpen: turnRunOpen,
+            turnInRun: turnInRun,
+            turnFolded: turnFolded,
+            turnLineOpen: turnLineOpen,
+            showProcess: showProcess,
+            messageRuns: messageRuns,
+            messageRunOpen: messageRunOpen,
+            messageInRun: messageInRun,
+            messageFolded: messageFolded,
+            messageLineOpen: messageLineOpen,
+            isEmpty: isEmpty
+        )
+    }
+
     @ViewBuilder private func monoField(_ label: String, _ value: String) -> some View {
         Text(label).font(.caption).foregroundStyle(Theme.muted)
         Text(value).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
@@ -411,17 +519,37 @@ struct ConversationView: View {
     }
 }
 
+private struct TurnTrafficState: Equatable {
+    var quiet = false
+    var startsTurnRun: TrafficRun? = nil
+    var turnRunOpen = false
+    var turnInRun = false
+    var turnFolded = false
+    var turnLineOpen = false
+    var showProcess = true
+    var messageRuns: [String: TrafficRun] = [:]
+    var messageRunOpen: Set<String> = []
+    var messageInRun: Set<String> = []
+    var messageFolded: Set<String> = []
+    var messageLineOpen: Set<String> = []
+    var isEmpty = false
+}
+
 /// Observes live draft/thinking exclusively for the currently streaming turn so finished turns skip 4 Hz re-renders.
 /// One view type for every turn. A finishing turn used to switch from a live view to a cached one under
 /// the same id, and the lazy stack kept drawing the old live row: "Working…" with no final answer and a
 /// stale height, until it was scrolled out and back. Only the active turn reads live draft/thinking.
 private struct TurnRow: View {
     let turn: Turn; let model: ConversationModel; let provider: String; let summaryStatus: String
-    let modelLabel: String?; let conversationId: String; let highlighted: Bool
+    let modelLabel: String?; let conversationId: String; let highlighted: Bool; let traffic: TurnTrafficState
+    let onToggleRun: (TrafficRun) -> Void
+    let onToggleLine: (String, TrafficMessage, Bool) -> Void
+    let onToggleProcess: (Bool) -> Void
 
     var body: some View {
         TurnView(turn: turn, thinking: turn.active && model.thinking, draft: turn.active ? model.draft : nil, provider: provider,
-                 summaryStatus: summaryStatus, modelLabel: modelLabel, conversationId: conversationId, highlighted: highlighted).equatable()
+                 summaryStatus: summaryStatus, modelLabel: modelLabel, conversationId: conversationId, highlighted: highlighted,
+                 traffic: traffic, onToggleRun: onToggleRun, onToggleLine: onToggleLine, onToggleProcess: onToggleProcess).equatable()
     }
 }
 
@@ -437,34 +565,78 @@ private struct ActiveDraftFooter: View {
 private struct TurnView: View, Equatable {
     let turn: Turn; var thinking = false; var draft: String? = nil; let provider: String
     let summaryStatus: String; let modelLabel: String?; let conversationId: String; var highlighted = false
+    let traffic: TurnTrafficState
+    let onToggleRun: (TrafficRun) -> Void
+    let onToggleLine: (String, TrafficMessage, Bool) -> Void
+    let onToggleProcess: (Bool) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.turn == rhs.turn && lhs.thinking == rhs.thinking && lhs.draft == rhs.draft && lhs.provider == rhs.provider &&
-            lhs.summaryStatus == rhs.summaryStatus && lhs.modelLabel == rhs.modelLabel && lhs.conversationId == rhs.conversationId && lhs.highlighted == rhs.highlighted
+            lhs.summaryStatus == rhs.summaryStatus && lhs.modelLabel == rhs.modelLabel && lhs.conversationId == rhs.conversationId &&
+            lhs.highlighted == rhs.highlighted && lhs.traffic == rhs.traffic
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let u = turn.user {
-                UserBubble(text: u.text ?? "", images: u.images ?? 0, attachments: (u.attachments ?? []).filter(\.isValid), conversationId: conversationId)
-                if u.hasMedia == true || MediaHints.containsReference(u.text ?? "") {
-                    ConversationMediaGallery(conversation: conversationId, item: u.id, handle: u.h, text: u.text ?? "", explicitMedia: u.hasMedia == true)
+        VStack(alignment: .leading, spacing: traffic.quiet ? 6 : 12) {
+            if let run = traffic.startsTurnRun {
+                TrafficRunLineView(run: run, isOpen: traffic.turnRunOpen) { onToggleRun(run) }
+            }
+            if let u = turn.user, !traffic.turnFolded {
+                if let msg = UserMessage.traffic(u) {
+                    TrafficLineView(
+                        id: u.id,
+                        message: msg,
+                        work: traffic.showProcess ? nil : Traffic.turnActions(turn),
+                        highlighted: highlighted,
+                        isOpen: traffic.turnLineOpen,
+                        onToggle: { onToggleLine(turn.id, msg, $0) }
+                    )
+                    .padding(.leading, traffic.turnInRun ? 16 : 0)
+                    if traffic.turnLineOpen, u.hasMedia == true || MediaHints.containsReference(u.text ?? "") {
+                        ConversationMediaGallery(conversation: conversationId, item: u.id, handle: u.h, text: u.text ?? "", explicitMedia: u.hasMedia == true)
+                            .padding(.leading, traffic.turnInRun ? 16 : 0)
+                    }
+                } else {
+                    UserBubble(text: u.text ?? "", images: u.images ?? 0, attachments: (u.attachments ?? []).filter(\.isValid), conversationId: conversationId, highlighted: highlighted)
+                    if u.hasMedia == true || MediaHints.containsReference(u.text ?? "") {
+                        ConversationMediaGallery(conversation: conversationId, item: u.id, handle: u.h, text: u.text ?? "", explicitMedia: u.hasMedia == true)
+                    }
                 }
             }
-            if !turn.process.isEmpty || turn.active || turn.plan != nil || turn.engineModel != nil || (turn.usage?.total ?? 0) > 0 {
+            if traffic.showProcess, !turn.process.isEmpty || turn.active || turn.plan != nil || turn.engineModel != nil || (turn.usage?.total ?? 0) > 0 {
                 ProcessRow(items: turn.process, active: turn.active, thinking: thinking, draft: draft, usage: turn.usage,
                            progress: turn.progress, plan: turn.plan, provider: provider, summaryStatus: summaryStatus,
-                           modelLabel: modelLabel, conversationId: conversationId)
+                           modelLabel: modelLabel, conversationId: conversationId, quiet: traffic.quiet, onOpenChange: onToggleProcess)
+                    .padding(.leading, traffic.turnInRun ? 16 : 0)
             }
             ForEach(turn.messages) { item in
-                if item.kind == "notice" {
-                    NoticeRow(text: item.text ?? "", tone: item.tone ?? "info")
-                } else if let text = item.text, !text.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        AnswerText(text: text)
-                        if MediaHints.containsReference(text) {
-                            ConversationMediaGallery(conversation: conversationId, item: item.id, handle: item.h, text: text, explicitMedia: false)
+                if let run = traffic.messageRuns[item.id] {
+                    TrafficRunLineView(run: run, isOpen: traffic.messageRunOpen.contains(item.id)) { onToggleRun(run) }
+                }
+                if !traffic.messageFolded.contains(item.id) {
+                    if item.kind == "notice" {
+                        if let noteTraffic = UserMessage.traffic(item) {
+                            TrafficLineView(
+                                id: item.id,
+                                message: noteTraffic,
+                                work: nil,
+                                highlighted: highlighted,
+                                isOpen: traffic.messageLineOpen.contains(item.id),
+                                onToggle: { onToggleLine(item.id, noteTraffic, $0) }
+                            )
+                            .padding(.leading, traffic.messageInRun.contains(item.id) ? 16 : 0)
+                        } else {
+                            NoticeRow(text: item.text ?? "", tone: item.tone ?? "info")
                         }
+                    } else if let sent = item.text, !sent.isEmpty {
+                        let text = UserMessage.withoutRoutineReceipt(sent)
+                        VStack(alignment: .leading, spacing: 10) {
+                            if text.isEmpty { NoticeRow(text: L("Routine terminée", "Routine done"), tone: "info") } else { AnswerText(text: text) }
+                            if MediaHints.containsReference(text) {
+                                ConversationMediaGallery(conversation: conversationId, item: item.id, handle: item.h, text: text, explicitMedia: false)
+                            }
+                        }
+                        .padding(.top, traffic.quiet ? 4 : 0)
                     }
                 }
             }
@@ -478,10 +650,12 @@ struct UserBubble: View {
     @Environment(AppStore.self) private var store
     @Environment(\.holdReadingPosition) private var holdPosition
     let text: String; var images: Int = 0; var faded = false
-    var attachments: [ImageRef] = []; var conversationId: String? = nil
+    var attachments: [ImageRef] = []; var conversationId: String? = nil; var highlighted = false
     @State private var showImages = true
+    @State private var expandedLong = false
 
     var body: some View {
+        let parsed = UserMessage.parse(text)
         HStack {
             Spacer(minLength: 48)
             VStack(alignment: .trailing, spacing: 6) {
@@ -511,7 +685,54 @@ struct UserBubble: View {
                         Label(n > 1 ? "\(n) images" : "1 image", systemImage: "photo").font(.caption).foregroundStyle(Theme.muted)
                     }
                 }
-                if !text.isEmpty { Text(text).font(.body).foregroundStyle(Theme.text).textSelection(.enabled) }
+                if !text.isEmpty {
+                    if case .long(let body, _, let lineCount) = parsed {
+                        let sizeLabel = lineCount > 1
+                            ? "\(lineCount) \(L("lignes", "lines"))"
+                            : "\(body.count) \(L("car.", "chars"))"
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(ConversationLinks.attributed(body))
+                                .font(.body).foregroundStyle(Theme.text)
+                                .lineLimit(expandedLong ? nil : 7)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .mask {
+                                    if expandedLong {
+                                        Rectangle()
+                                    } else {
+                                        LinearGradient(stops: [
+                                            .init(color: .black, location: 0),
+                                            .init(color: .black, location: 0.62),
+                                            .init(color: .clear, location: 1.0)
+                                        ], startPoint: .top, endPoint: .bottom)
+                                    }
+                                }
+                            Button {
+                                if !expandedLong { holdPosition() }
+                                Haptics.selection()
+                                withAnimation(.snappy(duration: 0.2)) { expandedLong.toggle() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption2.weight(.semibold))
+                                        .rotationEffect(.degrees(expandedLong ? 90 : 0))
+                                    Text(expandedLong ? L("Réduire", "Collapse") : "\(L("Afficher tout", "Show all")) · \(sizeLabel)")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(Theme.muted)
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("user.long.toggle")
+                        }
+                        .onChange(of: highlighted) { _, active in
+                            if active { expandedLong = true }
+                        }
+                    } else {
+                        Text(ConversationLinks.attributed(text)).font(.body).foregroundStyle(Theme.text).textSelection(.enabled)
+                    }
+                }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(Theme.bubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -679,6 +900,8 @@ private struct ProcessRow: View {
     let items: [ChatItem]; let active: Bool; let thinking: Bool; let draft: String?
     let usage: TokenUsage?; let progress: Turn.Progress?; let plan: [PlanStep]?
     let provider: String; let summaryStatus: String; let modelLabel: String?; let conversationId: String
+    var quiet = false
+    var onOpenChange: ((Bool) -> Void)? = nil
     @State private var open = false; @State private var detail: ChatItem?
 
     private var google: Bool { provider == "antigravity" }
@@ -702,16 +925,21 @@ private struct ProcessRow: View {
     var body: some View {
         let tools = items.filter { $0.kind == "tool" }, errors = tools.filter { $0.isError == true }.count
         let current = active ? tools.last { $0.done != true } : nil
-        VStack(alignment: .leading, spacing: 8) {
+        // A finished turn says what it did; its state, tokens and model wait for a tap, as on the Mac.
+        let showTokensAndModel = open || (active && !quiet)
+        VStack(alignment: .leading, spacing: quiet ? 5 : 8) {
             Button {
-                holdPosition(); withAnimation(.snappy(duration: 0.22)) { open.toggle() }; Haptics.selection()
+                holdPosition()
+                withAnimation(.snappy(duration: 0.22)) { open.toggle() }
+                onOpenChange?(open)
+                Haptics.selection()
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).rotationEffect(.degrees(open ? 90 : 0))
                     if active { ProgressView().controlSize(.mini) }
-                    Text(L("Processus", "Process")).font(.footnote.weight(.medium)).foregroundStyle(Theme.text)
-                    Text(status(current)).font(.footnote).lineLimit(1)
-                    if let u = usage, u.output > 0 { Text("· \(u.partial == true ? "≥ " : "")\(TokenUsage.compact(u.output)) tokens").font(.footnote.monospacedDigit()).lineLimit(1) }
+                    Text(L("Processus", "Process")).font(.footnote.weight(.medium)).foregroundStyle(quiet || !active ? Theme.muted : Theme.text)
+                    if active || open { Text(status(current)).font(.footnote).lineLimit(1) }
+                    if showTokensAndModel, let u = usage, u.output > 0 { Text("· \(u.partial == true ? "≥ " : "")\(TokenUsage.compact(u.output)) tokens").font(.footnote.monospacedDigit()).lineLimit(1) }
                     if !tools.isEmpty { Text("· \(tools.count) action\(tools.count > 1 ? "s" : "")").font(.footnote) }
                     if errors > 0 { Text(L("· \(errors) erreur\(errors > 1 ? "s" : "")", "· \(errors) error\(errors > 1 ? "s" : "")")).font(.footnote).foregroundStyle(Theme.danger) }
                 }
@@ -719,12 +947,12 @@ private struct ProcessRow: View {
             }
             .buttonStyle(.plain).accessibilityElement(children: .combine)
             .accessibilityLabel(L("Processus, \(active ? "en cours" : "terminé"), \(tools.count) actions", "Process, \(active ? "running" : "completed"), \(tools.count) actions"))
-            if let modelLabel { Text(modelLabel).font(.caption.weight(.medium)).foregroundStyle(Theme.muted).padding(.leading, 18) }
+            if showTokensAndModel, let modelLabel { Text(modelLabel).font(.caption.weight(.medium)).foregroundStyle(Theme.muted).padding(.leading, 18) }
             if google, let current, !Tools.detail(current).isEmpty {
                 Text(Tools.detail(current)).font(.caption.monospaced()).foregroundStyle(Theme.muted).lineLimit(2).padding(.leading, 18)
             }
             if !open, let publicUpdate { Text(publicUpdate).font(.footnote).foregroundStyle(Theme.muted).lineLimit(3).padding(.leading, 18) }
-            if let p = progress {
+            if let p = progress, active || open || p.done < p.total {
                 HStack(spacing: 8) {
                     Text("\(p.done)/\(p.total)").font(.caption.monospacedDigit().weight(.medium)).foregroundStyle(Theme.muted)
                     ProgressView(value: Double(p.done), total: Double(max(p.total, 1))).tint(Theme.accent).frame(maxWidth: 90)
@@ -748,7 +976,11 @@ private struct ProcessRow: View {
                     }
                     if let draft, !draft.isEmpty { MarkdownView(text: draft, serif: false, cached: false).foregroundStyle(Theme.muted) }
                 }
-                .padding(.leading, 18).transition(.opacity.combined(with: .move(edge: .top)))
+                .padding(.leading, 18)
+                .overlay(alignment: .leading) {
+                    if quiet { Rectangle().fill(Theme.border).frame(width: 1.5).padding(.leading, 5) }
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .sheet(item: $detail) { StepDetail(item: $0, conversationId: conversationId).presentationDetents([.medium, .large]) }

@@ -8,12 +8,12 @@ export interface TrafficRun {ids:string[];senders:string[];relayed:boolean;actio
 const parsed=new WeakMap<Item,ParsedUserMessage>()
 /** The text of a message sent to the agent, classified once per item: long threads are read again on every update. */
 export function sentMessage(item?:Item):ParsedUserMessage|undefined {
-  if(!item || !(item.kind==='user' && !item.resumeRequest || item.kind==='notice' && item.fromConversation))return undefined
+  if(!item || !(item.kind==='user' || item.kind==='notice' && item.fromConversation))return undefined
   let message=parsed.get(item)
   if(!message)parsed.set(item,message=parseUserMessage(item.text))
   return message
 }
-/** From another conversation, Agent Chat or a routine: nobody typed it here. */
+/** Another conversation, Agent Chat, a routine, an agent or Apex wrote it: nobody typed it here. */
 export function isTraffic(message?:ParsedUserMessage):message is TrafficMessage {
   return !!message && message.kind!=='plain' && message.kind!=='long'
 }
@@ -39,7 +39,7 @@ export function trafficRuns(turns:readonly ConversationTurn[],live:(turn:Convers
   const add=(id:string,message:TrafficMessage,work?:ConversationTurn)=>{
     run ??={ids:[],senders:[],relayed:true,actions:0,errors:0}
     run.ids.push(id)
-    if(!run.senders.includes(message.title))run.senders.push(message.title)
+    if(message.title && !run.senders.includes(message.title))run.senders.push(message.title)
     if(message.kind!=='conversation')run.relayed=false
     if(work){const {actions,errors}=turnActions(work);run.actions+=actions;run.errors+=errors}
   }

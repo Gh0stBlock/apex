@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { conversationTurns, stabilizeTurns } from '../src/shared/process'
+import { conversationTurns, RETRY_NOTICE, stabilizeTurns } from '../src/shared/process'
 import type { Item } from '../src/shared/types'
 
 describe('User-facing timeline and collapsed process', () => {
@@ -60,5 +60,19 @@ describe('User-facing timeline and collapsed process', () => {
     const after=stabilizeTurns(before,conversationTurns([{...user,tokenUsage:attributed}],false))
     expect(after[0]).not.toBe(before[0])
     expect(after[0].usage?.byModel).toEqual({'gemini-4-neon':plain})
+  })
+  it('keeps a retry in sight only while nothing has followed it',()=>{
+    const retry=(id:string):Item=>({id,kind:'notice',tone:'warn',text:`${RETRY_NOTICE} : 529 Overloaded`})
+    const shown=(items:Item[],working:boolean)=>conversationTurns([user,...items],working)[0].messages.map(item=>item.id)
+    expect(shown([step,retry('r1'),retry('r2')],true)).toEqual(['r2'])
+    expect(shown([retry('r1'),tool],true)).toEqual([])
+    expect(shown([step,retry('r1')],false)).toContain('r1')
+    // Stopped without a reply: the retry may be the reason. With one, it is over.
+    expect(shown([retry('r1'),retry('r2'),tool],false)).toEqual(['r2'])
+    expect(shown([retry('r1'),tool,{id:'t',kind:'text',text:'Done.'}],false)).toEqual(['t'])
+    expect(shown([retry('r1'),{id:'w',kind:'notice',tone:'warn',text:'Low disk space'},tool],false)).toEqual(['r1','w'])
+    const failed:Item={id:'e',kind:'notice',tone:'error',text:'Sign in again'}
+    expect(shown([retry('r1'),tool,failed],false)).toEqual(['e'])
+    expect(conversationTurns([user,retry('r1'),tool],true)[0].process.map(item=>item.id)).toEqual(['r1','read'])
   })
 })

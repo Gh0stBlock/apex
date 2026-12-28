@@ -21,8 +21,18 @@ function Work({ actions, errors, title }: { actions: number; errors: number; tit
   )
 }
 
+/** The words for a message with no sender to name. */
+const NAMES: Record<'mission' | NonNullable<TrafficMessage['reason']> | 'context', [string, string]> = {
+  mission: ['Mission', 'Mission'],
+  interrupted: ['Reprise du travail interrompu', 'Resuming interrupted work'],
+  quota: ['Reprise après la limite du compte', 'Resuming after the account limit'],
+  launch: ['Relance à l’ouverture d’Apex', 'Restart when Apex opened'],
+  login: ['Identifiant enregistré, reprise', 'Login saved, resuming'],
+  context: ['Contexte repris', 'Context carried over']
+}
+
 /**
- * A message nobody typed (another conversation, Agent Chat, a routine) on one muted line. `work` is its finished turn,
+ * A message nobody typed (another conversation, a routine, a mission, a resume) on one muted line. `work` is its finished turn,
  * summed up at the end of the line; `delivery` says that it is still waiting. The body stays in the DOM for the search.
  */
 export function TrafficLine({ id, message, work, delivery, searchHighlight = false, onInspect, onOpenChange }: {
@@ -46,8 +56,9 @@ export function TrafficLine({ id, message, work, delivery, searchHighlight = fal
     setOpen(true)
     onOpenChange?.(id, true)
   }, [searchHighlight])
-  const Icon = message.kind === 'routine' ? IconRepeat : IconChat
-  const kind = message.kind === 'conversation' ? t('De', 'From') : message.kind === 'routine' ? 'Routine' : 'Agent Chat'
+  const Icon = message.kind === 'routine' || message.kind === 'resume' ? IconRepeat : IconChat
+  const kind = message.kind === 'conversation' ? t('De', 'From') : message.kind === 'routine' ? 'Routine' : message.kind === 'agent-chat' ? 'Agent Chat' : ''
+  const title = message.title || (message.kind === 'mission' || message.kind === 'context' ? t(...NAMES[message.kind]) : t(...NAMES[message.reason ?? 'interrupted']))
   const tokens = work?.usage?.output
   const detail = work && [
     ...(work.models?.models ?? []).map(model => prettyModel(model.split('/').at(-1)!)),
@@ -59,8 +70,8 @@ export function TrafficLine({ id, message, work, delivery, searchHighlight = fal
         <button type="button" className="traffic-toggle" aria-expanded={open} onClick={() => change(!open)}>
           <IconChevron className="chev" width={12} height={12} aria-hidden="true" />
           <Icon className="traffic-icon" width={12} height={12} aria-hidden="true" />
-          <span className={`traffic-kind${message.kind === 'conversation' ? ' visually-hidden' : ''}`}>{kind}</span>
-          <span className="traffic-title" title={message.title}>{message.title}</span>
+          {kind && <span className={`traffic-kind${message.kind === 'conversation' ? ' visually-hidden' : ''}`}>{kind}</span>}
+          <span className={`traffic-title${message.title ? '' : ' unnamed'}`} title={title}>{title}</span>
           <span className="traffic-preview">{open ? '' : message.preview}</span>
           {work && <Work {...turnActions(work)} title={detail || undefined} />}
         </button>

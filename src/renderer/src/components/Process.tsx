@@ -67,7 +67,9 @@ export const Process = memo(function Process({items, active,waiting=false,starti
   const progressLabel = progress && `${t(progress.source==='tasks'?'Tâches suivies':'Étapes',progress.source==='tasks'?'Tracked tasks':'Steps')} ${progress.completed}/${progress.total}`
   const progressTitle=t('Progression du plan ou des tâches déclarés par le moteur. Le total peut évoluer ; ce n’est pas une estimation du temps restant.','Progress of the plan or tasks reported by the engine. The total may change; this is not an estimate of time remaining.')
   const detail = usage ? `${t('Tokens générés', 'Generated tokens')}: ${fullNumber.format(usage.output)} (${t('réflexion et appels d’outils inclus', 'including thinking and tool calls')}) · ${t('Volume traité, cache compris', 'Processed volume, including cache')}: ${fullNumber.format(usage.total)} · ${t('Entrée', 'Input')}: ${fullNumber.format(usage.input)} · ${t('Cache lu', 'Cache read')}: ${fullNumber.format(usage.cacheRead)} · ${t('Cache créé', 'Cache write')}: ${fullNumber.format(usage.cacheWrite)}${usage.partial ? ` · ${t('Comptage partiel, mis à jour avec les données du moteur.', 'Partial count, updated as engine usage arrives.')}` : ''}${usage.includesSubagents ? ` · ${t('Sous-agents inclus', 'Subagents included')}` : ''}` : undefined
-  return <div className={`process${open ? ' open' : ''}${quiet ? ' quiet' : ''}${quiet && active ? ' live' : ''}`}>
+  // Its reply is there to read: the work behind it is one muted line, and its state, model and tokens wait for a look.
+  const done = !active && !backgroundActive && (completed || hasResponse)
+  return <div className={`process${open ? ' open' : ''}${quiet || done ? ' quiet' : ''}${quiet && active ? ' live' : ''}${done ? ' done' : ''}`}>
     <button type="button" className="process-head" aria-expanded={open} onClick={() => {if(!open)onInspect?.();setOpen(!open);onOpenChange?.(openKey,!open)}}>
       <IconChevron className="chev" width={12} height={12} />
       {((active && !waiting) || backgroundActive) && <AgentActivity small/>}
@@ -75,15 +77,15 @@ export const Process = memo(function Process({items, active,waiting=false,starti
        <span className="process-state" title={active?liveState:undefined}>{active ? liveState : backgroundActive?t('Arrière-plan actif','Background active'):completed?t('Réponse terminée','Response completed'):hasResponse?t('Réponse reçue','Response received'):t('Au repos','Idle')}</span>
        {(!liveGoogle || modelEvidence.models.length>0) && <ResponseModelBadges evidence={modelEvidence} pending={active}/>}
       {!!usage?.output && <span className="process-tokens" title={detail}>{usage.partial ? '≥ ' : ''}{number.format(usage.output)} tokens</span>}
-      {!!tools.length && <span className="process-count">{tools.length} {t('actions', 'actions')}</span>}
+      {!!tools.length && <span className="process-count">{tools.length} {tools.length > 1 ? t('actions', 'actions') : t('action', 'action')}</span>}
       {!!errors && <span className="process-errors">{errors} {t('erreur', 'error')}{errors > 1 ? 's' : ''}</span>}
     </button>
-    {(progress || (active && !google && !quiet)) && <div className="process-progress" title={progressTitle}>
-      <span className="process-progress-label">{progressLabel ?? t('Total d’étapes inconnu','Step total unknown')}</span>
-      <div className={`process-progress-track${progress?'':' indeterminate'}`} role="progressbar" aria-label={t('Progression des étapes','Step progress')} aria-valuemin={progress?0:undefined} aria-valuemax={progress?.total} aria-valuenow={progress?.completed} aria-valuetext={progressLabel || undefined}>
-        {progress && <span className="process-progress-fill" style={{width:`${progress.completed/progress.total*100}%`}}/>}
+    {progress && !(done && progress.completed===progress.total) && <div className="process-progress" title={progressTitle}>
+      <span className="process-progress-label">{progressLabel}</span>
+      <div className="process-progress-track" role="progressbar" aria-label={t('Progression des étapes','Step progress')} aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.completed} aria-valuetext={progressLabel || undefined}>
+        <span className="process-progress-fill" style={{width:`${progress.completed/progress.total*100}%`}}/>
       </div>
-      {progress?.current && <span className="process-progress-current" title={progress.current}>{progress.current}</span>}
+      {progress.current && <span className="process-progress-current" title={progress.current}>{progress.current}</span>}
     </div>}
     {liveGoogle && !open && lastTool?.done && !currentTool && <div className="process-last-action">
       <span>{lastTool.isError ? t('Échec','Failed') : t('Terminé','Completed')}</span> {action(lastTool)}

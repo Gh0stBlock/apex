@@ -4,6 +4,22 @@ import {responseModels,type ResponseModelEvidence} from './responseModels'
 
 export interface ConversationTurn { id: string; user?: Item; process: Item[]; messages: Item[]; active: boolean; completed?:boolean;usage?: TokenUsage;models?:ResponseModelEvidence }
 
+/** Start of the notice for a request the engine sends again by itself. */
+export const RETRY_NOTICE='Erreur réseau ou API, nouvel essai'
+/**
+ * Retries the engine got past, or that a newer one replaces: nothing for the user to do, so they stay with the work.
+ * A turn that stopped without a reply keeps the last one in view, unless a later error says why it stopped.
+ */
+function settledRetries(items:readonly Item[],stopped:boolean):Set<string> {
+  const settled=new Set<string>()
+  let later=false
+  for(const item of items.toReversed()){
+    if(item.kind==='notice' && item.tone==='warn' && item.text.startsWith(RETRY_NOTICE)){if(later)settled.add(item.id);later=true}
+    else if(item.kind==='notice' ? item.tone==='error' : !stopped && (item.kind==='text' || item.kind==='tool' || item.kind==='thinking'))later=true
+  }
+  return settled
+}
+
 /** Google applies a submitted message to the running conversation before its end-of-turn receipt. */
 export function deferredUserTurn(item?: Item): boolean {
   return item?.kind === 'user' && item.provider !== 'antigravity' && (item.delivery === 'queued' || item.delivery === 'unconfirmed')
@@ -41,7 +57,8 @@ export function conversationTurns(items: Item[], working: boolean): Conversation
         for (const item of texts) if (item.phase !== 'progress' && (item.messageId ?? item.id.replace(/:\d+$/, '')) === message) finalIds.add(item.id)
       }
     }
-    const messages = block.items.filter((item) => finalIds.has(item.id) || (item.kind === 'notice' && (item.tone !== 'info' || !!item.fromConversation)))
+    const retries = settledRetries(block.items, !active && !finalIds.size)
+    const messages = block.items.filter((item) => finalIds.has(item.id) || (item.kind === 'notice' && (item.tone !== 'info' || !!item.fromConversation) && !retries.has(item.id)))
     const visible = new Set(messages.map((item) => item.id))
     const wholeTurn = block.items.findLast((item): item is Extract<Item, {kind: 'usage'}> => item.kind === 'usage' && item.wholeTurn === true)
     const usage = wholeTurn?.usage ?? (block.user?.kind === 'user' && block.user.tokenUsage ? block.user.tokenUsage

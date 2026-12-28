@@ -57,6 +57,8 @@ const EN: Record<string, string> = {
   'modèle actuel de la conversation': 'current conversation model', 'Dans': 'In', 'Aucun compte connecté': 'No account signed in',
   'Choisis un dossier de travail, un compte et un modèle.': 'Choose a working folder, account and model.',
   'Ajoute un compte Claude : la connexion passe par la page officielle de Claude.': 'Add a Claude or ChatGPT account using its official sign-in.',
+  'Interrompu': 'Interrupted', 'Contexte compacté': 'Context compacted',
+  'Contexte compacté : la suite repart d’un résumé de la conversation.': 'Context compacted: the conversation goes on from a summary.',
   'Conversation introuvable': 'Conversation not found', 'Chargement…': 'Loading…', 'Démarrage…': 'Starting…',
   'Réflexion…': 'Thinking…', 'Claude travaille…': 'Claude is working…', 'Codex travaille…': 'Codex is working…',
   'Double-clic pour renommer': 'Double-click to rename', 'Ouverte dans une autre app': 'Open in another app',

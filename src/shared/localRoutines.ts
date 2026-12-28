@@ -182,6 +182,11 @@ export function routineVerdict(items: readonly Item[], code: string): {ok: boole
   return verdict
 }
 
+/** A reply without the receipt Apex asked for, once Apex has read it. A failed run, or a line that says more, stays. */
+export function withoutRoutineReceipt(text: string): string {
+  return text.replace(/(?:^|\n)[\s>*_`"'«“-]*ROUTINE\s+OK\s+[a-f0-9]{6}[\s*_`"'»”.]*$/, '')
+}
+
 const instant = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value < 8.64e15
 const words = (value: unknown, max: number): value is string => typeof value === 'string' && !!value.trim() && value.length <= max
 const CODE = /^[a-f0-9]{6}$/

@@ -1,8 +1,8 @@
 // Conversations the user asked Apex to restart every time it opens: one prompt each, once per process start.
 import {randomUUID} from 'node:crypto'
 import {
-  LAUNCH_RELAUNCH_COOLDOWN_MS,LAUNCH_RELAUNCH_DELAY_MS,LAUNCH_RELAUNCH_PROMPT,LAUNCH_RELAUNCH_STAGGER_MS,MAX_LAUNCH_RELAUNCH,MAX_LAUNCH_RELAUNCH_PROMPT,
-  launchRelaunchLabel,type LaunchRelaunchCode,type LaunchRelaunchConfig,type LaunchRelaunchOutcome
+  LAUNCH_RELAUNCH_COOLDOWN_MS,LAUNCH_RELAUNCH_DELAY_MS,LAUNCH_RELAUNCH_STAGGER_MS,MAX_LAUNCH_RELAUNCH,MAX_LAUNCH_RELAUNCH_PROMPT,
+  launchPrompt,launchRelaunchLabel,type LaunchRelaunchCode,type LaunchRelaunchConfig,type LaunchRelaunchOutcome
 } from '../shared/launchRelaunch'
 import type {LaunchView} from '../shared/localRoutines'
 import type {RecoveryReasonCode,RecoveryRecord,RecoveryResult} from '../shared/recovery'
@@ -152,7 +152,7 @@ export class LaunchRelaunch {
     if(!this.save(id,{launchId:this.launchId,phase:'sending',at:now}))return this.skip(id,'save_failed')
     this.deps.changed()
     try {
-      await this.deps.send(id,config.prompt ?? LAUNCH_RELAUNCH_PROMPT,()=>this.deps.alive())
+      await this.deps.send(id,launchPrompt(config.prompt),()=>this.deps.alive())
     } catch(error) {
       this.save(id,{launchId:this.launchId,phase:'uncertain',at:this.now(),reason:'send_unconfirmed',detail:error instanceof Error?error.message.slice(0,300):String(error).slice(0,300)})
       this.surface(id,'send_unconfirmed')

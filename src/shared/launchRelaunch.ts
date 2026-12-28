@@ -11,6 +11,13 @@ export const LAUNCH_RELAUNCH_STAGGER_MS = 1500
 
 export const LAUNCH_RELAUNCH_PROMPT = 'Apex vient d’être rouvert. Reprends la tâche permanente de cette conversation là où elle en était : vérifie d’abord l’état actuel des commandes, fichiers et tâches distantes déjà lancés, sans refaire ce qui est terminé, puis continue. S’il ne reste rien à faire, réponds en une ligne et arrête-toi.\n\nApex was just reopened. Resume this conversation’s standing task where it left off: first check the current state of any commands, files and remote jobs already started, without repeating completed work, then continue. If nothing is left to do, reply in one line and stop.'
 
+/** First line of a custom prompt. The thread recognises exactly this. */
+export const LAUNCH_HEADER = '[Apex relaunch: sent automatically when Apex opened]\n'
+/** The prompt as it is sent. One the user or an agent wrote says where it comes from, so it never passes for a new message. */
+export function launchPrompt(custom:string | undefined):string {
+  return custom ? LAUNCH_HEADER + custom : LAUNCH_RELAUNCH_PROMPT
+}
+
 /** Per conversation: present means relaunched on each Apex launch. */
 export interface LaunchRelaunchConfig {prompt?:string; addedAt:number}
 

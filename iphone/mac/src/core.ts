@@ -1131,7 +1131,7 @@ export class RemoteCore {
     if (this.sttRunning >= 2) return err(429, 'busy')
     this.sttRunning++
     try { return json(200, { text: await this.o.stt(ctx.req.body, type, lang as 'fr' | 'en' | 'auto') }) }
-    catch { return err(500, 'stt_failed') }
+    catch (error) { return (error as Error)?.message === 'unavailable' ? err(503, 'unavailable') : err(500, 'stt_failed') }
     finally { this.sttRunning-- }
   }
 

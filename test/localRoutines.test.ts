@@ -4,7 +4,7 @@ import {join} from 'node:path'
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {launchdJobs,launchdSchedule} from '../src/main/launchdJobs'
 import {LocalRoutines,type RoutineInput} from '../src/main/localRoutines'
-import {dueSlot,nextSlot,parseSchedule,routineVerdict,routinesNeedingUser,scheduleText,type LocalRoutine} from '../src/shared/localRoutines'
+import {dueSlot,nextSlot,parseSchedule,routineVerdict,routinesNeedingUser,scheduleText,withoutRoutineReceipt,type LocalRoutine} from '../src/shared/localRoutines'
 import type {Item,SessionSummary} from '../src/shared/types'
 import type {RecoveryReasonCode,RecoveryRecord} from '../src/shared/recovery'
 
@@ -88,6 +88,12 @@ describe('verdict',()=>{
     expect(routineVerdict(text('Build started. I will finish with "ROUTINE OK abc123" once it passes.'),'abc123')).toBeUndefined()
     expect(routineVerdict(text('> « ROUTINE OK abc123 »'),'abc123')).toEqual({ok:true})
     expect(routineVerdict([{kind:'user',id:'1',text:'ROUTINE OK abc123'}],'abc123')).toBeUndefined()
+  })
+  it('hides the receipt from the reader, never a failure or a sentence that quotes it',()=>{
+    expect(withoutRoutineReceipt('Two alerts sorted.\n\nROUTINE OK abc123')).toBe('Two alerts sorted.')
+    expect(withoutRoutineReceipt('Done.\n**ROUTINE OK abc123**\n')).toBe('Done.')
+    expect(withoutRoutineReceipt('ROUTINE OK abc123')).toBe('')
+    for(const kept of ['ROUTINE KO abc123: no data','I will end with "ROUTINE OK abc123" once it passes.','ROUTINE OK abc123\nThen more.','ROUTINE OK later','ROUTINE OK abc123: [ATTENTION] Approve the deployment?','ROUTINE OK abc1234'])expect(withoutRoutineReceipt(kept)).toBe(kept)
   })
 })
 

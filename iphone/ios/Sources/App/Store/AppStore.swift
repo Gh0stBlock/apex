@@ -1839,13 +1839,13 @@ final class AppStore {
         var task = UIBackgroundTaskIdentifier.invalid
         task = UIApplication.shared.beginBackgroundTask(withName: "apex-dictation") { UIApplication.shared.endBackgroundTask(task); task = .invalid }
         defer { if task != .invalid { UIApplication.shared.endBackgroundTask(task) } }
-        let unavailable = L("Dictée indisponible sur le Mac (moteur whisper absent).", "Dictation unavailable on the Mac (no whisper engine).")
+        let unavailable = L("Dictée indisponible sur le Mac (aucun moteur de transcription).", "Dictation unavailable on the Mac (no transcription engine).")
         do {
             let r = try await client.request("POST", Wire.target(["stt"], query: [("lang", Language.isEnglish ? "auto" : "fr")]), raw: audio, contentType: "audio/mp4", timeout: 190)
             guard self.client === client, !locked, !Task.isCancelled else { return .cancelled }
             guard r.status == 200, let text = ApexClient.jsonObject(r.data)?["text"] as? String else {
                 note("stt status \(r.status)")
-                show(r.status == 503 ? unavailable : L("La transcription a échoué sur le Mac.", "Transcription failed on the Mac."), error: true)
+                show(L("La transcription a échoué sur le Mac.", "Transcription failed on the Mac."), error: true)
                 return .failed
             }
             let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1854,10 +1854,29 @@ final class AppStore {
         } catch {
             guard self.client === client, !Task.isCancelled else { return .cancelled }
             note("stt failed: \(describe(error))")
-            if case ApexError.server(503, _) = error { show(unavailable, error: true) }
+            if case ApexError.server(503, "unavailable") = error { show(unavailable, error: true) }
             else { show(error as? ApexError == .offline ? L("Mac injoignable : la dictée a besoin du Mac.", "Mac unreachable: dictation needs the Mac.") : message(error), error: true) }
             return .failed
         }
+    }
+
+    /// The Mac's version of a dictation the iPhone already transcribed: silent, and nil when the Mac is away, busy or slow.
+    func refineTranscription(_ audio: Data, within seconds: Double) async -> String? {
+        guard Self.refinesDictation, let client, online, !locked else { return nil }
+        do {
+            let r = try await client.request("POST", Wire.target(["stt"], query: [("lang", Language.isEnglish ? "auto" : "fr")]), raw: audio, contentType: "audio/mp4", timeout: seconds)
+            guard self.client === client, !locked, !Task.isCancelled, r.status == 200 else { return nil }
+            return ApexClient.jsonObject(r.data)?["text"] as? String
+        } catch {
+            guard self.client === client else { return nil }
+            note("dictation kept from the iPhone: \(Task.isCancelled ? "chosen" : describe(error))")
+            return nil
+        }
+    }
+
+    static var refinesDictation: Bool {
+        get { UserDefaults.standard.object(forKey: "apex.dictation.mac") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "apex.dictation.mac") }
     }
 
     func setLanguage(_ choice: String) {

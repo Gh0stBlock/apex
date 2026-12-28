@@ -45,7 +45,8 @@ export function ConversationCategoryGroup({
   const innerRef = useRef<HTMLDivElement>(null)
   const measuredHeight = useRef(-1)
   const searching = !!search.trim()
-  const expanded = categoryExpanded(collapsed, search) && !(searching && searchCollapsed)
+  // An empty folder is only its heading: still there to receive a conversation, without a box around nothing.
+  const expanded = !!count && categoryExpanded(collapsed, search) && !(searching && searchCollapsed)
 
   useLayoutEffect(() => { setSearchCollapsed(false); setAnimate(false) }, [search])
   useLayoutEffect(() => {
@@ -68,13 +69,14 @@ export function ConversationCategoryGroup({
 
   const label = givenLabel ?? conversationFolderLabel(category)
   const headingId = `category-heading-${category}`, contentId = `category-content-${category}`
+  const Heading = count ? 'button' : 'div'
   const attentionText = !expanded && attention.length
     ? [t('Attention requise', 'Attention needed'), ...attention.map(item => `${item.title} : ${t(...(ATTENTION_REASONS[item.reason] ?? (['Erreur à vérifier', 'Error to review'] as const)))}`)].join('\n')
     : undefined
 
   return (
     <section className={`group category-group${over ? ' drag-over' : ''}`} data-category={category}
-      data-animate={animate && !searching} data-expanded={expanded} data-manual-order={manualOrder} aria-labelledby={headingId}
+      data-animate={animate && !searching} data-expanded={expanded} data-empty={!count || undefined} data-manual-order={manualOrder} aria-labelledby={headingId}
       onDragOverCapture={e => { if ((e.target as HTMLElement).closest('.row')) setOver(false) }}
       onDragOver={e => { if (!isConversationDrag(e.dataTransfer.types, canDrop())) { setOver(false); return } e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(true) }}
       onDragLeave={e => { if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget)) setOver(false) }}
@@ -85,16 +87,16 @@ export function ConversationCategoryGroup({
         e.preventDefault(); e.stopPropagation(); onDrop(id)
       }}>
       <h3 className="category-heading" onContextMenu={onMenu ? e => { e.preventDefault(); e.stopPropagation(); onMenu(e.clientX, e.clientY) } : undefined}>
-        <button type="button" id={headingId} className="category-toggle" aria-expanded={expanded} aria-controls={contentId}
-          title={attentionText ?? `${t('Déposer une conversation dans', 'Drop a conversation into')} ${label}`} aria-description={attentionText}
-          onClick={e => { setAnimate(e.detail > 0 && !searching); if (searching) setSearchCollapsed(v => !v); else onToggle() }}>
+        <Heading {...(count ? { type: 'button' as const, 'aria-expanded': expanded, 'aria-controls': contentId } : {})} id={headingId} className="category-toggle"
+          title={attentionText ?? `${count ? '' : `${t('Aucune conversation')}. `}${t('Déposer une conversation dans', 'Drop a conversation into')} ${label}`} aria-description={attentionText ?? (count ? undefined : t('Aucune conversation'))}
+          onClick={count ? e => { setAnimate(e.detail > 0 && !searching); if (searching) setSearchCollapsed(v => !v); else onToggle() } : undefined}>
           <IconChevron className="category-chevron" aria-hidden="true" />
           {expanded ? <IconFolderOpen className="category-folder" aria-hidden="true" /> : <IconFolder className="category-folder" aria-hidden="true" />}
           <span className="category-label">{label}</span>
           <span className="category-drop-hint" aria-hidden="true">{t('Déposer ici', 'Drop here')}</span>
           {working && !expanded && <AgentActivity small label={t('Travail en cours dans ce dossier', 'Work in progress in this folder')} />}
           {attentionText && <span className="category-attention" role="img" aria-label={t('Attention requise', 'Attention needed')} title={attentionText} />}
-        </button>
+        </Heading>
         {manualOrder && <button type="button" className="category-sort-reset" aria-label={`${t('Revenir aux conversations les plus récentes', 'Reset to most recent conversations')} · ${label}`} title={t('Le travail en cours reste en haut. Revenir au tri récent dans chaque section.', 'Work in progress stays at the top. Reset manual order within each section.')} onClick={onResetOrder}><IconSort width={13} height={13} aria-hidden="true" /></button>}
         {onMenu && <button type="button" className="category-menu" aria-label={`${t('Actions du dossier', 'Folder actions')} ${label}`} aria-haspopup="menu" onClick={e => { const b = e.currentTarget.getBoundingClientRect(); onMenu(b.left, b.bottom) }}><IconDots width={14} height={14} aria-hidden="true" /></button>}
         <button type="button" className="category-new" title={`${t('Nouvelle conversation')} · ${label}`} aria-label={`${t('Nouvelle conversation')} · ${label}`} onClick={onNew}><IconPlus width={14} height={14} /></button>
@@ -103,7 +105,7 @@ export function ConversationCategoryGroup({
         style={{ height: expanded ? contentHeight : 0, opacity: expanded ? 1 : 0 }}
         onTransitionEnd={e => { if (e.target === e.currentTarget && e.propertyName === 'height') setAnimate(false) }}>
         <div ref={innerRef} className="category-content-inner">
-          {count ? children : <div className="category-empty">{t('Aucune conversation')}</div>}
+          {children}
         </div>
       </div>
     </section>

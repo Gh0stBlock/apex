@@ -202,7 +202,14 @@
   padding: 4px 6px;
   border-radius: 5px;
 }
+/* On the row of the copy button: both wait for a look, and one row of space is enough. */
+.conversation-turn > [data-message-id] {
+  position: relative;
+}
 .work-reply {
+  position: absolute;
+  right: 0;
+  bottom: 0;
   opacity: 0;
   transition: opacity 0.12s;
 }

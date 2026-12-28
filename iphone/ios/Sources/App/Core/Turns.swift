@@ -23,6 +23,22 @@ struct Turn: Identifiable, Equatable {
     let plan: [PlanStep]?
     let engineModel: String?
 
+    /// Start of the notice for a request the engine sends again by itself (the Mac's `RETRY_NOTICE`).
+    static let retryNotice = "Erreur réseau ou API, nouvel essai"
+
+    /// Retries the engine got past, or that a newer one replaces: nothing for the user to do, so they stay with the work.
+    /// A turn that stopped without a reply keeps the last one in view, unless a later error says why it stopped.
+    static func settledRetries(_ items: [ChatItem], stopped: Bool) -> Set<String> {
+        var settled: Set<String> = [], later = false
+        for item in items.reversed() {
+            if item.kind == "notice", item.tone == "warn", item.text?.hasPrefix(retryNotice) == true {
+                if later { settled.insert(item.id) }
+                later = true
+            } else if item.kind == "notice" ? item.tone == "error" : !stopped && ["text", "tool", "thinking"].contains(item.kind) { later = true }
+        }
+        return settled
+    }
+
     /// The Mac's `conversationTurns`: native final phases first; old histories fall back to their
     /// last assistant message. Warnings and errors stay visible; everything else is in the process.
     static func build(_ items: [ChatItem], working: Bool) -> [Turn] {
@@ -63,7 +79,8 @@ struct Turn: Identifiable, Equatable {
                 let m = message(last)
                 for t in texts where t.phase != "progress" && message(t) == m { finals.insert(t.id) }
             }
-            let messages = block.items.filter { finals.contains($0.id) || ($0.kind == "notice" && ($0.tone ?? "info") != "info") }
+            let retries = settledRetries(block.items, stopped: !active && finals.isEmpty)
+            let messages = block.items.filter { finals.contains($0.id) || ($0.kind == "notice" && (($0.tone ?? "info") != "info" || UserMessage.traffic($0) != nil) && !retries.contains($0.id)) }
             let visible = Set(messages.map(\.id))
             let whole = block.items.last { $0.kind == "usage" && $0.wholeTurn == true }?.usage
             let usage = whole ?? block.user?.tokenUsage ?? TokenUsage.sum(block.items.compactMap { $0.kind == "usage" ? $0.usage : nil })

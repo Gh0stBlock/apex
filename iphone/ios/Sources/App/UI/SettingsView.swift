@@ -15,6 +15,7 @@ struct SettingsView: View {
     @State private var preferenceError: String?
     @State private var diagnosticStatus: String?
     @State private var sendingDiagnostics = false
+    @State private var macDictation = AppStore.refinesDictation
 
     var body: some View {
         NavigationStack {
@@ -45,6 +46,13 @@ struct SettingsView: View {
                     Text(L("Le contenu des conversations, les noms des comptes et les textes écrits par les modèles gardent leur langue.", "Conversation content, account names and model-written text keep their own language."))
                 }
                 if Distribution.notifications { notificationSection }
+                Section {
+                    Toggle(L("Relecture par le Mac", "Improve on the Mac"), isOn: Binding(get: { macDictation }, set: { macDictation = $0; AppStore.refinesDictation = $0 }))
+                        .accessibilityIdentifier("settings.dictation.mac")
+                } header: { Text(L("Dictée", "Dictation")) } footer: {
+                    Text(L("L’iPhone écrit le texte tout de suite, puis ton Mac le corrige avec ton dictionnaire. L’enregistrement est chiffré, va seulement sur ton Mac et y est effacé aussitôt. Sans le Mac, le texte de l’iPhone est gardé. Désactivé, l’enregistrement n’est envoyé au Mac que si l’iPhone n’a pas pu l’écrire.",
+                           "The iPhone writes the text at once, then your Mac corrects it with your dictionary. The recording is encrypted, only goes to your Mac and is erased there right away. Without the Mac, the iPhone’s text is kept. When off, the recording only goes to the Mac if the iPhone could not write it."))
+                }
                 Section {
                     LabeledContent(L("Envoi", "Sending"), value: store.hasLease ? L("Autorisé (Face ID)", "Allowed (Face ID)") : L("Face ID au prochain envoi", "Face ID on the next send"))
                     if DeviceKeys.isTestMode { Text(L("Mode test : clés logicielles.", "Test mode: software keys.")).foregroundStyle(Theme.warn) }

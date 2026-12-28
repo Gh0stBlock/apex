@@ -70,6 +70,17 @@ struct RemoteCapabilities: Codable, Sendable {
 
 enum MediaTransfer {
     static let chunkBytes = 1024 * 1024
+    /// Mac media bucket is 12 burst / 8 req/s: stay inside burst for the first 8 MiB, then pace steadily.
+    static let burstChunks = 8
+    static let steadyIntervalNanoseconds: UInt64 = 135_000_000
+    static let maxRateLimitRetries = 8
+
+    static func retryDelayNanoseconds(attempt: Int) -> UInt64 {
+        let ms: [UInt64] = [150, 250, 400, 650, 900, 1200, 1500, 2000]
+        let clamped = min(max(0, attempt), ms.count - 1)
+        return ms[clamped] * 1_000_000
+    }
+
     static func acceptsChunk(_ ref: ConversationMedia, offset: Int, count: Int, offsetHeader: String?, sizeHeader: String?, typeHeader: String?) -> Bool {
         ref.isValid && ref.available && offset >= 0 && offset < ref.size
             && Int(offsetHeader ?? "") == offset && Int(sizeHeader ?? "") == ref.size
@@ -77,20 +88,72 @@ enum MediaTransfer {
     }
 }
 
+/// Groups consecutive images (2+) into a 2-column grid while keeping single images, videos, audio and documents full-width.
+enum MediaGallerySection: Equatable, Identifiable {
+    case imageGrid([ConversationMedia])
+    case single(ConversationMedia)
+
+    var id: String {
+        switch self {
+        case .imageGrid(let items): return "grid:" + items.map(\.id).joined(separator: ",")
+        case .single(let item): return "single:" + item.id
+        }
+    }
+
+    static func group(_ items: [ConversationMedia]) -> [MediaGallerySection] {
+        var sections: [MediaGallerySection] = []
+        var pendingImages: [ConversationMedia] = []
+        func flushImages() {
+            guard !pendingImages.isEmpty else { return }
+            if pendingImages.count >= 2 { sections.append(.imageGrid(pendingImages)) }
+            else { sections.append(.single(pendingImages[0])) }
+            pendingImages.removeAll()
+        }
+        for item in items {
+            if item.kind == .image && item.available {
+                pendingImages.append(item)
+            } else {
+                flushImages()
+                sections.append(.single(item))
+            }
+        }
+        flushImages()
+        return sections
+    }
+}
+
 enum MediaHints {
-    /// This is only a UI hint. Only the Mac's actual item can authorize a file.
-    static func containsReference(_ text: String) -> Bool {
-        var fence: Character?
-        let visible = text.components(separatedBy: .newlines).filter { line in
+    private static let extensionPattern = #"\.(png|jpe?g|gif|webp|avif|svg|mp4|m4v|mov|webm|mp3|m4a|aac|wav|ogg|pdf|docx|xlsx|pptx|txt|md|csv|rtf)([\s)\]<>`\"'#?.,;:!]|$)"#
+    private static let markdownMediaLinkPattern = #"!?\[[^\]\n]*\]\(\s*(?!https?://)(?:<[^>\n]+>|[^()\s]+)\.(png|jpe?g|gif|webp|avif|svg|mp4|m4v|mov|webm|mp3|m4a|aac|wav|ogg|pdf|docx|xlsx|pptx|txt|md|csv|rtf)(?:[?#][^)\s]*)?\s*>?\s*\)"#
+
+    private static func visibleText(_ text: String) -> String {
+        var fence: (char: Character, length: Int)?
+        return text.components(separatedBy: .newlines).filter { line in
             let value = line.trimmingCharacters(in: .whitespaces)
-            if value.hasPrefix("```") || value.hasPrefix("~~~") {
-                if fence == nil { fence = value.first } else if fence == value.first { fence = nil }
+            if let f = fence {
+                if value.count >= f.length && value.allSatisfy({ $0 == f.char }) { fence = nil }
                 return false
             }
-            return fence == nil && !value.hasPrefix("<img ") && !value.hasPrefix("<video ")
-        }.joined(separator: "\n").replacingOccurrences(of: #"https?://[^\s)\]<>`\"']+"#, with: "", options: [.regularExpression, .caseInsensitive])
+            if let first = value.first, first == "`" || first == "~" {
+                let len = value.prefix { $0 == first }.count
+                if len >= 3 { fence = (first, len); return false }
+            }
+            return !value.hasPrefix("<img ") && !value.hasPrefix("<video ")
+        }.joined(separator: "\n")
+    }
+
+    /// This is only a UI hint. Only the Mac's actual item can authorize a file.
+    static func containsReference(_ text: String) -> Bool {
+        let visible = visibleText(text).replacingOccurrences(of: #"https?://[^\s)\]<>`\"']+"#, with: "", options: [.regularExpression, .caseInsensitive])
         guard visible.contains("[") || visible.contains("`") || visible.contains("/") else { return false }
-        return visible.range(of: #"\.(png|jpe?g|gif|webp|avif|svg|mp4|m4v|mov|webm|mp3|m4a|aac|wav|ogg|pdf|docx|xlsx|pptx|txt|md|csv|rtf)([\s)\]<>`\"'#?]|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+        return visible.range(of: extensionPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// True when the text contains an explicit Markdown image or link targeting a local media/document file.
+    static func containsExplicitLink(_ text: String) -> Bool {
+        let visible = visibleText(text)
+        guard visible.contains("](") else { return false }
+        return visible.range(of: markdownMediaLinkPattern, options: [.regularExpression, .caseInsensitive]) != nil
     }
 }
 

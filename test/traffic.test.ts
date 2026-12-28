@@ -1,5 +1,6 @@
 import {describe,expect,it} from 'vitest'
 import {conversationTurns} from '../src/shared/process'
+import {RESUME_INTERRUPTED_PROMPT} from '../src/shared/recovery'
 import {sentMessage,trafficRuns} from '../src/shared/traffic'
 import type {Item} from '../src/shared/types'
 
@@ -40,6 +41,12 @@ describe('runs of messages nobody typed',()=>{
     expect(sentMessage(item)).toMatchObject({kind:'routine',title:'Morning check',preview:'Check the mailbox.'})
     expect(sentMessage(item)).toBe(sentMessage(item))
     expect(sentMessage(user('f','[Routine Apex : Tri du matin]\nPrévue le 25/12/2026.\n\nTrie.'))).toMatchObject({kind:'routine',title:'Tri du matin'})
-    expect(sentMessage(user('x','Resume',{resumeRequest:true}))).toBeUndefined()
+  })
+  it('folds what Apex sent to continue the work with the rest, and names only real senders',()=>{
+    const resume=user('b',RESUME_INTERRUPTED_PROMPT,{resumeRequest:true,delivery:'sent'})
+    expect(sentMessage(resume)).toMatchObject({kind:'resume',reason:'interrupted'})
+    const found=trafficRuns(conversationTurns([user('a',mail('One')),tool('a1'),resume,tool('b1')],false),()=>false)
+    expect(found.get('b')).toEqual({ids:['a','b'],senders:['One'],relayed:false,actions:2,errors:0})
+    expect(runs([user('a',mail('One')),user('b',RESUME_INTERRUPTED_PROMPT,{resumeRequest:true,delivery:'unconfirmed'})])).toEqual([])
   })
 })

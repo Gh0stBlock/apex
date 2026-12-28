@@ -479,7 +479,6 @@ input, textarea { font: inherit; color: inherit; }
 .process-progress-label { flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .process-progress-track { flex: 1; min-width: 40px; height: 4px; border-radius: 4px; overflow: hidden; background: var(--border); }
 .process-progress-fill { display: block; height: 100%; background: var(--accent); }
-.process-progress-track.indeterminate { background: repeating-linear-gradient(135deg, var(--border), var(--border) 5px, transparent 5px, transparent 10px); }
 .process-progress-current { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .api-cost {
@@ -543,6 +542,10 @@ input, textarea { font: inherit; color: inherit; }
 .category-group[data-expanded="true"] .category-folder { color: var(--text); }
 .category-group.drag-over .category-toggle { outline: 2px dashed var(--accent); outline-offset: -2px; }
 .category-empty { margin: 4px 10px 8px; font-size: 11px; color: var(--muted); }
+.category-group[data-empty] { margin: 2px 0; }
+.category-group[data-empty] .category-toggle { color: var(--muted); font-weight: 500; }
+.category-group[data-empty] .category-toggle:hover { background: none; }
+.category-group[data-empty] .category-chevron { visibility: hidden; }
 .category-drop-hint { display: none; margin-left: auto; white-space: nowrap; font-size: 10px; font-weight: 500; }
 .category-group.drag-over .category-drop-hint { display: inline; }
 .category-content { overflow: hidden; }

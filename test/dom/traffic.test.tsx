@@ -3,6 +3,7 @@
 import {act} from 'react'
 import {createRoot,type Root} from 'react-dom/client'
 import {afterAll,afterEach,beforeAll,beforeEach,expect,it,vi} from 'vitest'
+import {RESUME_INTERRUPTED_PROMPT} from '../../src/shared/recovery'
 import type {ConversationSnapshot,Item,RelaisEvent,SessionStatus} from '../../src/shared/types'
 
 let root:Root,host:HTMLDivElement,view:ConversationSnapshot,count=0
@@ -10,7 +11,7 @@ let store:typeof import('../../src/renderer/src/store'),Conversation:typeof impo
 const listeners:((value:RelaisEvent)=>void)[]=[],emit=(value:RelaisEvent)=>listeners.forEach(listener=>listener(value))
 const session=(id:string)=>({id,title:id,cwd:'/work',accountId:'alpha',pinned:false,archived:false,lastActivityAt:1,source:'relais',hasTranscript:true,status:'idle',heldElsewhere:false})
 const api:Record<string,unknown>={
-  boot:async()=>({prefs:{setupCompleted:true,language:'en',defaultAccountId:'alpha',defaultModel:'default',defaultEffort:'high',defaultMode:'default',recentCwds:[],modules:{}},accounts:[{id:'alpha',label:'Alpha',letter:'A',kind:'cli',configDir:null,color:'#788C5D',loggedIn:true}],sessions:[1,2,3,4].map(n=>session(`super-${n}`)),projects:[],dataDir:'/fixture'}),
+  boot:async()=>({prefs:{setupCompleted:true,language:'en',defaultAccountId:'alpha',defaultModel:'default',defaultEffort:'high',defaultMode:'default',recentCwds:[],modules:{}},accounts:[{id:'alpha',label:'Alpha',letter:'A',kind:'cli',configDir:null,color:'#788C5D',loggedIn:true}],sessions:[1,2,3,4,5,6,7].map(n=>session(`super-${n}`)),projects:[],dataDir:'/fixture'}),
   onEvent:(listener:typeof emit)=>{listeners.push(listener);return()=>{}},open:async()=>view,cloudTasks:async()=>({tasks:[]}),localServersBatch:async()=>({})
 }
 beforeAll(async()=>{
@@ -100,4 +101,25 @@ it('finds a word inside a folded run and shows the message that has it',async()=
   expect(host.querySelector('.conv-find-count')?.textContent).toBe('1 / 1')
   expect(lines()[0]).toContain('3 messages');expect(lines()[1]).toContain('Worker b')
   expect(host.querySelector<HTMLElement>('[data-message-id="b"] .traffic-body')?.hidden).toBe(false)
+})
+
+it('shows only what the user wrote as theirs: resumes, missions and receipts stay quiet',async()=>{
+  const mission='Review the form.\n\nApex delegated work: focus on this assigned task. Use an isolated worktree.'
+  await open([user('m',mission),...tools('m',2),reply('m-r','Two findings.'),user('p',RESUME_INTERRUPTED_PROMPT,{resumeRequest:true}),reply('p-r','Nothing was left.\n\nROUTINE OK 4fa21c'),
+    user('typed','Thanks, fix both.'),...tools('typed',1),reply('t-r','Fixed.'),user('r','[Apex routine: Sort]\nDue 08:00.\n\nSort.'),reply('r-r','ROUTINE OK 4fa21d')])
+  expect([...host.querySelectorAll('.msg.user')].map(node=>node.textContent)).toEqual(['Thanks, fix both.'])
+  expect(lines()).toEqual(['MissionReview the form.· 2 actions','Two findings.','Resuming interrupted work','Nothing was left.','Thanks, fix both.',expect.stringMatching(/^Process.*1 action$/),'Fixed.','RoutineSortSort.','Routine done'])
+  expect(host.textContent).not.toContain('ROUTINE OK');expect(host.textContent).toContain('Routine done')
+  const work=host.querySelector('.process')!
+  expect(work.className).toContain('quiet');expect(work.className).toContain('done')
+  await click(toggles('Resuming interrupted work'))
+  expect(host.querySelector('[data-message-id="p"] .traffic-body')?.textContent).toBe(RESUME_INTERRUPTED_PROMPT)
+})
+
+it('keeps a queued, unconfirmed or waiting state in sight, and only that, above the thread',async()=>{
+  await open([user('a','Go'),...tools('a',1)],'running')
+  expect(host.querySelector('.conversation-status')).toBeNull()
+  expect(host.querySelector('[role="status"]')?.textContent).toContain('Responding')
+  await open([user('a','Go'),...tools('a',1)],'waiting')
+  expect(host.querySelector('.conversation-status')?.textContent).toContain('Action needed')
 })

@@ -19,9 +19,12 @@ Apex should feel like a quiet native Mac app that shows a lot of work without sh
 - **Long content scrolls in its own box**, so the buttons under a long plan or a question stay reachable.
 - **The narrowest window is 900 px**, 700 px for a detached conversation (`src/main/index.ts`). Nothing may be cut
   there.
-- **What agents say to each other stays quiet.** A message nobody typed is one muted line, and a run of them folds into
-  one (`src/shared/traffic.ts`). What the user typed, a reply, a question, a request for attention and a failure never
-  fold.
+- **Only what the user typed looks typed.** A message nobody typed (another conversation, a routine, a resume, a
+  mission, carried-over context) is one muted line named by `src/shared/userMessage.ts`, and a run of them folds into
+  one (`src/shared/traffic.ts`). A new automatic prompt gets its kind there and in `iphone/ios`, in the same change.
+  What the user typed, a reply, a question, a request for attention and a failure never fold.
+- **A finished turn is its answer.** The work behind it is one muted line; model, tokens and state show on hover or
+  when it is opened. An empty folder is only its heading.
 - **Reading position is the user's.** New content never moves what they are reading
   (`src/renderer/src/components/useConversationScroll.ts`).
 

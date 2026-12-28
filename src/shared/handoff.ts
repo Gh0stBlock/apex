@@ -9,7 +9,8 @@ export function handoffTranscript(items: Item[]): string {
     if (item.kind === 'text') return [`ASSISTANT: ${item.text}`]
     if (item.kind === 'tool') return [`TOOL ${item.name}: ${JSON.stringify(item.input).slice(0, 700)}${item.done && item.result ? '\nRESULT: ' + item.result.slice(0, 1000) : ''}`]
     return []
-  })
+    // Quoted text never closes the quotation: what follows the closing tag is the user's message.
+  }).map(line => line.replace(/<\/(relais_handover|claude_ai_history)>/g, '<\\/$1>'))
   const transcript = visible.join('\n\n')
   return transcript.length > 48000
     ? `${visible.find((x) => x.startsWith('USER:'))?.slice(0, 2000) ?? ''}\n[Older context omitted]\n${transcript.slice(-45000)}`
@@ -34,6 +35,22 @@ export async function handoffWithFiles(items: Item[], cwd: string, from: string,
   return context
 }
 
+const NEW_MESSAGE = '\n\nNEW USER MESSAGE:\n'
+const ATTACHMENT_ONLY = '[Attachment]'
+
 export function promptWithHandoff(text: string, context: string | undefined): string {
-  return context ? `${context}\n\nNEW USER MESSAGE:\n${text || '[Attachment]'}` : text
+  return context ? `${context}${NEW_MESSAGE}${text || ATTACHMENT_ONLY}` : text
+}
+
+/**
+ * What the user wrote, without the context sent along: everything after the first marker that follows the quotation.
+ * A saved text cut before its marker stays whole, and the thread shows it as context.
+ */
+export function withoutHandoff(text: string): string {
+  if (!/^This (?:is a handover in the same Relais conversation from|conversation was imported from claude\.ai, project) /.test(text)) return text
+  const quoted = /<\/(?:relais_handover|claude_ai_history)>/.exec(text)
+  const at = text.indexOf(NEW_MESSAGE, quoted?.index ?? 0)
+  if (at < 0) return text
+  const message = text.slice(at + NEW_MESSAGE.length)
+  return message === ATTACHMENT_ONLY ? '' : message
 }

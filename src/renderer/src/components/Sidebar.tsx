@@ -386,7 +386,7 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
       <div className="sidebar-actions">
         <div className="search sidebar-search" role="search" aria-label={t('Recherche de conversations', 'Conversation search')}>
           <IconSearch width={14} height={14} aria-hidden="true" />
-          <input ref={searchRef} id="sidebar-search" type="search" aria-label={t('Rechercher une conversation', 'Search conversations')} aria-keyshortcuts="Meta+K" value={search} placeholder={t('Rechercher une conversation…', 'Search conversations…')} autoComplete="off" spellCheck={false} maxLength={300} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
+          <input ref={searchRef} id="sidebar-search" type="search" aria-label={t('Rechercher une conversation', 'Search conversations')} aria-keyshortcuts="Meta+K" value={search} placeholder={t('Rechercher…', 'Search…')} autoComplete="off" spellCheck={false} maxLength={300} onChange={e => setSearch(e.target.value)} onKeyDown={e => {
             if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); aiSearch.cancel(); setSearch('') }
             if (e.key === 'Enter' && !e.nativeEvent.isComposing && query) {
               e.preventDefault()

@@ -45,7 +45,7 @@ function promptText(e: Record<string, any>): string | undefined {
   const c = e.message?.content
   if (typeof c === 'string') {const visible=visibleProjectPrompt(c);return isTypedPrompt(visible) ? visible : undefined}
   if (Array.isArray(c)) {
-    const t = c.find((b: any) => b?.type === 'text' && typeof b.text === 'string' && isTypedPrompt(b.text))
+    const t = c.find((b: any) => b?.type === 'text' && typeof b.text === 'string' && isTypedPrompt(visibleProjectPrompt(b.text)))
     return t?.text?visibleProjectPrompt(t.text):undefined
   }
   return undefined

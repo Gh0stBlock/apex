@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,7 +8,7 @@ import { RemoteCore, RemoteObserver, type TailscaleView, type WireRequest } from
 import { DRAFT_MS } from '../src/hub'
 import { shortAuthString } from '../src/keys'
 import { b64url, type Clock } from '../src/protocol'
-import { trustedExecutable } from '../src/stt'
+import { applyDictionary, cleanTranscript, clearOldRecordings, dictationDictionary, dictationPrompt, trustedExecutable } from '../src/stt'
 import { FundingApprovals } from '../../../src/main/fundingApprovals'
 import type { PermissionDecision, PermissionRequest } from '../../../src/shared/types'
 import { FakePhone, FakeTailscale, p256, pairPayload, privateTempDir, sleep, TEST_HOST, TEST_PIN, TEST_PORT, waitFor } from './helpers'
@@ -663,8 +663,54 @@ describe('dictation engine trust', () => {
     const link = join(dir, 'link'); symlinkSync(bin, link)
     expect(trustedExecutable(link)).toBe(false)
     chmodSync(bin, 0o777); expect(trustedExecutable(bin)).toBe(false)
-    chmodSync(bin, 0o755); expect(trustedExecutable(bin, (process.getuid?.() ?? 0) + 12345)).toBe(false)
+    chmodSync(bin, 0o755); // A file owned by root is trusted for everyone: that is what this one is when the tests run as root.
+    expect(trustedExecutable(bin, (process.getuid?.() ?? 0) + 12345)).toBe(process.getuid?.() === 0)
     expect(trustedExecutable(join(dir, 'missing'))).toBe(false)
+  })
+})
+
+describe('dictation text', () => {
+  const dictionary = dictationDictionary({
+    vocabulary: [{ term: 'Vercel' }, 'Tailscale', { term: 42 }, { term: 'x'.repeat(200) }],
+    replacements: [
+      { sources: ['cloud', 'clode'], replacement: 'Claude' },
+      { sources: ['cloud code'], replacement: 'Claude Code' },
+      { sources: ['poule request', '$1'], replacement: 'pull request $&' },
+      { sources: 'broken', replacement: 'no' }, { sources: ['x'], replacement: 7 }, null
+    ],
+    settings: { ignored: true }
+  })
+
+  it('writes the user words the way their dictionary does, whole words only and longest first', () => {
+    expect(applyDictionary('Ouvre Cloud  code, puis clode et le cloudflare', dictionary)).toBe('Ouvre Claude Code, puis Claude et le cloudflare')
+    expect(applyDictionary('merge la poule request', dictionary)).toBe('merge la pull request $&')
+    expect(applyDictionary('l’été éclode', dictionary)).toBe('l’été éclode')
+    const nested = dictationDictionary({ replacements: [{ sources: ['north'], replacement: 'North Star' }, { sources: ['north star'], replacement: 'North Star' }] })
+    expect(applyDictionary('north and north star', nested)).toBe('North Star and North Star')
+  })
+
+  it('corrects nothing without a usable dictionary', () => {
+    for (const raw of [undefined, null, 'text', [], { vocabulary: 'x', replacements: {} }]) {
+      expect(applyDictionary('cloud', dictationDictionary(raw))).toBe('cloud')
+    }
+  })
+
+  it('gives the engine the user terms that fit its prompt', () => {
+    expect(dictationPrompt(dictionary)).toMatch(/Xcode, Vercel, Tailscale\.$/)
+    const long = dictationDictionary({ vocabulary: Array.from({ length: 300 }, (_, i) => `Term${i}`) })
+    expect(dictationPrompt(long).length).toBeLessThanOrEqual(620)
+  })
+
+  it('erases recordings an interrupted transcription left, and nothing else', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'apex-stt-')); cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    for (const name of ['0123456789abcdef.m4a', '0123456789abcdef.16k.wav', 'other.txt']) writeFileSync(join(dir, name), 'x')
+    clearOldRecordings(dir); expect(readdirSync(dir)).toHaveLength(3)
+    clearOldRecordings(dir, Date.now() + 11 * 60_000); expect(readdirSync(dir)).toEqual(['other.txt'])
+  })
+
+  it('returns nothing when the engine invented text over a silence', () => {
+    for (const noise of ['', ' . ', '...', "Sous-titres réalisés par la communauté d'Amara.org", '[Musique]']) expect(cleanTranscript(noise)).toBe('')
+    expect(cleanTranscript(' Ajoute\nun  bouton. ')).toBe('Ajoute un bouton.')
   })
 })
 
