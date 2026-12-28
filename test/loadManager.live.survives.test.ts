@@ -38,7 +38,8 @@ describe('what survives what',()=>{
   })
   live('no queue any more: one at a time, at the size the project gives, and the next queue counts the one that runs',{busy:10,aloneAfter:2},async it=>{
     const waiting=['a','b','c'].map(name=>it.vitest(name,{ms:700}))
-    await until('all of them wait',()=>it.waiting()===3)
+    // On a slow machine the first may already run alone.
+    await until('all of them asked',()=>it.waiting()+it.starts().length>=3)
     await it.queueKill()
     for(const run of waiting)clean(await run.done)
     const late=it.vitest('late',{ms:5000})
