@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createDecipheriv, generateKeyPairSync, randomBytes, verify } from 'node:crypto'
+import { chmodSync } from 'node:fs'
 import { join } from 'node:path'
 import { PushService, providerToken, sealPush } from '../src/push'
 import { privateTempDir } from './helpers'
@@ -48,5 +49,24 @@ describe('push', () => {
     svc.send('d', { conversationId: 'c', title: 't', excerpt: 'e' }) // not configured: nothing sent
     expect(new PushService(t.dir, () => null).register('d', { token: 'cd'.repeat(32), keyId, key }).ok).toBe(true)
     expect(join(t.dir, 'push.json')).toBeTruthy()
+  })
+
+  it('drops registration in memory even if push.json cannot be written, and persists on retry', () => {
+    const t = privateTempDir()
+    cleanup = t.cleanup
+    const svc = new PushService(t.dir, () => null)
+    const key = randomBytes(32).toString('base64url')
+    const keyId = randomBytes(16).toString('base64url')
+    expect(svc.register('d', { token: 'ab'.repeat(32), keyId, key }).ok).toBe(true)
+    chmodSync(t.dir, 0o500)
+    try {
+      expect(() => svc.unregister('d')).toThrow()
+    } finally {
+      chmodSync(t.dir, 0o700)
+    }
+    expect(() => svc.unregister('d')).not.toThrow()
+    const reloaded = new PushService(t.dir, () => null)
+    // Reloaded service has no old keyId conflict because the removal was persisted on retry.
+    expect(reloaded.register('d', { token: 'cd'.repeat(32), keyId, key: randomBytes(32).toString('base64url') }).ok).toBe(true)
   })
 })

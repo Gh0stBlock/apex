@@ -1,9 +1,12 @@
-import { accountModel } from '../../../shared/accountModels'
+import { useMemo } from 'react'
+import { accountMode, accountModel, defaultAccountMode, permissionModesFor } from '../../../shared/accountModels'
 import { primaryAccountUsage } from '../../../shared/accountUsage'
-import { accountReserveState, providerReserveStatus, routeProviderAccount, supportsAutoRouting, type AutoRoutedProvider } from '../../../shared/quota'
-import { currentUtilization, DEFAULT_MODEL, FALLBACK_MODELS, isApiAccount, PROVIDER_NAMES, providerOf, type Account, type AccountRouting, type Provider } from '../../../shared/types'
+import { accountReserveState, isFullQuotaActive, parseActiveAccountCounts, providerReserveStatus, routeProviderAccount, supportsAutoRouting, type AutoRoutedProvider } from '../../../shared/quota'
+import { currentUtilization, DEFAULT_MODEL, EFFORTS, FALLBACK_MODELS, isApiAccount, PERMISSION_MODES, PROVIDER_NAMES, providerOf, type Account, type AccountRouting, type Effort, type PermissionMode, type Prefs, type Provider } from '../../../shared/types'
+import { useI18n } from '../i18n'
 import { clockTime, isLimited, limitResetsAt, modelLabel, modelOptionLabel, percent, prettyModel, previousModelValues } from '../util'
 import { Badge } from './Badge'
+import { IconPen, IconShield, IconShieldOff } from './icons'
 import type { MenuOption } from './Menu'
 
 type Translate = (fr: string, en?: string) => string
@@ -225,4 +228,58 @@ export function resolveDisplayAccount(
     return routeProviderAccount([...accounts], provider, summary.model ?? 'default', { preferredId: summary.accountId, includeBlocked: true, active, stayOnPreferred: true, fullQuota })?.account ?? raw
   }
   return raw
+}
+
+/**
+ * What the account, model, effort and permission pickers show, for a conversation or for a new one: the composer and Agent Chat
+ * offer the same choices. `held`: the account cannot change for now, so the one at work is shown, not the one Auto would take.
+ */
+export function useAgentPickers({ accounts, prefs, activeKey, rawAccountId, rawAccount, rawProvider, accountRouting, model, effort, permissionMode, hasSession, busy, held = busy, detailed, badgeSize, currentHint }: {
+  accounts: Account[]
+  prefs: Prefs | undefined
+  activeKey: string
+  rawAccountId: string | null
+  rawAccount: Account | undefined
+  rawProvider: Provider
+  accountRouting: AccountRouting
+  model: string
+  effort: Effort
+  permissionMode: PermissionMode | undefined
+  hasSession: boolean
+  busy: boolean
+  held?: boolean
+  detailed: boolean
+  badgeSize: number
+  currentHint?: string
+}) {
+  const { t, language } = useI18n()
+  const active = useMemo(() => parseActiveAccountCounts(activeKey), [activeKey])
+  const fullQuota = isFullQuotaActive(prefs)
+  const route = accountRouting === 'auto' && supportsAutoRouting(rawProvider)
+    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active, stayOnPreferred: hasSession, fullQuota })
+    : undefined
+  const account = accountRouting === 'auto' && (!hasSession || !held) ? route?.account ?? rawAccount : rawAccount
+  const google = rawProvider === 'antigravity', isCodex = providerOf(account) === 'codex', apiAccount = isApiAccount(account)
+  const mode = accountMode(account, permissionMode ?? defaultAccountMode(account, prefs ?? { defaultMode: 'default' }))
+  const modelOptions = useMemo(() => buildModelOptions(account, model, prefs?.defaultModel, t, currentHint), [account, model, language, prefs?.defaultModel])
+  const accountPicker = useMemo(
+    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs?.defaultModel, hasSession, busy, google, accountRouting, detailed, badgeSize, active, fullQuota, t }),
+    [accounts, rawProvider, rawAccountId, model, prefs?.defaultModel, hasSession, busy, google, accountRouting, active, fullQuota, language]
+  )
+  return {
+    ...accountPicker, route, account, accountId: account?.id ?? rawAccountId, google,
+    efforts: isCodex || google || apiAccount ? account?.models?.find(m => m.value === model)?.efforts ?? [] : EFFORTS,
+    mode, modes: permissionModesFor(providerOf(account)), modeLabel: t(PERMISSION_MODES.find(o => o.value === mode)?.label ?? mode),
+    ModeIcon: mode === 'plan' ? IconPen : mode === 'bypassPermissions' ? IconShieldOff : IconShield,
+    modelPicker: {
+      className: 'composer-model', value: model, options: modelOptions, valueLabel: modelLabel(model, account),
+      title: google ? t('Modèles Gemini', 'Gemini models') : account?.provider === 'experiential' ? t('Modèles Experiential', 'Experiential models') : apiAccount ? t('Modèles Abliteration', 'Abliteration models') : isCodex ? t('Modèles OpenAI', 'OpenAI models') : t('Modèles Claude', 'Claude models'),
+      trigger: <span className="trigger-content"><span className="composer-picker-label">{modelLabel(model, account)}</span></span>
+    },
+    /** A model that does not take the current effort comes with its own. */
+    modelPatch: (value: string): { model: string; effort?: Effort } => {
+      const option = account?.models?.find(m => m.value === value)
+      return { model: value, ...(option?.efforts?.length && !option.efforts.includes(effort) ? { effort: option.defaultEffort ?? option.efforts[0] } : {}) }
+    }
+  }
 }

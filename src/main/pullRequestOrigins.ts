@@ -1,21 +1,23 @@
 // Which local conversation created each GitHub pull request. Native transcripts are read append-only,
 // from their last indexed offset, and only lines that create a PR (or answer one) are parsed.
-import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {open,stat} from 'node:fs/promises'
 import {join} from 'node:path'
 import {PullRequestCreationTracker,transcriptPullRequestCreations} from '../shared/coordination'
 import {pullRequestRef} from '../shared/pullRequests'
 import type {ItemPatch} from '../shared/types'
+import {readJsonFile,writeJsonAtomic,writeJsonAtomicAsync} from './atomicFile'
 
 interface FileState {size:number;mtimeMs:number;offset:number;pending:string[];pendingAt:number}
 interface Origin {owner:string;at:number}
-interface Deps {dir:string;transcripts:()=>{id:string;path:string}[];changed?:()=>void;now?:()=>number}
+interface Deps {dir:string;transcripts:()=>{id:string;path:string}[];changed?:()=>void;now?:()=>number;saveMs?:number}
 
 const NEEDLE=Buffer.from('gh pr create')
 const CHUNK=4*1024*1024
 const MAX_LINE=32*1024*1024
 const PENDING_WINDOW=8*1024*1024
 const MAX_ORIGINS=5000
+/** Saved at most once per window while transcripts grow, and synchronously on quit. */
+export const ORIGINS_SAVE_MS=5*60_000
 
 export class PullRequestOrigins {
   private origins=new Map<string,Origin>()
@@ -26,22 +28,24 @@ export class PullRequestOrigins {
   version=0
   private file:string
   private now:()=>number
+  private dirty=false
+  private saveTimer:ReturnType<typeof setTimeout> | null=null
+  private saveWrite:Promise<void>=Promise.resolve()
+  private saveWriting=false
+  private saveGeneration=0
   constructor(private deps:Deps) {
     this.file=join(deps.dir,'pull-request-origins.json')
     this.now=deps.now ?? Date.now
-    if(!existsSync(this.file)) return
-    try {
-      const saved=JSON.parse(readFileSync(this.file,'utf8'))
-      if(saved?.version!==1) return
-      for(const row of Array.isArray(saved.origins)?saved.origins:[]) {
-        const ref=typeof row?.[0]==='string'?pullRequestRef(row[0]):undefined
-        if(ref && typeof row[1]==='string' && row[1].length<=256 && Number.isFinite(row[2])) this.origins.set(ref.url.toLowerCase(),{owner:row[1],at:row[2]})
-      }
-      for(const row of Array.isArray(saved.files)?saved.files:[]) {
-        if(typeof row?.[0]!=='string' || ![1,2,3,5].every(index=>Number.isFinite(row[index])) || !Array.isArray(row[4])) continue
-        this.files.set(row[0],{size:row[1],mtimeMs:row[2],offset:row[3],pending:row[4].filter((id:unknown):id is string=>typeof id==='string').slice(-32),pendingAt:row[5]})
-      }
-    } catch { /* A missing optional index is rebuilt from the native transcripts. */ }
+    const saved=readJsonFile(this.file) as {version?:unknown;origins?:unknown;files?:unknown}|undefined
+    if(saved?.version!==1) return
+    for(const row of Array.isArray(saved.origins)?saved.origins:[]) {
+      const ref=typeof row?.[0]==='string'?pullRequestRef(row[0]):undefined
+      if(ref && typeof row[1]==='string' && row[1].length<=256 && Number.isFinite(row[2])) this.origins.set(ref.url.toLowerCase(),{owner:row[1],at:row[2]})
+    }
+    for(const row of Array.isArray(saved.files)?saved.files:[]) {
+      if(typeof row?.[0]!=='string' || ![1,2,3,5].every(index=>Number.isFinite(row[index])) || !Array.isArray(row[4])) continue
+      this.files.set(row[0],{size:row[1],mtimeMs:row[2],offset:row[3],pending:row[4].filter((id:unknown):id is string=>typeof id==='string').slice(-32),pendingAt:row[5]})
+    }
   }
 
   /** The conversation (Apex id) or native transcript id that first created this PR. */
@@ -60,7 +64,7 @@ export class PullRequestOrigins {
     }
     let changed=false
     for(const url of tracker.observe(patches)) changed=this.record(url,conversationId,this.now()) || changed
-    if(changed) {this.save();this.deps.changed?.()}
+    if(changed) {this.markDirty();this.deps.changed?.()}
   }
   forget(conversationId:string):void {this.trackers.delete(conversationId)}
 
@@ -95,7 +99,7 @@ export class PullRequestOrigins {
       await new Promise(resolve=>setImmediate(resolve))
     }
     for(const path of this.files.keys()) if(!present.has(path)){this.files.delete(path);dirty=true}
-    if(dirty || changed)this.save()
+    if(dirty || changed)this.markDirty()
     if(changed) this.deps.changed?.()
     return changed
   }
@@ -138,10 +142,52 @@ export class PullRequestOrigins {
     return changed
   }
 
+  private payload() {
+    return {version:1,origins:[...this.origins].map(([url,origin])=>[url,origin.owner,origin.at]),files:[...this.files].map(([path,state])=>[path,state.size,state.mtimeMs,state.offset,state.pending,state.pendingAt])}
+  }
+
+  private markDirty():void {
+    this.dirty=true
+    if(this.saveTimer) return
+    this.saveTimer=setTimeout(()=>{
+      this.saveTimer=null
+      void this.saveAsync()
+    },this.deps.saveMs ?? ORIGINS_SAVE_MS)
+    this.saveTimer.unref?.()
+  }
+
+  saveAsync():Promise<void> {
+    this.saveWrite=this.saveWrite.then(async()=>{
+      if(!this.dirty) return
+      this.dirty=false
+      this.saveWriting=true
+      const generation=++this.saveGeneration
+      try {
+        await writeJsonAtomicAsync(this.file,this.payload(),{shouldCommit:()=>generation===this.saveGeneration})
+      } catch {
+        this.dirty=true
+      } finally {
+        this.saveWriting=false
+      }
+    })
+    return this.saveWrite
+  }
+
+  /** On quit: save pending offset/origin updates synchronously and cancel any older async write. */
+  flush():void {
+    if(this.saveTimer) {
+      clearTimeout(this.saveTimer)
+      this.saveTimer=null
+    }
+    if(!this.dirty && !this.saveWriting) return
+    this.dirty=false
+    ++this.saveGeneration
+    this.save()
+  }
+
   private save():void {
     try {
-      const value={version:1,origins:[...this.origins].map(([url,origin])=>[url,origin.owner,origin.at]),files:[...this.files].map(([path,state])=>[path,state.size,state.mtimeMs,state.offset,state.pending,state.pendingAt])}
-      writeFileSync(this.file+'.tmp',JSON.stringify(value),{mode:0o600});renameSync(this.file+'.tmp',this.file)
+      writeJsonAtomic(this.file,this.payload())
     } catch { /* The index is optional and can be rebuilt. */ }
   }
 }

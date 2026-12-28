@@ -47,16 +47,16 @@ enum MediaCache {
         }
     }
 
-    static func manifest(_ c: String, item: String, text: String) -> [ConversationMedia]? {
+    static func manifest(_ c: String, item: String, text: String, serverEpoch: String? = nil) -> [ConversationMedia]? {
         lock.withLock {
             guard let dir = try? directory(), let data = try? Data(contentsOf: dir.appendingPathComponent("manifest-" + key(c, item + "\0" + text) + ".json")),
-                  let manifest = try? JSONDecoder().decode(ConversationMediaManifest.self, from: data), manifest.isValid else { return nil }
-            return manifest.items
+                  let manifest = try? JSONDecoder().decode(ConversationMediaManifest.self, from: data) else { return nil }
+            return manifest.usableItems(forEpoch: serverEpoch)
         }
     }
 
-    static func saveManifest(_ refs: [ConversationMedia], conversation: String, item: String, text: String, epoch: UInt64) throws {
-        let manifest = ConversationMediaManifest(items: refs)
+    static func saveManifest(_ refs: [ConversationMedia], conversation: String, item: String, text: String, epoch: UInt64, serverEpoch: String? = nil) throws {
+        let manifest = ConversationMediaManifest(items: refs, serverEpoch: serverEpoch)
         guard manifest.isValid else { throw ConversationMediaError.invalidDownload }
         try writeEntry(try JSONEncoder().encode(manifest), named: "manifest-" + key(conversation, item + "\0" + text) + ".json", epoch: epoch)
     }

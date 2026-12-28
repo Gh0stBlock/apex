@@ -1,6 +1,4 @@
-import {execFile} from 'node:child_process'
 import {open, stat} from 'node:fs/promises'
-import {childEnv} from './env'
 import {readDeliveryGh} from './deliveryGit'
 import {completeLines} from './transcripts'
 import {pullRequestRef, pullRequestUrls, transcriptReferenceTexts, type PullRequestRef, type PullRequestSnapshot, type PullRequestStatus} from '../shared/pullRequests'
@@ -34,16 +32,6 @@ export function verifiedPullRequest(ref: PullRequestRef, value: any, checkedAt: 
   return {...identity,state:merged?'merged':value.state==='closed'?'closed':value.draft?'draft':'open',base:branch(value.base?.ref),head:branch(value.head?.ref),checkedAt}
 }
 
-async function readGitHub(ref: PullRequestRef): Promise<unknown> {
-  const env=await childEnv(null)
-  env.GH_HOST='github.com';env.GH_PROMPT_DISABLED='1';env.GIT_TERMINAL_PROMPT='0'
-  delete env.GH_DEBUG;delete env.GH_FORCE_TTY
-  return new Promise((resolve,reject)=>execFile('gh',['api','--hostname','github.com',`repos/${ref.repository}/pulls/${ref.number}`],{env,timeout:12_000,maxBuffer:1024*1024},(error,stdout)=>{
-    if (error) {reject(new Error('GitHub verification unavailable'));return}
-    try {resolve(JSON.parse(stdout))} catch {reject(new Error('Invalid GitHub response'))}
-  }))
-}
-
 async function readGitHubBatch(refs:PullRequestRef[]):Promise<Map<number,unknown>> {
   const [owner,name]=refs[0].repository.split('/')
   const fields='url number state isDraft mergedAt baseRefName headRefName'
@@ -66,8 +54,6 @@ export class PullRequests {
   private observed=new Map<string,string[]>()
   private cache=new Map<string,{at:number;value?:PullRequestStatus;unavailable:boolean}>()
   private pending=new Map<string,Promise<PullRequestStatus | undefined>>()
-  private active=0
-  private waiting:(()=>void)[]=[]
   private now:()=>number
   constructor(private deps:Deps) {this.now=deps.now ?? Date.now}
 
@@ -82,7 +68,28 @@ export class PullRequests {
     if (!source) throw new Error('Conversation introuvable')
     const fileUrls=await Promise.all([...new Set(source.paths)].slice(-6).map(path=>this.fileUrls(path)))
     const urls=pullRequestUrls([...source.texts,...fileUrls.flat(),...(this.observed.get(id) ?? [])].join('\n')).reverse()
-    const values=await Promise.all(urls.map(url=>this.check(pullRequestRef(url)!)))
+    const refs=urls.map(url=>pullRequestRef(url)!)
+    const readBatch=this.deps.readBatch ?? (this.deps.read?undefined:readGitHubBatch)
+    const loads=new Map<string,()=>Promise<unknown>>()
+    if (readBatch) {
+      const repositories=new Map<string,PullRequestRef[]>()
+      for (const ref of refs) {
+        const key=ref.url.toLowerCase(), known=this.cache.get(key)
+        if (this.pending.has(key) || (known && ((known.value?.state==='merged' && !known.unavailable) || this.now()-known.at<TTL))) continue
+        const repo=ref.repository.toLowerCase()
+        if (!repositories.has(repo)) repositories.set(repo,[])
+        repositories.get(repo)!.push(ref)
+      }
+      for (const group of repositories.values()) for (let offset=0;offset<group.length;offset+=40) {
+        const page=group.slice(offset,offset+40), result=readBatch(page)
+        for (const ref of page) loads.set(ref.url.toLowerCase(),async()=>(await result).get(ref.number))
+      }
+    }
+    const values=await Promise.all(refs.map(ref=>{
+      const key=ref.url.toLowerCase(), known=this.cache.get(key)
+      if (known && !known.unavailable && known.value?.state==='merged') return Promise.resolve(known.value)
+      return this.check(ref,loads.get(key))
+    }))
     return {pullRequests:values.filter((value):value is PullRequestStatus=>!!value),unavailable:values.filter(value=>!value).length}
   }
 
@@ -143,7 +150,7 @@ export class PullRequests {
     if (known && this.now()-known.at<TTL) return Promise.resolve(known.value ? {...known.value,...(known.unavailable?{stale:true}:{})} : undefined)
     const existing=this.pending.get(key)
     if (existing) return existing
-    const fetched=load?load().then(raw=>verifiedPullRequest(ref,raw,this.now())):this.fetch(ref)
+    const fetched=(load?load():(this.deps.read ?? (({repository,number})=>readDeliveryGh(['api','--hostname','github.com',`repos/${repository}/pulls/${number}`],12_000)))(ref)).then(raw=>verifiedPullRequest(ref,raw,this.now()))
     const request=fetched.then(value=>{
       boundedSet(this.cache,key,{at:this.now(),value,unavailable:false})
       return value
@@ -154,12 +161,5 @@ export class PullRequests {
     }).finally(()=>this.pending.delete(key))
     this.pending.set(key,request)
     return request
-  }
-
-  private async fetch(ref:PullRequestRef):Promise<PullRequestStatus> {
-    if (this.active>=3) await new Promise<void>(resolve=>this.waiting.push(resolve))
-    else this.active++
-    try {return verifiedPullRequest(ref,await (this.deps.read ?? readGitHub)(ref),this.now())}
-    finally {const next=this.waiting.shift();if(next) next();else this.active--}
   }
 }

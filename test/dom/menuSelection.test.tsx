@@ -75,4 +75,21 @@ describe('Real picker event ordering',()=>{
     await act(async()=>{document.activeElement!.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}))})
     expect(document.activeElement?.getAttribute('data-value')).toBe('claude-fable-5-1')
   })
+  it('stays wired once while its owner redraws, calls the latest close and follows a change of content',async()=>{
+    let observers=0,height=40
+    vi.stubGlobal('ResizeObserver',class {constructor(){observers++} observe(){} disconnect(){}})
+    const listen=vi.spyOn(window,'addEventListener'),added=(name:string)=>listen.mock.calls.filter(call=>call[0]===name).length
+    vi.spyOn(HTMLElement.prototype,'getBoundingClientRect').mockImplementation(()=>({height,width:220,left:0,top:0,right:220,bottom:height}) as DOMRect)
+    const closed:number[]=[]
+    const draw=(turn:number,labels:string[])=>act(async()=>root.render(<ContextMenu x={20} y={window.innerHeight-60} actions={labels.map(label=>({label,onSelect:()=>{}}))} onClose={()=>closed.push(turn)}/>))
+    await draw(0,['Pin'])
+    const wired=[observers,added('resize'),added('scroll'),added('pointerdown'),added('blur')],top=()=>parseFloat(document.querySelector<HTMLElement>('.context-menu')!.style.top),before=top()
+    for(let turn=1;turn<=10;turn++)await draw(turn,['Pin'])
+    expect([observers,added('resize'),added('scroll'),added('pointerdown'),added('blur')]).toEqual(wired)
+    height=200;await draw(11,['Pin','Archive','Rename'])
+    expect(top()).toBeLessThan(before)
+    await act(async()=>{window.dispatchEvent(new Event('blur'))})
+    expect(closed).toEqual([11])
+    vi.restoreAllMocks()
+  })
 })

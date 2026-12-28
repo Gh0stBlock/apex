@@ -6,11 +6,9 @@ import {
 } from '../shared/launchRelaunch'
 import type {LaunchView} from '../shared/localRoutines'
 import type {RecoveryReasonCode,RecoveryRecord,RecoveryResult} from '../shared/recovery'
+import {QuotaHeldError} from './limitManager'
 import type {Store} from './store'
 
-/** Recovery batch started by the user or Agent Chat at launch: wait this long for it before giving up. */
-const RECOVERY_WAIT_MS=60_000
-const RECOVERY_POLL_MS=1000
 /** Reasons that clear by themselves or once the user signs in: tried again every 5 minutes, for a day at most. */
 const RETRY_CODES=new Set<LaunchRelaunchCode>(['account_limited','account_signed_out','held_elsewhere','missing_session'])
 const RETRY_MS=5*60_000
@@ -24,8 +22,10 @@ interface Deps {
   unavailable:(id:string)=>{code:RecoveryReasonCode;detail?:string}|undefined
   /** Never spend API credits unattended. */
   apiBilled:(id:string)=>boolean
+  /** Permission rank of the conversation now. Undefined: not listed yet. */
+  rank:(id:string)=>number|undefined
   recoveryPhase:(id:string)=>RecoveryRecord['phase']|undefined
-  recoveryBusy:()=>boolean
+  /** Recovery's queue: it waits for a batch started by the user or Agent Chat. */
   resumeRecovery:(ids:string[])=>Promise<RecoveryResult>
   send:(id:string,prompt:string,valid:()=>boolean)=>Promise<void>
   notice:(id:string,text:string)=>void
@@ -59,9 +59,9 @@ export function launchViews(store:Store,title:(id:string)=>string|undefined):Lau
 
 /**
  * Turns relaunch on or off for conversations the caller already validated. Saved before returning, or rolled back.
- * An omitted prompt keeps the current one; an empty prompt restores the default.
+ * An omitted prompt keeps the current one, with the lower rank of the two; an empty prompt restores the default.
  */
-export function setLaunchRelaunch(store:Store,ids:readonly string[],enabled:boolean,prompt?:string,now=Date.now()):void {
+export function setLaunchRelaunch(store:Store,ids:readonly string[],enabled:boolean,rank:number,prompt?:string,now=Date.now()):void {
   if(prompt!==undefined && prompt.length>MAX_LAUNCH_RELAUNCH_PROMPT)throw Error(`Prompt de relance limité à ${MAX_LAUNCH_RELAUNCH_PROMPT} caractères.`)
   const unique=[...new Set(ids)]
   if(enabled) {
@@ -72,7 +72,8 @@ export function setLaunchRelaunch(store:Store,ids:readonly string[],enabled:bool
   const outcomes=store.state.launchRelaunch ? {...store.state.launchRelaunch} : undefined
   for(const id of unique) {
     const current=store.session(id).launchRelaunch,text=prompt===undefined?current?.prompt:prompt.trim()
-    store.patchSession(id,{launchRelaunch:enabled?{addedAt:current?.addedAt ?? now,...(text?{prompt:text}:{})}:undefined})
+    const kept=prompt===undefined && text?Math.min(current?.rank ?? rank,rank):rank
+    store.patchSession(id,{launchRelaunch:enabled?{addedAt:current?.addedAt ?? now,...(text?{prompt:text}:{}),rank:kept}:undefined})
     if(!enabled && store.state.launchRelaunch?.[id]){const next={...store.state.launchRelaunch};delete next[id];store.state.launchRelaunch=next}
   }
   try {store.flush()}
@@ -120,19 +121,28 @@ export class LaunchRelaunch {
   }
 
   private async dispatch():Promise<void> {
+    // Set before ranks were kept: taken as set with today's permissions, once.
+    for(const {id,config} of launchRelaunchTargets(this.deps.store)) {
+      const rank=this.deps.rank(id)
+      if(config.rank===undefined && rank!==undefined)this.deps.store.patchSession(id,{launchRelaunch:{...config,rank}})
+    }
     const configured=new Set(launchRelaunchTargets(this.deps.store).map(item=>item.id))
     const stale=Object.keys(this.outcomes).filter(id=>!configured.has(id))
     for(const id of stale)delete this.outcomes[id]
     if(stale.length)this.deps.store.save()
     if(!configured.size)return
     await this.sleep(LAUNCH_RELAUNCH_DELAY_MS)
+    const interrupted:Promise<unknown>[]=[]
     // Re-read after the delay: the user may have turned one off meanwhile.
     for(const {id} of launchRelaunchTargets(this.deps.store)) {
       if(!this.deps.alive())return
       const config=this.deps.store.session(id).launchRelaunch
       if(!config || this.deps.store.session(id).deleted || this.outcomes[id]?.launchId===this.launchId)continue
-      if(await this.relaunch(id,config))await this.sleep(LAUNCH_RELAUNCH_STAGGER_MS)
+      // Recovery has its own queue: the others do not wait for it.
+      if(this.deps.recoveryPhase(id)==='pending')interrupted.push(this.relaunch(id,config))
+      else if(await this.relaunch(id,config))await this.sleep(LAUNCH_RELAUNCH_STAGGER_MS)
     }
+    await Promise.all(interrupted)
   }
 
   private async relaunch(id:string,config:LaunchRelaunchConfig):Promise<boolean> {
@@ -149,11 +159,14 @@ export class LaunchRelaunch {
     const blocked=this.deps.unavailable(id)
     if(blocked)return this.skip(id,blocked.code,blocked.detail)
     if(this.deps.apiBilled(id))return this.skip(id,'api_billed')
+    // Same rule as routines: a text set with fewer rights never runs with more.
+    if(config.rank!==undefined && (this.deps.rank(id) ?? 0)>config.rank)return this.skip(id,'permissions_widened')
     if(!this.save(id,{launchId:this.launchId,phase:'sending',at:now}))return this.skip(id,'save_failed')
     this.deps.changed()
     try {
       await this.deps.send(id,launchPrompt(config.prompt),()=>this.deps.alive())
     } catch(error) {
+      if(error instanceof QuotaHeldError)return this.skip(id,'account_limited')
       this.save(id,{launchId:this.launchId,phase:'uncertain',at:this.now(),reason:'send_unconfirmed',detail:error instanceof Error?error.message.slice(0,300):String(error).slice(0,300)})
       this.surface(id,'send_unconfirmed')
       return false
@@ -165,11 +178,9 @@ export class LaunchRelaunch {
 
   /** The conversation was interrupted when Apex closed: continue it through Recovery, which records the result. */
   private async resumeInterrupted(id:string):Promise<boolean> {
-    for(let waited=0;this.deps.recoveryBusy() && waited<RECOVERY_WAIT_MS;waited+=RECOVERY_POLL_MS)await this.sleep(RECOVERY_POLL_MS)
-    if(!this.deps.alive())return false
-    if(this.deps.recoveryPhase(id)!=='pending')return this.skip(id,'recovery_active')
     let result:RecoveryResult|undefined
     try {result=await this.deps.resumeRecovery([id])} catch {result=undefined}
+    if(!this.deps.alive())return false
     if(!result || (!result.started && !result.awaiting))return this.skip(id,'recovery_active')
     this.save(id,{launchId:this.launchId,phase:'resumed',at:this.now()})
     this.deps.changed()

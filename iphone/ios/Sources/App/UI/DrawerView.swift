@@ -682,7 +682,6 @@ struct DrawerView: View {
     private func rowOrganizing(_ tree: ConversationGroups) -> RowOrganizing {
         RowOrganizing(dragged: { dragging.flatMap { store.summary($0) } },
                       plan: { Organizing.plan($0, onto: $1, zone: $2, tree: tree, sessions: store.sessions, prefs: store.prefs, canPin: store.supportsConversationManage) },
-                      canGroup: { Organizing.canGroup($0, under: $1, sessions: store.sessions) },
                       begin: { dragging = $0 },
                       perform: { drop($0, $1, $2) })
     }

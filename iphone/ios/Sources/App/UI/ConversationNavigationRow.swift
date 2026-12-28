@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 struct RowOrganizing {
     var dragged: () -> Summary?
     var plan: (_ source: Summary, _ target: Summary, _ zone: DropZone) -> [OrganizeChange]?
-    var canGroup: (_ source: Summary, _ organizer: Summary) -> Bool
     var begin: (String) -> Void
     var perform: (_ payload: NSItemProvider?, _ sourceId: String, _ changes: [OrganizeChange]) -> Void
 

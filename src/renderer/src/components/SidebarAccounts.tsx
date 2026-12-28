@@ -17,7 +17,7 @@ export function SidebarAccounts() {
   const accounts=useApp(state=>state.accounts)
   const collapsed=useApp(state=>state.prefs.sidebarAccountsCollapsed!==false)
   const rawFullQuotaUntil=useApp(state=>state.prefs?.fullQuotaUntil)
-  const [,setTick]=useState(0)
+  const [tick,setTick]=useState(0)
   const activeUntil=sanitizeFullQuotaUntil(rawFullQuotaUntil)
 
   useEffect(()=>{
@@ -25,7 +25,7 @@ export function SidebarAccounts() {
     const delay=Math.min(60_000,Math.max(250,activeUntil-Date.now()+50))
     const timer=window.setTimeout(()=>setTick(n=>n+1),delay)
     return ()=>window.clearTimeout(timer)
-  },[activeUntil])
+  },[activeUntil,tick])
 
   const until=activeUntil===undefined?'':`${t('jusqu’à','until')} ${clockTime(Math.round(activeUntil/1000))}`
   const title=collapsed?t(`Afficher les ${accounts.length} comptes`,`Show ${accounts.length} accounts`):t('Replier les comptes','Collapse accounts')

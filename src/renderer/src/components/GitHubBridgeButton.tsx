@@ -11,6 +11,7 @@ import { isModuleEnabled } from '../../../shared/modules'
 import type { SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { api, select, toast, updateSession, useApp } from '../store'
+import { hourMinute } from '../time'
 import { AgentChatPickers, type AgentChatModelPatch } from './AgentChatPickers'
 import { IconChat, IconCheck, IconChevronDown, IconCopy, IconDocument, IconExternal, IconImage, IconSliders, IconUsers, IconX } from './icons'
 import { errorText, reducedMotion, useCopyState, usePopoverDismiss } from './ui'
@@ -63,17 +64,13 @@ function attachmentBadgeLabel(att: { name: string; kind: GitHubBridgeAttachment[
   return /\.([A-Za-z0-9]{1,5})$/.exec(att.name)?.[1]?.toUpperCase() || 'FILE'
 }
 
-function formatTime(epochMs: number, language: string): string {
-  try { return new Date(epochMs).toLocaleTimeString(language === 'en' ? 'en-GB' : 'fr-FR', { hour: '2-digit', minute: '2-digit' }) } catch { return '' }
-}
-
 function clampSize(size: { width: number; height: number }) {
   const maxW = typeof window !== 'undefined' ? Math.max(380, Math.min(920, window.innerWidth - 28)) : 920
   const maxH = typeof window !== 'undefined' ? Math.max(400, window.innerHeight - 64) : 900
   return { width: Math.round(Math.min(maxW, Math.max(380, size.width))), height: Math.round(Math.min(maxH, Math.max(400, size.height))) }
 }
 
-function useResizablePanel(panelRef: React.RefObject<HTMLDivElement | null>) {
+function useResizablePanel(panelRef: React.RefObject<HTMLDivElement | null>, open: boolean) {
   const [size, setSize] = useState(() => {
     try {
       const p = JSON.parse(localStorage.getItem(SIZE_STORAGE_KEY) ?? 'null') as { width?: unknown; height?: unknown } | null
@@ -82,8 +79,11 @@ function useResizablePanel(panelRef: React.RefObject<HTMLDivElement | null>) {
     return DEFAULT_SIZE
   })
   const [resizing, setResizing] = useState(false)
-  const sizeRef = useRef(size)
+  const sizeRef = useRef(size), release = useRef<(() => void) | undefined>(undefined)
   sizeRef.current = size
+  // A panel closed in the middle of a drag leaves no listener behind and saves nothing.
+  useEffect(() => { if (!open) { release.current?.(); setResizing(false) } }, [open])
+  useEffect(() => () => release.current?.(), [])
 
   const startResize = (edge: ResizeEdge) => (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
@@ -91,6 +91,7 @@ function useResizablePanel(panelRef: React.RefObject<HTMLDivElement | null>) {
     const rect = panelRef.current?.getBoundingClientRect()
     const startW = rect?.width || sizeRef.current.width, startH = rect?.height || sizeRef.current.height
     const { clientX: startX, clientY: startY } = event
+    release.current?.()
     setResizing(true)
     const onMove = (e: PointerEvent) => {
       const clamped = clampSize({
@@ -102,6 +103,10 @@ function useResizablePanel(panelRef: React.RefObject<HTMLDivElement | null>) {
     const onUp = () => {
       setResizing(false)
       try { localStorage.setItem(SIZE_STORAGE_KEY, JSON.stringify(sizeRef.current)) } catch { /* best-effort */ }
+      release.current?.()
+    }
+    release.current = () => {
+      release.current = undefined
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
@@ -283,7 +288,7 @@ function AgentChatMessageRow({ comment, expanded, language, onToggle }: {
             {attachments.length === 1 ? attachmentBadgeLabel(attachments[0]) : `${attachments.length} ${t('fichiers', 'files')}`}
           </span>
         )}
-        <span className="agent-chat-msg-time">{formatTime(comment.createdAt, language)}</span>
+        <span className="agent-chat-msg-time">{hourMinute(comment.createdAt, language)}</span>
         <IconChevronDown className="agent-chat-chevron" width={12} height={12} aria-hidden="true" />
       </button>
       {expanded && (
@@ -381,7 +386,7 @@ function EnabledAgentChatButton() {
   // Synchronous guard: a send started from an older render (plug then ask) must never run twice.
   const sendInFlightRef = useRef(false)
 
-  const { size: clampedSize, resizing, startResize } = useResizablePanel(panelRef)
+  const { size: clampedSize, resizing, startResize } = useResizablePanel(panelRef, open)
   const roomKnownAgents = (room?.knownAgents ?? []).join(', ')
   const showSettings = drawer === 'settings', showShare = drawer === 'share'
 

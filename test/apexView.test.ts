@@ -90,7 +90,7 @@ describe('apex-view protocol', () => {
     expect(get(views, `apex-view://v/${first}`).status).toBe(404)
   })
 
-  it('grants only clipboard writes to Apex trusted main frame, never other permissions or frames (P2-2)', () => {
+  it('grants only clipboard writes to Apex trusted main frame, never other permissions or frames', () => {
     const trusted = (url: string) => url === 'apex://app/index.html'
     expect(uiPermission('clipboard-sanitized-write', {isMainFrame: true, requestingUrl: 'apex://app/index.html'}, trusted)).toBe(true)
     for (const permission of ['media', 'display-capture', 'geolocation', 'clipboard-read', 'notifications', 'openExternal', 'hid'])
@@ -100,7 +100,7 @@ describe('apex-view protocol', () => {
     expect(uiPermission('clipboard-sanitized-write', {isMainFrame: true, requestingUrl: 'https://evil.example'}, trusted)).toBe(false)
   })
 
-  it('sends views with DNS-prefetch off and same-origin resource policy, and refuses nested frames (P2-3)', () => {
+  it('sends views with DNS-prefetch off and same-origin resource policy, and refuses nested frames', () => {
     const views = new ApexViews(), id = views.register('<p>x</p>'), response = views.serve(new Request(`apex-view://v/${id}`))
     expect(response.headers.get('X-DNS-Prefetch-Control')).toBe('off')
     expect(response.headers.get('Cross-Origin-Resource-Policy')).toBe('same-origin')

@@ -56,7 +56,17 @@ export async function launchCloud(
   const task = field(prompt, 12000, 'cloud task')
   if (environment && !/^[a-zA-Z0-9_~-]{1,200}$/.test(environment)) throw Error('Invalid cloud environment.')
   const path = receiptPath(dir, session, key)
-  const previous = cloudReceipt(dir, session, key)
+  const payloadHash = createHash('sha256')
+    .update(JSON.stringify([cwd, account.id, task, environment]))
+    .digest('hex')
+  // A receipt of an earlier version does not say what it was for: it still answers its own request.
+  const saved = () => {
+    const receipt: (CloudReceipt & { payloadHash?: string }) | null = cloudReceipt(dir, session, key)
+    if (receipt?.payloadHash && receipt.payloadHash !== payloadHash)
+      throw Error('This request ID belongs to a different cloud task.')
+    return receipt
+  }
+  const previous = saved()
   if (previous) return previous
   const bin = await codexBin()
   if (!bin || !(await cloudCapability())) throw Error('This Codex engine does not support cloud launch.')
@@ -72,9 +82,9 @@ export async function launchCloud(
   ])) as { sha?: string }
   if (published?.sha !== head) throw Error('Select the published default branch for this repository.')
   const env = await codexEnv(account.configDir)
-  const existing = cloudReceipt(dir, session, key)
+  const existing = saved()
   if (existing) return existing
-  let value: CloudReceipt = { state: 'submitting' }
+  let value: CloudReceipt & { payloadHash: string } = { state: 'submitting', payloadHash }
   function save() {
     writeJsonAtomic(path, value, { mkdir: true, durable: true })
   }

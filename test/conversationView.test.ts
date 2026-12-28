@@ -87,4 +87,26 @@ describe('Summary revisions sent to windows',()=>{
       expect(moved.summary.coordinatorId).toBeUndefined();expect(moved.revision).toBe(listed.revision!+1)
     }finally{t.dispose()}
   })
+  it('prunes removed conversations from viewRevisions while keeping revisions monotonic if one returns',()=>{
+    const revisions=new ViewRevisions(),a=summary('a'),b=summary('b')
+    // Cold state: empty catalog.
+    expect(revisions.catalog([])).toEqual([])
+    const first=revisions.catalog([a,b])
+    expect(first.map(s=>s.revision)).toEqual([1,1])
+    expect(revisions.unchanged(a)).toBe(true)
+    expect(revisions.unchanged(b)).toBe(true)
+    // Removing b drops its cached serialized summary from viewRevisions while keeping a intact.
+    revisions.catalog([a])
+    expect(revisions.unchanged(a)).toBe(true)
+    expect(revisions.unchanged(b)).toBe(false)
+    expect(((revisions as any).sent as Map<string,unknown>).has('b')).toBe(false)
+    // If b ever returns, its revision stays strictly greater than the revision windows already saw.
+    const back=revisions.catalog([a,b])
+    expect(back.find(s=>s.id==='b')?.revision).toBeGreaterThan(1)
+    // Large churn bounds both sent and revisions maps.
+    for(let i=0;i<1200;i++)revisions.summary(summary(`gone-${i}`))
+    revisions.catalog([a])
+    expect(((revisions as any).sent as Map<string,unknown>).size).toBe(1)
+    expect(((revisions as any).revisions as Map<string,unknown>).size).toBeLessThanOrEqual(1025)
+  })
 })

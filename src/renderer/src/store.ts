@@ -768,7 +768,6 @@ export function openSettings(tab: SettingsTab = 'accounts', focusId?: string): v
 export function openSetup(open: boolean): void { set({ setupOpen: open, ...(open ? { accountsOpen: false } : {}) }) }
 export function openActivity(open: boolean): void { set({ activityOpen: open }) }
 export function openDesignPalette(open: boolean): void { set({ designPaletteOpen: open }) }
-export function setLoadManager(loadManager: LoadView | null): void { set({ loadManager }) }
 export async function refreshLoadManager(): Promise<LoadView> {
   const view = await api.loadManager()
   set({ loadManager: view })

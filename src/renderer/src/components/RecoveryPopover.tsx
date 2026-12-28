@@ -5,6 +5,7 @@ import { PROVIDER_NAMES, type SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { menuPosition, type MenuBounds } from '../menuNavigation'
 import { api, select, toast, useApp } from '../store'
+import { timeAgo } from '../time'
 import { Badge } from './Badge'
 import { IconX } from './icons'
 import { errorText, usePopoverDismiss } from './ui'
@@ -15,17 +16,6 @@ const STATUS_CHIP: Partial<Record<RecoveryStatus, { label: [string, string]; rol
   confirming: { label: ['En attente de Google…', 'Awaiting Google…'], role: 'status' },
   uncertain: { label: ['À vérifier', 'Needs review'] },
   blocked: { label: ['Bloqué', 'Blocked'] }
-}
-
-function formatRelative(ms: number, language: string): string {
-  const min = Math.max(0, Math.round((Date.now() - ms) / 60_000))
-  const en = language === 'en'
-  if (min < 1) return en ? 'just now' : 'à l’instant'
-  if (min < 60) return en ? `${min} min ago` : `il y a ${min} min`
-  const hr = Math.round(min / 60)
-  if (hr < 24) return en ? `${hr} h ago` : `il y a ${hr} h`
-  const d = Math.round(hr / 24)
-  return en ? `${d} d ago` : `il y a ${d} j`
 }
 
 export function normalizeInterruptedStatus(c: InterruptedConversation): RecoveryStatus {
@@ -127,7 +117,7 @@ export function RecoveryList({ conversations, resuming, batchProgress, currentId
     const account = c.accountId ? accounts.find(a => a.id === c.accountId) : undefined
     const reason = c.reasonCode && RECOVERY_REASON_LABELS[c.reasonCode] ? t(...RECOVERY_REASON_LABELS[c.reasonCode]) : c.errorDetail ?? c.error
     const chip = STATUS_CHIP[status]
-    const meta = [PROVIDER_NAMES[c.provider], account?.label, c.at > 0 ? formatRelative(c.at, language) : undefined].filter(Boolean).join(' · ')
+    const meta = [PROVIDER_NAMES[c.provider], account?.label, c.at > 0 ? timeAgo(c.at, language) : undefined].filter(Boolean).join(' · ')
     return (
       <li key={c.id} className={`recovery-row status-${status}`} data-recovery-id={c.id} data-recovery-status={status}>
         <input type="checkbox" className="recovery-row-check" checked={status === 'pending' && selected.has(c.id)}

@@ -234,6 +234,7 @@ private struct ApexWebView: UIViewRepresentable {
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
         cfg.dataDetectorTypes = []
         cfg.mediaTypesRequiringUserActionForPlayback = .all
+        cfg.userContentController.addUserScript(WKUserScript(source: ApexViewTemplate.frameHardeningScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         cfg.userContentController.add(WeakMessageHandler(context.coordinator), name: Coordinator.channel)
         let view = WKWebView(frame: .zero, configuration: cfg)
         view.isOpaque = false; view.backgroundColor = .clear; view.scrollView.backgroundColor = .clear
@@ -255,6 +256,7 @@ private struct ApexWebView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        view.configuration.userContentController.removeAllUserScripts()
         view.configuration.userContentController.removeScriptMessageHandler(forName: Coordinator.channel)
         view.navigationDelegate = nil; view.uiDelegate = nil; view.stopLoading()
     }

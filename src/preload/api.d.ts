@@ -47,7 +47,7 @@ import type {
 } from '../shared/passwordVault'
 import type {BrowserViewportLease} from '../shared/browser'
 import type {EngineKind} from '../shared/managedRuntimes'
-import type {GitHubBridgeAcceptInput,GitHubBridgeAttachment,GitHubBridgeAttachmentInput,GitHubBridgeAttachRoomInput,GitHubBridgeConfigInput,GitHubBridgeCreateInput,GitHubBridgeEntry,GitHubBridgeInviteResult,GitHubBridgeOpenThreadInput,GitHubBridgePreparedAttachment,GitHubBridgeQuickCreateInput,GitHubBridgeSnapshot,GitHubBridgeUpdateInput,GitHubOpenThread} from '../shared/githubBridge'
+import type {GitHubBridgeAttachment,GitHubBridgeAttachmentInput,GitHubBridgeAttachRoomInput,GitHubBridgeConfigInput,GitHubBridgeEntry,GitHubBridgeInviteResult,GitHubBridgePreparedAttachment,GitHubBridgeQuickCreateInput,GitHubBridgeSnapshot,GitHubBridgeUpdateInput} from '../shared/githubBridge'
 import type {PrefModuleId} from '../shared/modules'
 import type {LoadSettings,LoadView} from '../shared/loadManager'
 import type {PublicUpdateStatus,TelemetryPrefs,TelemetryPreview,TelemetryStateView} from '../shared/telemetry'
@@ -60,7 +60,6 @@ export interface RelaisApi {
   cancelEngine(engine:EngineKind):Promise<void>
   inspectSetupAccount(id:string):Promise<AccountSetupCheck>
   selectCloudEnvironment(id:string):Promise<void>
-  cancelCloudEnvironment(id:string):Promise<void>
   completeSetup(cwd:string,mode?:PermissionMode,accountId?:string):Promise<void>
   resumeInterrupted(target?:string | string[],interactive?:boolean,allowMissing?:boolean):Promise<RecoveryResult>
   forgetInterrupted(id:string):Promise<void>
@@ -103,18 +102,12 @@ export interface RelaisApi {
   createRoutine(input: RoutineCreateInput): Promise<RoutineCreateResponse>
   /** One call for every visible sidebar row; null marks a failed read for that id. */
   pullRequestsBatch(ids: string[]): Promise<[string, PullRequestSnapshot | null][]>
-  githubBridgeState(): Promise<GitHubBridgeSnapshot>
   githubBridgeConfigure(patch: GitHubBridgeConfigInput): Promise<GitHubBridgeSnapshot>
   githubBridgeQuickCreate(input?: GitHubBridgeQuickCreateInput): Promise<GitHubBridgeSnapshot>
   githubBridgeInvite(username: string): Promise<GitHubBridgeInviteResult>
   githubBridgeAttachRoom(input: GitHubBridgeAttachRoomInput): Promise<GitHubBridgeSnapshot>
   githubBridgeAskAgent(instruction: string, attachments?: GitHubBridgeAttachmentInput[], attentionId?: string): Promise<void>
   githubBridgeClearAttention(id: string, attentionId?: string): Promise<void>
-  githubBridgeSetDefaultRepo(repo: string): Promise<GitHubBridgeSnapshot>
-  githubBridgeListThreads(repo?: string): Promise<GitHubOpenThread[]>
-  githubBridgeAcceptIncoming(input: GitHubBridgeAcceptInput): Promise<GitHubBridgeEntry>
-  githubBridgeOpenThread(input: GitHubBridgeOpenThreadInput): Promise<GitHubBridgeEntry>
-  githubBridgeCreate(input: GitHubBridgeCreateInput): Promise<GitHubBridgeEntry>
   githubBridgeUpdate(id: string, patch: GitHubBridgeUpdateInput): Promise<GitHubBridgeEntry>
   githubBridgeRemove(id: string): Promise<void>
   githubBridgeReply(id: string, text: string, attachments?: GitHubBridgeAttachmentInput[]): Promise<void>
@@ -219,7 +212,6 @@ export interface RelaisApi {
   vaultDismiss(requestId: string): Promise<void>
   /** Brings the keyboard back from a web page to the pop-up that just opened over it. */
   vaultFocus(): Promise<void>
-  vaultTotp(id: string): Promise<VaultTotpCode | null>
   vaultImportCsv(): Promise<VaultImportResult | null>
   vaultFillTab(sessionId: string, entryId: string, fields?: VaultFillField[], submit?: boolean): Promise<VaultFillResult>
   onEvent(cb: (e: RelaisEvent) => void): () => void

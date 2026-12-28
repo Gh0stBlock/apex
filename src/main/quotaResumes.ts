@@ -1,8 +1,10 @@
 import {createHash} from 'node:crypto'
 import {conversationQuota} from '../shared/quota'
 import {conversationLink} from '../shared/conversationLinks'
+import {conversationBusy,REQUEST_ID} from '../shared/orchestration'
 import {RESUME_INTERRUPTED_PROMPT} from '../shared/recovery'
 import {isApiAccount,providerOf,type Account,type SessionSummary} from '../shared/types'
+import {QuotaHeldError,type LimitPause} from './limitManager'
 import type {Store} from './store'
 
 type State='scheduled'|'dispatching'|'submitted'|'cancelled'|'skipped'|'unconfirmed'
@@ -17,14 +19,16 @@ interface Deps {
   lastUser:(id:string)=>Promise<string|null>
   pending:(id:string)=>boolean
   refresh:(id:string)=>Promise<void>
-  send:(id:string,text:string,valid:()=>boolean)=>Promise<void>
+  send:(id:string,text:string,valid:()=>boolean)=>Promise<unknown>
   /** permissionRank and steering-lock rule between two conversations; absent means refused across conversations. */
   maySteer?:(sourceId:string,targetId:string)=>boolean
+  /** The resume Apex already plans by itself for a conversation waiting for quota. It is the only one. */
+  automatic?:(id:string)=>Pick<LimitPause,'accountId'|'model'|'dueAt'|'nextCheckAt'>|undefined
 }
 const digest=(v:unknown)=>createHash('sha256').update(JSON.stringify(v)).digest('hex')
 const accountIdentity=(a:Account)=>digest([a.id,a.provider,a.configDir,a.accountUuid,a.orgId,a.email])
 const route=(s:SessionSummary,a:Account)=>digest([s.cwd,s.model,s.effort,s.permissionMode,s.fastMode===true,s.projectId,accountIdentity(a)])
-const busy=(s:SessionSummary)=>s.status==='running' || s.status==='starting' || s.status==='waiting' || !!s.background?.count || !!s.pendingMessages?.queued
+const ALREADY_PLANNED='Apex already resumes this conversation by itself when the quota reopens. Nothing was sent twice.'
 const states:State[]=['scheduled','dispatching','submitted','cancelled','skipped','unconfirmed']
 
 export function savedQuotaResumes(input:unknown):Record<string,QuotaResume>{
@@ -42,7 +46,8 @@ export function savedQuotaResumes(input:unknown):Record<string,QuotaResume>{
   return rows
 }
 
-function view(r:QuotaResume){
+interface ResumeView {sourceId:string;targetId:string;accountId:string;model:string;state:'in_progress'|Exclude<State,'dispatching'>;resetAt:string|null;nextCheckAt:string|null;note:string|null}
+function view(r:QuotaResume):ResumeView{
   return {sourceId:r.sourceId,targetId:r.targetId,accountId:r.accountId,model:r.model,state:r.state==='dispatching'?'in_progress':r.state,
     resetAt:new Date(r.dueAt).toISOString(),nextCheckAt:r.state==='scheduled'?new Date(r.checkAt).toISOString():null,note:r.note ?? null}
 }
@@ -68,20 +73,27 @@ export class QuotaResumes {
     this.records[key]=row
     try{this.deps.store.flush()}catch(err){if(old)this.records[key]=old;else delete this.records[key];throw err}
   }
-  async request(sourceId:string,input:Input,valid:()=>boolean):Promise<ReturnType<typeof view>>{
+  private automatic(sourceId:string,targetId:string):ResumeView|undefined {
+    const row=this.deps.automatic?.(targetId)
+    return row && {sourceId,targetId,accountId:row.accountId,model:row.model,state:'scheduled',resetAt:row.dueAt===null?null:new Date(row.dueAt).toISOString(),nextCheckAt:new Date(row.nextCheckAt).toISOString(),
+      note:'Apex already resumes this conversation by itself when the quota reopens, with any prompt waiting in it. No other resume was created, and this one is not yours to cancel.'}
+  }
+  async request(sourceId:string,input:Input,valid:()=>boolean):Promise<ResumeView>{
     const source=this.deps.summary(sourceId),sourceAccount=this.deps.store.account(source?.accountId)
     if(!valid() || this.stopped || !source || source.archived || !sourceAccount?.loggedIn || sourceAccount.loginPending)throw Error('Conversation source indisponible.')
     const {target_id:targetId,request_id:requestId,action='schedule'}=input
-    if(typeof targetId!=='string' || !targetId || targetId.length>256 || typeof requestId!=='string' || !/^[a-z0-9][a-z0-9_.-]{2,79}$/i.test(requestId) || !['schedule','status','cancel'].includes(String(action)))throw Error('Cible, action ou request_id invalide.')
+    if(typeof targetId!=='string' || !targetId || targetId.length>256 || typeof requestId!=='string' || !REQUEST_ID.test(requestId) || !['schedule','status','cancel'].includes(String(action)))throw Error('Cible, action ou request_id invalide.')
     const key=digest([sourceId,requestId]),old=this.records[key]
     if(old){
       if(old.targetId!==targetId || old.sourceIdentity!==accountIdentity(sourceAccount))throw Error('Ce reçu appartient à une autre cible ou identité.')
       if(action==='cancel' && old.state==='scheduled'){this.save(key,{...old,state:'cancelled'});this.arm()}
       return view(this.records[key])
     }
-    if(action!=='schedule')throw Error('Aucune reprise avec ce request_id.')
     // A scheduled continuation steers the target: same rank and lock rule as a cross-conversation message.
-    if(targetId!==sourceId && !this.deps.maySteer?.(sourceId,targetId))throw Error('Une conversation restreinte ne peut pas programmer la reprise d’une conversation verrouillée ou avec moins de garde-fous.')
+    const maySteer=targetId===sourceId || !!this.deps.maySteer?.(sourceId,targetId),planned=maySteer?this.automatic(sourceId,targetId):undefined
+    if(planned)return planned
+    if(action!=='schedule')throw Error('Aucune reprise avec ce request_id.')
+    if(!maySteer)throw Error('Une conversation restreinte ne peut pas programmer la reprise d’une conversation verrouillée ou avec moins de garde-fous.')
     const s=this.deps.summary(targetId),a=this.deps.store.account(s?.accountId)
     if(!s || !a?.loggedIn || a.loginPending || !s.model || s.archived || s.heldElsewhere || s.transition || s.scheduledAccountId || this.deps.store.session(targetId).preparedMission)throw Error('Conversation de destination indisponible.')
     const quota=conversationQuota(a,s.model,s.limit)
@@ -91,12 +103,12 @@ export class QuotaResumes {
     const current=this.deps.summary(targetId),currentAccount=this.deps.store.account(current?.accountId)
     const liveSource=this.deps.store.account(this.deps.summary(sourceId)?.accountId)
     if(!valid() || this.stopped || !current || !currentAccount?.loggedIn || !liveSource?.loggedIn || accountIdentity(liveSource)!==accountIdentity(sourceAccount) || route(current,currentAccount)!==identity || current.archived || current.heldElsewhere || current.transition || current.scheduledAccountId || current.lastActivityAt!==s.lastActivityAt)throw Error('Le fil a changé pendant la demande.')
-    if(this.records[key])return this.request(sourceId,input,valid)
+    if(this.records[key] || this.automatic(sourceId,targetId))return this.request(sourceId,input,valid)
     if(this.forTarget(targetId).length)throw Error('Une reprise est déjà prévue pour ce fil.')
     if(Object.keys(this.records).length>=4096)throw Error('La liste des reçus de reprise est pleine.')
-    if(busy(s) && !userId)throw Error('Impossible d’identifier le tour à reprendre.')
+    if(conversationBusy(s) && !userId)throw Error('Impossible d’identifier le tour à reprendre.')
     const row:QuotaResume={sourceId,targetId,accountId:a.id,model:s.model,identity,sourceIdentity:accountIdentity(sourceAccount),
-      state:'scheduled',dueAt,checkAt:dueAt,createdAt:Date.now(),attempts:0,activityAt:busy(s)?null:s.lastActivityAt,userId}
+      state:'scheduled',dueAt,checkAt:dueAt,createdAt:Date.now(),attempts:0,activityAt:conversationBusy(s)?null:s.lastActivityAt,userId}
     this.save(key,row);this.arm();return view(row)
   }
   private sameRoute(row:QuotaResume){
@@ -115,6 +127,7 @@ export class QuotaResumes {
     const skip=(note:string)=>this.save(key,{...row,state:'skipped',note})
     if(!pending())return
     if(!this.sameRoute(row)){skip('The conversation or account changed or is unavailable.');return}
+    if(this.deps.automatic?.(row.targetId)){skip(ALREADY_PLANNED);return}
     // Refresh at the deadline even with the Mac app in the background. Never infer headroom from the clock.
     try{await this.deps.refresh(row.accountId)}catch{if(pending())this.retry(key,row);return}
     if(!pending())return
@@ -128,13 +141,13 @@ export class QuotaResumes {
       const next=Date.parse(quota.blockedUntil)
       this.save(key,{...row,dueAt:next,checkAt:next,attempts:0,note:'The provider extended the limit.'});return
     }
-    if(busy(dst) || this.deps.pending(dst.id) || !!dst.pendingMessages?.unconfirmed || (row.activityAt!==null && dst.lastActivityAt!==row.activityAt)){
+    if(conversationBusy(dst) || this.deps.pending(dst.id) || !!dst.pendingMessages?.unconfirmed || (row.activityAt!==null && dst.lastActivityAt!==row.activityAt)){
       skip('The target is already active, needs attention or has newer work.');return
     }
     const userId=await this.deps.lastUser(dst.id)
     if(!pending())return
     const current=this.deps.summary(dst.id)
-    if(!this.sameRoute(row) || !current || busy(current) || current.lastActivityAt!==dst.lastActivityAt || this.deps.pending(dst.id) || current.pendingMessages?.unconfirmed || userId!==row.userId){
+    if(!this.sameRoute(row) || !current || conversationBusy(current) || current.lastActivityAt!==dst.lastActivityAt || this.deps.pending(dst.id) || current.pendingMessages?.unconfirmed || userId!==row.userId){
       skip('The target changed or needs attention.');return
     }
     const claimed={...row,state:'dispatching' as const,note:undefined}
@@ -143,7 +156,10 @@ export class QuotaResumes {
       const guard=()=>this.records[key]===claimed && this.sameRoute(row) && !this.deps.pending(dst.id) && conversationQuota(this.deps.store.account(row.accountId)!,row.model,this.deps.summary(dst.id)?.limit).status==='available'
       if(!guard()){skip('The target is no longer ready.');return}
       await this.deps.send(dst.id,`[Scheduled quota resume]\nSource: ${conversationLink(row.sourceId)}\n\n${RESUME_INTERRUPTED_PROMPT}`,guard)
-    }catch{this.save(key,{...row,state:'unconfirmed',note:'Check the target conversation before any further send.'});return}
+    }catch(error){
+      if(error instanceof QuotaHeldError){if(this.deps.automatic?.(row.targetId))skip(ALREADY_PLANNED);else this.retry(key,row);return}
+      this.save(key,{...row,state:'unconfirmed',note:'Check the target conversation before any further send.'});return
+    }
     this.save(key,{...row,state:'submitted',note:'Continuation submitted to the engine.'})
   }
   async runDue(){

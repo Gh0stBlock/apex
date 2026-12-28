@@ -114,6 +114,19 @@ struct Checks {
         item.merge(ChatItem(id: "t", result: "ok", done: true))
         check(item.kind == "tool" && item.result == "ok" && item.done == true, "item merge")
 
+        // Optional user message delivery state decodes, displays queued/unconfirmed, and keeps "sent" sticky.
+        let legacyUser = decode(ChatItem.self, #"{"id":"u0","kind":"user","text":"old mac"}"#)
+        check(legacyUser?.delivery == nil && legacyUser?.deliveryNotice == nil, "delivery: absent field from older Mac decodes as nil")
+        var queuedUser = decode(ChatItem.self, #"{"id":"u1","kind":"user","text":"hi","delivery":"queued"}"#)!
+        check(queuedUser.deliveryNotice == .queued && !queuedUser.deliveryNotice!.allowsCheck, "delivery: queued shows waiting notice")
+        let unconfUser = decode(ChatItem.self, #"{"id":"u2","kind":"user","text":"hi","delivery":"unconfirmed"}"#)!
+        check(unconfUser.deliveryNotice == .unconfirmed && unconfUser.deliveryNotice!.allowsCheck, "delivery: unconfirmed shows warning with check action")
+        queuedUser.merge(ChatItem(id: "u1", delivery: "sent"))
+        check(queuedUser.delivery == "sent" && queuedUser.deliveryNotice == nil, "delivery: sent patch clears waiting notice")
+        queuedUser.merge(ChatItem(id: "u1", delivery: "unconfirmed"))
+        check(queuedUser.delivery == "sent" && queuedUser.deliveryNotice == nil, "delivery: sent is monotonic and never downgrades on merge")
+        check(ChatItem(id: "a1", kind: "text", text: "reply", delivery: "queued").deliveryNotice == nil, "delivery: non-user items ignore delivery notice")
+
         let ev = decode(EventLine.self, #"{"seq":3,"t":"items","c":"x","items":[{"id":"a","kind":"tool","name":"Bash","input":{"command":"ls","n":2},"h":"hh"}]}"#)
         check(ev?.items?.first?.input?["command"]?.string == "ls", "event decode")
         let limitNull = decode(EventLine.self, #"{"seq":4,"t":"limit","c":"x","limit":null}"#)
@@ -149,6 +162,15 @@ struct Checks {
             (n, "0", "999", "text/plain", false, "media transfer rejects a changed total size"),
             (n, "0", s, "application/json", false, "media transfer rejects an unexpected content type"),
         ] { check(MediaTransfer.acceptsChunk(ref, offset: 0, count: count, offsetHeader: off, sizeHeader: size, typeHeader: type) == ok, name) }
+        // Epoch-tagged manifests reject stale Mac epochs online, accept matching epoch, and allow offline viewing.
+        let tagged = ConversationMediaManifest(items: [ref], serverEpoch: "ep-1")
+        check(tagged.usableItems(forEpoch: "ep-1") == [ref], "manifest matches current Mac epoch")
+        check(tagged.usableItems(forEpoch: "ep-2") == nil, "stale-epoch manifest is rejected online after Mac restart")
+        check(tagged.usableItems(forEpoch: nil) == [ref] && tagged.usableItems(forEpoch: "") == [ref], "cached manifest stays usable offline when epoch is unknown")
+        let legacyJson = (try? JSONEncoder().encode(ConversationMediaManifest(items: [ref]))).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let legacyDecoded = decode(ConversationMediaManifest.self, legacyJson)
+        check(legacyDecoded?.serverEpoch == nil && legacyDecoded?.usableItems(forEpoch: "ep-1") == nil && legacyDecoded?.usableItems(forEpoch: nil) == [ref],
+              "untagged legacy manifest decodes cleanly and forces refresh once online")
         guard let root = checksRoot else { check(false, "isolated media storage root"); return }
         MediaCache.testingDirectory = root.appendingPathComponent("media-cache")
         defer { MediaCache.wipe(); MediaCache.testingDirectory = nil }
@@ -569,9 +591,9 @@ struct Checks {
             try Cache.saveConversationStrict("c", CachedConversation(items: [], status: "idle", outgoing: [o]))
             let restored = Cache.loadConversation("c")?.outgoing.first
             check(restored?.prepared?.body == body && restored?.precedingUserIds == ["earlier"] && restored?.echoedItemId == "echo", "pending operation reloads exact bytes and its reconciliation baseline")
-            let beforeWipe = Cache.revision
+            let beforeWipe = Cache.wipeEpoch
             Cache.wipe()
-            Cache.saveImage(String(repeating: "a", count: 64), body, expectedRevision: beforeWipe)
+            Cache.saveImage(String(repeating: "a", count: 64), body, expectedEpoch: beforeWipe)
             check(Cache.loadImage(String(repeating: "a", count: 64)) == nil, "late image write cannot restore content after a wipe")
             let blocker = base.appendingPathComponent("not-a-directory")
             try Data([1]).write(to: blocker)
@@ -677,6 +699,58 @@ struct Checks {
         check(replay.count == 2 && raced.items.map(\.id) == ["question", "answer"], "page replay keeps the final answer and excludes pre-snapshot/unsequenced events")
         check(raced.draft == nil && !raced.isWorking && raced.turns[0].messages.first?.text == "complete", "completion during loading clears the stale draft and reveals the answer")
 
+        // After a newer page loads (seq 105), replayed delta stream events (seq <= 105 in the same epoch) must not overwrite it.
+        let deltaRaced = ConversationModel(id: "delta-raced")
+        deltaRaced.replace(with: Page(seq: 105, status: "idle", draft: nil, approvals: [], limit: nil, items: [user("u1", "hi"), ChatItem(id: "a1", kind: "text", text: "final", phase: "final")]), epoch: "ep1")
+        let staleEvents = [
+            #"{"seq":101,"t":"status","c":"delta-raced","status":"running"}"#,
+            #"{"seq":102,"t":"items","c":"delta-raced","items":[{"id":"a1","kind":"text","text":"stale partial","phase":"progress"}]}"#,
+            #"{"seq":103,"t":"permission","c":"delta-raced","approval":{"approvalId":"ap1","provider":"claude","toolName":"Bash","inputPreview":"ls","sensitive":false}}"#,
+            #"{"seq":104,"t":"limit","c":"delta-raced","limit":{"accountId":"acc","message":"old limit"}}"#,
+            #"{"seq":105,"t":"turn-done","c":"delta-raced","isError":true}"#
+        ].map { decode(EventLine.self, $0)! }
+        var staleApplied = 0
+        for ev in staleEvents where deltaRaced.applyLiveEvent(ev, epoch: "ep1") { staleApplied += 1 }
+        check(staleApplied == 0 && deltaRaced.status == "idle" && deltaRaced.approvals.isEmpty && deltaRaced.limit == nil && deltaRaced.items.last?.text == "final",
+              "stale replayed stream events (seq <= syncedSeq in same epoch) do not overwrite newer page state")
+        let freshEv = decode(EventLine.self, #"{"seq":106,"t":"status","c":"delta-raced","status":"running"}"#)!
+        check(deltaRaced.applyLiveEvent(freshEv, epoch: "ep1") && deltaRaced.status == "running",
+              "newer stream events (seq > syncedSeq) still apply")
+        let newEpochEv = decode(EventLine.self, #"{"seq":1,"t":"status","c":"delta-raced","status":"idle"}"#)!
+        check(deltaRaced.applyLiveEvent(newEpochEv, epoch: "ep2") && deltaRaced.status == "idle",
+              "events from a new epoch are not blocked by old syncedSeq")
+        let coldModel = ConversationModel(id: "delta-cold")
+        let coldEv = decode(EventLine.self, #"{"seq":5,"t":"status","c":"delta-cold","status":"running"}"#)!
+        check(coldModel.applyLiveEvent(coldEv, epoch: "ep1") && coldModel.status == "running",
+              "cold model without syncedSeq accepts sequenced events")
+
+        // Watched live events advance syncedSeq; unwatched do not; unchanged page clears stale draft.
+        let watched = ConversationModel(id: "watched")
+        watched.replace(with: Page(seq: 20, status: "running", draft: Draft(text: "typing...", thinking: true), approvals: [], limit: nil, items: [user("u1", "hi")]), epoch: "ep1")
+        let liveItem = decode(EventLine.self, #"{"seq":21,"t":"items","c":"watched","items":[{"id":"a1","kind":"text","text":"done","phase":"final"}]}"#)!
+        check(watched.applyLiveEvent(liveItem, epoch: "ep1", watching: true) && watched.syncedSeq == 21,
+              "watched live event advances syncedSeq in same epoch")
+        let unwatchedDone = decode(EventLine.self, #"{"seq":22,"t":"turn-done","c":"watched","isError":false}"#)!
+        check(watched.applyLiveEvent(unwatchedDone, epoch: "ep1", watching: false) && watched.syncedSeq == 21,
+              "unwatched event does not advance syncedSeq")
+        let link = UUID(), relink = UUID()
+        var coverage = LiveCoverage()
+        check(!coverage.covers("c1", connection: link) && !coverage.covers("c1", connection: nil), "nothing is covered before a page")
+        coverage.begin("c1", connection: link)
+        check(coverage.covers("c1", connection: link) && !coverage.covers("c2", connection: link), "only the conversation of the page is covered")
+        check(!coverage.covers("c1", connection: relink) && !coverage.covers("c1", connection: nil), "a page read before a reconnection covers nothing after it")
+        coverage.end()
+        check(!coverage.covers("c1", connection: link), "leaving the conversation or a missed presence ends it")
+        coverage.begin("c1", connection: nil)
+        check(!coverage.covers("c1", connection: nil), "a page read without a connection covers nothing")
+        watched.draft = "stale draft"; watched.thinking = true
+        watched.replace(with: Page(unchanged: true, seq: 22, status: "idle", draft: nil, approvals: [], limit: nil, items: nil), epoch: "ep1")
+        check(watched.draft == nil && !watched.thinking && watched.syncedSeq == 22,
+              "unchanged page clears stale draft and thinking when draft is absent")
+        watched.replace(with: Page(unchanged: true, seq: 23, status: "running", draft: Draft(text: "fresh", thinking: true), approvals: [], limit: nil, items: nil), epoch: "ep1")
+        check(watched.draft == "fresh" && watched.thinking && watched.syncedSeq == 23,
+              "unchanged page keeps a live draft when present")
+
         let prepared = PreparedMutation(method: "POST", target: "/v1/conv/c/send", body: Data(repeating: 7, count: 1000), operationId: "op", epoch: "e1")
         let json = (try? JSONEncoder().encode(out("op", "t", images: 1, .unknown, prepared: prepared))).flatMap { String(data: $0, encoding: .utf8) } ?? ""
         check(json.contains("\"operationId\":\"op\"") && json.contains("\"body\":\"\"") && !json.contains("BwcH"), "cached record never embeds the frozen body")
@@ -736,10 +810,37 @@ struct Checks {
             (false, true, full, .active, false, true, "TakeoffGate: launches once attached, laid out, active and uncovered"),
         ] { check(TakeoffGate.canLaunch(launched: launched, hasWindow: win, bounds: size, visibility: vis, privacyCovered: cover) == want, name) }
 
-        var framing = EventFraming(maximumLineBytes: 8), framed: [Data] = []
-        for b in "123\n\n456\n".utf8 { if let line = try? framing.append(b) { framed.append(line) } }
+        // Delete and agentChat (askAgent, reply) require Face ID (K_sens); read/metadata actions do not.
+        check(RemoteCommandPolicy.sensitiveReason(method: "delete") != nil, "deleteConversation requires Face ID")
+        check(RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: "askAgent") != nil, "askAgentChat requires Face ID")
+        check(RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: "reply") != nil, "replyAgentChat requires Face ID")
+        check(RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: "refresh") == nil
+            && RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: "markRead") == nil
+            && RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: "clearAttention") == nil
+            && RemoteCommandPolicy.sensitiveReason(method: "organize") == nil,
+            "non-sensitive actions do not prompt Face ID")
+
+        // Reconnect backoff caps at 15 s without resetting sessions on every offline tick; idle event-driven funding stops polling.
+        var backoff: UInt64 = 1, seqBackoff: [UInt64] = [backoff]
+        for _ in 0..<7 { backoff = ReconnectBackoff.nextDelay(after: backoff); seqBackoff.append(backoff) }
+        check(seqBackoff == [1, 2, 4, 8, 15, 15, 15, 15], "offline reconnect backoff caps at 15 seconds")
+        check(ReconnectBackoff.shouldResetConnections(consecutiveFailures: 1)
+            && !ReconnectBackoff.shouldResetConnections(consecutiveFailures: 2)
+            && !ReconnectBackoff.shouldResetConnections(consecutiveFailures: 3)
+            && ReconnectBackoff.shouldResetConnections(consecutiveFailures: 4),
+            "offline reconnect does not rebuild URLSessions on every repeated failure")
+        check(FundingPolling.nextIntervalNanoseconds(supportsEvents: true, hasPending: false, isWorking: false) == nil,
+              "funding polling stops when Mac supports funding events and queue is empty")
+        check(FundingPolling.nextIntervalNanoseconds(supportsEvents: true, hasPending: true, isWorking: false) == 20_000_000_000,
+              "funding polling keeps 20 s expiry refresh while cards are pending")
+        check(FundingPolling.nextIntervalNanoseconds(supportsEvents: false, hasPending: false, isWorking: true) == 4_000_000_000
+            && FundingPolling.nextIntervalNanoseconds(supportsEvents: false, hasPending: false, isWorking: false) == 25_000_000_000,
+            "legacy Mac without funding events keeps fallback polling intervals")
+
+        var framing = EventFraming(maximumLineBytes: 8)
+        let framed = (try? framing.append(contentsOf: Data("123\n\n456\n".utf8))) ?? []
         check(framed.map { String(data: $0, encoding: .utf8)! } == ["123", "456"], "NDJSON frames lines and skips blank keepalives")
-        checkThrows("oversize event line rejected") { for b in "123456789".utf8 { _ = try framing.append(b) } }
+        checkThrows("oversize event line rejected") { _ = try framing.append(contentsOf: Data("123456789".utf8)) }
     }
 
     /// Process fold, usage gauges, wallet (same rules as the Mac's sidebar and conversation).
@@ -867,6 +968,15 @@ struct Checks {
         check(draftDeltaLine?.t == "draft-delta" && draftDeltaLine?.append == " world", "draft-delta event line decodes")
         let agentChatLine = decode(EventLine.self, #"{"t":"agent-chat","snapshot":{"room":{"id":"b1","repository":"example/room","number":1,"url":"https://github.com/example/room/issues/1","agentLabel":"Claude","autoReply":true,"status":"active","unreadCount":2,"lastActivityAt":1000,"watcher":{"live":true},"attention":[{"id":"a1","topic":"Release","summary":"Need sign-off","createdAt":900}],"comments":[]},"totalUnread":2,"attentionCount":1,"activeCount":1}}"#)
         check(agentChatLine?.snapshot?.attentionCount == 1 && agentChatLine?.snapshot?.room?.watcher?.live == true, "agent-chat snapshot event decodes")
+        // Agent Chat origin classification matches Mac protocol values.
+        func comment(_ origin: String) -> AgentChatComment {
+            AgentChatComment(id: 1, author: "a", body: "hi", createdAt: 1, origin: origin)
+        }
+        check(comment("self-human").isHuman && !comment("self-human").isOwnAgent, "self-human renders as human")
+        check(comment("peer-human").isHuman && !comment("peer-human").isOwnAgent, "peer-human renders as human")
+        check(!comment("self-agent").isHuman && comment("self-agent").isOwnAgent, "self-agent renders as own agent")
+        check(!comment("peer-agent").isHuman && !comment("peer-agent").isOwnAgent, "peer-agent renders as peer agent")
+        check(!comment("human").isHuman && !comment("agent").isOwnAgent, "legacy wrong origin strings are not misclassified")
         let aiRes = decode(AiSearchResult.self, #"{"query":"marketing","hits":[{"sessionId":"s1","reason":"Discusses marketing funnel","archived":false}],"provider":"claude","model":"haiku"}"#)
         check(aiRes?.hits.first?.sessionId == "s1" && aiRes?.model == "haiku", "AI search result decodes")
         let tsRes = decode(TextSearchPage.self, #"{"hits":[{"sessionId":"s1","itemId":"i1","kind":"text","snippet":"hello world","anchor":"hello"}],"checked":10,"total":10,"cursor":null,"limited":false}"#)
@@ -944,11 +1054,19 @@ struct Checks {
         check(ApexViewTemplate.document("<!DOCTYPE html><p>x</p>", chart: chart).components(separatedBy: "<!doctype").count == 2, "document: one doctype")
 
         check(ApexViewTemplate.linkTarget("https://example.com/a/b?c=1")?.host == "example.com", "link: https offered")
-        check(ApexViewTemplate.linkTarget("http://example.com") != nil, "link: http offered")
+        check(ApexViewTemplate.linkTarget("http://example.com") == nil, "http link refused, https only")
         check(ApexViewTemplate.linkTarget("javascript:alert(1)") == nil && ApexViewTemplate.linkTarget("file:///etc/hosts") == nil && ApexViewTemplate.linkTarget("tel:123") == nil, "link: other schemes refused")
         check(ApexViewTemplate.linkTarget("https://example.com/" + String(repeating: "a", count: 2048)) == nil, "link: longer than 2048 refused")
         check(ApexViewTemplate.linkTarget("https:///nohost") == nil, "link: no host refused")
         check(ApexViewTemplate.linkLabel(URL(string: "https://example.com/")!) == "example.com" && ApexViewTemplate.linkLabel(URL(string: "https://example.com/" + String(repeating: "p", count: 40))!) == "example.com/" + String(repeating: "p", count: 26) + "…", "link: label host and shortened path")
+        check(ApexViewTemplate.linkLabel(URL(string: "https://example.com/report?token=secret")!) == "example.com/report?…"
+            && ApexViewTemplate.linkLabel(URL(string: "https://example.com/?a=1")!) == "example.com?…",
+            "linkLabel reveals when a query string is present without exposing query values")
+        check(ApexViewTemplate.frameHardeningScript.contains("RTCPeerConnection")
+            && ApexViewTemplate.frameHardeningScript.contains("WebSocket")
+            && ApexViewTemplate.frameHardeningScript.contains("fetch")
+            && ApexViewTemplate.frameHardeningScript.contains("sendBeacon"),
+            "frameHardeningScript removes WebRTC and network constructors in every frame")
 
         let views: [MDBlock] = [.paragraph("a"), .view(html: "1", closed: true), .details(summary: "s", open: false, blocks: [.view(html: "2", closed: true), .details(summary: "t", open: false, blocks: [.view(html: "3", closed: true)]), .paragraph("b")]), .view(html: "4", closed: true)]
         let numbered = Markdown.viewOrdinals(views)

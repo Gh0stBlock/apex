@@ -70,3 +70,14 @@ it('toggles Use full quota for up to 24 h, shows the end time in EN and FR while
   expect(sw().checked).toBe(false)
   expect(dom.host.querySelector('.accounts-full-quota-until')).toBeNull()
 })
+it('turns Use full quota off by itself at its end time, however far away it was',async()=>{
+  vi.useFakeTimers()
+  try {
+    mocks.state.prefs={sidebarAccountsCollapsed:false,fullQuotaUntil:Date.now()+150_000}
+    await render()
+    const sw=()=>dom.host.querySelector<HTMLInputElement>('.accounts-full-quota input[role="switch"]')!
+    await act(async()=>vi.advanceTimersByTimeAsync(149_000));expect(sw().checked).toBe(true)
+    await act(async()=>vi.advanceTimersByTimeAsync(2_000));expect(sw().checked).toBe(false)
+    expect(dom.host.querySelector('.accounts-full-quota-until')).toBeNull();expect(vi.getTimerCount()).toBe(0)
+  } finally {vi.useRealTimers()}
+})

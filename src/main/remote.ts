@@ -11,12 +11,13 @@ import { join } from 'node:path'
 import { readFileSync, rmSync } from 'node:fs'
 import { RemoteCore, RemoteObserver, type ApexPort } from '../../iphone/mac/src/core'
 import { ensurePrivateDir, readPrivateFile, writePrivateFile } from '../../iphone/mac/src/files'
-import { loadIdentity, resetIdentity } from '../../iphone/mac/src/identity'
+import { loadIdentity, resetIdentity, type Identity } from '../../iphone/mac/src/identity'
 import { serveCore } from '../../iphone/mac/src/link'
 import { PORT } from '../../iphone/mac/src/protocol'
 import { PushService, type ApnsConfig } from '../../iphone/mac/src/push'
 import { sttAvailable, transcribe } from '../../iphone/mac/src/stt'
 import { probeTailscaleSetup, TailscaleMonitor, type TailscaleSetupStatus, type TailscaleState } from '../../iphone/mac/src/tailscale'
+import { writeJsonAtomic } from './atomicFile'
 import { awayFromMac, shouldPushToPhone } from './macPresence'
 import { AwakeWhileRemote } from './remoteAwake'
 import { FrontendPulse, terminate } from './frontendPulse'
@@ -27,7 +28,6 @@ import type { RemoteDevice, RemoteView, TailscaleAction } from '../shared/remote
 export type { RemoteView }
 
 const APNS_SERVICE = 'apex-remote-apns'
-const SCAN_MS = 45_000
 const TAILSCALE_APP_PATH = '/Applications/Tailscale.app'
 const TAILSCALE_URLS = {
   'install-mac': 'https://tailscale.com/download/mac',
@@ -87,6 +87,7 @@ export class RemoteController {
   private link: { closeStreamsOf(): void } | null = null
   /** The Tailscale state the current core and frontend were built for. */
   private built: TailscaleState | null = null
+  private identity: { dnsName: string; value: Identity; at: number } | null = null
   private status: RemoteView['status'] = 'off'
   private tailscaleSetup: TailscaleSetupStatus | undefined
   private watchdog: RemoteView['watchdog']
@@ -102,13 +103,17 @@ export class RemoteController {
   private life = 0
   private queue: Promise<void> = Promise.resolve()
   private ticker: NodeJS.Timeout | null = null
-  private scanner: NodeJS.Timeout | null = null
   private qr: { text: string; rows: string[] } | null = null
   /** Refuses idle system sleep while access is on, so the iPhone keeps reaching a responsive Mac. */
   private awake = new AwakeWhileRemote(powerSaveBlocker)
 
   constructor(private apex: ApexPort, private deps: { guardOn(): boolean; changed(view: RemoteView): void; onEnabledChange?(enabled: boolean): void }) {
     this.observer = new RemoteObserver(apex)
+  }
+
+  /** True while at least one paired iPhone holds an active event stream; drives the single 45 s rescan owner. */
+  hasActiveStreams(): boolean {
+    return this.status === 'on' && (this.core?.hub.streamCount ?? 0) > 0
   }
 
   /** Feeds the observer (approvals, limits, kinds) and, when on, the phones. Never throws. */
@@ -215,7 +220,7 @@ export class RemoteController {
     this.deps.changed(view)
     // The state of the switch, readable without the window (diagnostics; no secret, no QR).
     try {
-      writePrivateFile(join(this.dir, 'status.json'), JSON.stringify({ at: new Date().toISOString(), pid: process.pid, status: view.status, error: view.error ?? null, host: view.host ?? null, frontend: !!this.child, awake: this.awake.held, watchdog: view.watchdog ?? null }))
+      writeJsonAtomic(join(this.dir, 'status.json'), { at: new Date().toISOString(), pid: process.pid, status: view.status, error: view.error ?? null, host: view.host ?? null, frontend: !!this.child, awake: this.awake.held, watchdog: view.watchdog ?? null }, { mode: 0o600 })
     } catch {
       // Diagnostics only.
     }
@@ -261,8 +266,6 @@ export class RemoteController {
       if (!current()) { monitor.stop(); return }
       await this.apply(s, life)
       if (life !== this.life) return
-      this.scanner = setInterval(() => { if (this.status === 'on' && (this.core?.hub.streamCount ?? 0) > 0) void this.apex.refresh().catch(() => undefined) }, SCAN_MS)
-      this.scanner.unref()
       try {
         // Reopens after a restart. Only an item added here is removed when access goes off.
         if (!app.getLoginItemSettings().openAtLogin) {
@@ -303,6 +306,7 @@ export class RemoteController {
     this.core?.detach()
     this.core = null
     this.built = null
+    this.identity = null
     this.status = 'error'
     this.error = stoppedBy(e)
     this.emit()
@@ -328,10 +332,17 @@ export class RemoteController {
     this.retryTimer.unref()
   }
 
+  private ensureIdentity(dnsName: string): Identity {
+    if (this.identity && this.identity.dnsName === dnsName && Date.now() - this.identity.at < 24 * 3600_000) return this.identity.value
+    const value = loadIdentity(this.dir, dnsName)
+    this.identity = { dnsName, value, at: Date.now() }
+    return value
+  }
+
   private buildCore(s: TailscaleState): void {
     this.core?.detach()
     this.push?.close()
-    const id = loadIdentity(this.dir, s.dnsName)
+    const id = this.ensureIdentity(s.dnsName)
     this.push = new PushService(this.dir, () => (this.apns ? { ...this.apns } : null))
     this.core = new RemoteCore({
       apex: this.apex,
@@ -344,7 +355,7 @@ export class RemoteController {
       macNotify: (title, body) => { if (Notification.isSupported()) new Notification({ title, body }).show() },
       changed: () => this.emit(),
       closeNode: (nodeId) => this.child?.postMessage({ kind: 'closeNode', nodeId }),
-      stt: (audio, type, lang) => transcribe(join(this.dir, 'tmp'), audio, type, lang),
+      stt: (audio, type, lang, signal) => transcribe(join(this.dir, 'tmp'), audio, type, lang, signal),
       push: this.push
     })
     this.core.enable()
@@ -355,7 +366,7 @@ export class RemoteController {
     const core = this.core
     const s = this.built
     if (!core || !s) return
-    const id = loadIdentity(this.dir, s.dnsName)
+    const id = this.ensureIdentity(s.dnsName)
     const child = utilityProcess.fork(join(__dirname, 'remote-frontend.js'), [], { serviceName: 'Apex iPhone', stdio: 'ignore' })
     this.child = child
     const port = {
@@ -430,10 +441,12 @@ export class RemoteController {
     this.retryTimer = null
     this.retries = 0
     const before = this.readConfig()
+    let saveError: unknown
     try {
       this.writeConfig({ enabled: false })
-    } catch {
-      // The switch still turns off in memory.
+    } catch (e) {
+      // The switch still turns off in memory; report the failed write once teardown is complete.
+      saveError = e
     }
     if (before.loginItem) {
       try {
@@ -444,7 +457,7 @@ export class RemoteController {
     }
     this.status = 'off'
     this.watchdog = undefined
-    this.error = undefined
+    this.error = saveError ? stoppedBy(saveError) : undefined
     this.awake.set(false)
     this.deps.onEnabledChange?.(false)
     this.stopFrontend()
@@ -453,19 +466,21 @@ export class RemoteController {
     this.monitor?.stop()
     this.monitor = null
     this.built = null
+    this.identity = null
     this.push?.close()
     this.push = null
     this.qr = null
-    if (this.scanner) clearInterval(this.scanner)
-    this.scanner = null
     this.stopTicker()
     this.emit()
+    if (saveError) throw saveError
     return this.view()
   }
 
   /** The connector guard was turned off: remote access goes off with it (SECURITY.md section 7). */
   guardChanged(on: boolean): void {
-    if (!on && this.status !== 'off') this.disable()
+    if (!on && this.status !== 'off') {
+      try { this.disable() } catch { /* already stopped in memory and recorded in view.error */ }
+    }
   }
 
   async startPairing(): Promise<RemoteView> {
@@ -568,35 +583,70 @@ export class RemoteController {
     const ids: string[] = []
     for (const d of data.devices) if (!d.revokedAt && match(d)) { d.revokedAt = Date.now(); ids.push(d.id) }
     if (!ids.length) return
-    writePrivateFile(this.devicesFile, JSON.stringify(data, null, 2))
-    const pushFile = join(this.dir, 'push.json')
-    const regs = this.readJson<Record<string, unknown>>(pushFile)
-    if (regs) {
-      for (const id of ids) delete regs[id]
-      writePrivateFile(pushFile, JSON.stringify(regs))
+    let saveErr: unknown
+    try {
+      writePrivateFile(this.devicesFile, JSON.stringify(data, null, 2))
+    } catch (e) {
+      saveErr = e
     }
+    const pushFile = join(this.dir, 'push.json')
+    try {
+      const regs = this.readJson<Record<string, unknown>>(pushFile)
+      if (regs) {
+        let changed = false
+        for (const id of ids) if (id in regs) { delete regs[id]; changed = true }
+        if (changed) writePrivateFile(pushFile, JSON.stringify(regs))
+      }
+    } catch (e) {
+      if (!saveErr) throw e
+    }
+    if (saveErr) throw saveErr
   }
 
   /** New TLS key: every iPhone must pair again. */
   async reset(): Promise<RemoteView> {
     const wasOn = this.status !== 'off'
-    this.core?.revokeAll()
-    this.disable()
+    const core = this.core
+    let disableErr: unknown
+    try {
+      this.disable()
+    } catch (e) {
+      disableErr = e
+    }
+    let revokeErr: unknown
+    try {
+      core?.revokeAll()
+    } catch (e) {
+      revokeErr = e
+    }
     await this.serial(async () => {
       // Devices are revoked first so the identity can be recreated (see identity.ts).
+      let data: { version: 1; devices: { revokedAt?: number }[] } | undefined
       try {
-        const data = this.readJson<{ version: 1; devices: { revokedAt?: number }[] }>(this.devicesFile)
-        if (data) {
-          for (const d of data.devices) d.revokedAt ??= Date.now()
-          writePrivateFile(this.devicesFile, JSON.stringify(data, null, 2))
-        }
+        data = this.readJson<{ version: 1; devices: { revokedAt?: number }[] }>(this.devicesFile)
       } catch {
         // A corrupt registry is replaced by the reset below.
       }
+      let devicesErr: unknown
+      if (data && data.devices.some((d) => !d.revokedAt)) {
+        for (const d of data.devices) d.revokedAt ??= Date.now()
+        try {
+          writePrivateFile(this.devicesFile, JSON.stringify(data, null, 2))
+        } catch (e) {
+          devicesErr = e
+        }
+      }
       // Every device is revoked: no push token or push key may survive (sections 11 and 12).
-      rmSync(join(this.dir, 'push.json'), { force: true })
+      try {
+        rmSync(join(this.dir, 'push.json'), { force: true })
+      } catch (e) {
+        if (!devicesErr) throw e
+      }
+      if (devicesErr) throw devicesErr
       resetIdentity(this.dir)
     })
+    if (disableErr) throw disableErr
+    if (revokeErr) throw revokeErr
     if (wasOn) await this.enable()
     return this.view()
   }
@@ -644,7 +694,6 @@ export class RemoteController {
     this.stopFrontend()
     this.monitor?.stop()
     this.push?.close()
-    if (this.scanner) clearInterval(this.scanner)
     this.stopTicker()
   }
 }

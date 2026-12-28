@@ -159,13 +159,6 @@ enum Cache {
         }
     }
 
-    static func saveImage(_ sha: String, _ data: Data, expectedRevision: UInt64) {
-        storageLock.withLock {
-            guard expectedRevision == storageRevision else { return }
-            saveImage(sha, data, expectedEpoch: wipeCounter)
-        }
-    }
-
     static func loadImage(_ sha: String) -> Data? { imageLock.withLock { try? Data(contentsOf: imageURL(sha)) } }
 
     private static func pruneOldest(prefix: String, keep: Int, protect: Set<String> = []) {

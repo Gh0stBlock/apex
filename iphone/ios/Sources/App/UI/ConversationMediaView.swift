@@ -94,6 +94,10 @@ struct ConversationMediaGallery: View {
 
     private var lookupKey: String { "\(conversation):\(item):\(handle ?? ""):\(text.utf8.count):\(text.hashValue)" }
     private var showUpdateHint: Bool { explicitMedia || MediaHints.containsExplicitLink(text) }
+    private var liveServerEpoch: String? {
+        guard store.online, let ep = store.client?.epoch, !ep.isEmpty else { return nil }
+        return ep
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -128,16 +132,18 @@ struct ConversationMediaGallery: View {
         .frame(maxWidth: .infinity, minHeight: refs == nil ? 1 : 0, alignment: .leading)
         .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
         // Instant local cache check (zero network) so cached media appears at its real height right away.
-        .task(id: lookupKey) {
+        .task(id: "\(lookupKey)-\(liveServerEpoch ?? "")") {
             guard !store.locked, refs == nil else { return }
-            if let cached = await Task.detached { MediaCache.manifest(conversation, item: item, text: text) }.value, !Task.isCancelled {
+            let serverEpoch = liveServerEpoch
+            if let cached = await Task.detached { MediaCache.manifest(conversation, item: item, text: text, serverEpoch: serverEpoch) }.value, !Task.isCancelled {
                 refs = cached
             }
         }
-        .task(id: "\(visible)-\(scenePhase)-\(attempt)-\(store.online)-\(store.supportsConversationMedia)-\(lookupKey)") {
+        .task(id: "\(visible)-\(scenePhase)-\(attempt)-\(store.online)-\(store.supportsConversationMedia)-\(liveServerEpoch ?? "")-\(lookupKey)") {
             guard visible, scenePhase == .active, !store.locked else { return }
             if !explicitMedia && attempt == 0 && MediaEmptyLookup.keys.contains(lookupKey) { refs = []; return }
-            if refs == nil { refs = await Task.detached { MediaCache.manifest(conversation, item: item, text: text) }.value }
+            let serverEpoch = liveServerEpoch
+            if refs == nil { refs = await Task.detached { MediaCache.manifest(conversation, item: item, text: text, serverEpoch: serverEpoch) }.value }
             guard store.supportsConversationMedia, store.online else { return }
             failure = nil
             do {
@@ -192,7 +198,16 @@ private struct ConversationImageTile: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Theme.border, lineWidth: 0.75))
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .onScrollVisibilityChange(threshold: 0.01) {
+            visible = $0
+            if !$0 && presentedImage == nil { image = nil }
+        }
+        .onChange(of: presentedImage?.id) { _, current in
+            if current == nil && !visible { image = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            if presentedImage == nil { image = nil }
+        }
         .task(id: "\(visible)-\(scenePhase)-\(previewAttempt)") {
             guard visible, scenePhase == .active, ref.available, image == nil else { return }
             previewFailed = false
@@ -212,6 +227,8 @@ private struct VideoMetadata: Sendable {
     let poster: UIImage?
     let aspect: CGFloat?
     let duration: String?
+
+    func withoutPoster() -> VideoMetadata { VideoMetadata(poster: nil, aspect: aspect, duration: duration) }
 }
 
 private func loadVideoMetadata(from url: URL) async -> VideoMetadata {
@@ -418,7 +435,7 @@ private struct ConversationMediaCard: View {
                                 .clipped()
                                 .overlay(Color.black.opacity(0.28))
                         } else {
-                            Theme.code.frame(maxWidth: .infinity).frame(height: hasPlayed ? videoPlayerHeight : 140)
+                            Theme.code.frame(maxWidth: .infinity).frame(height: videoMeta?.aspect != nil ? min(260, videoPlayerHeight) : (hasPlayed ? videoPlayerHeight : 140))
                         }
                         VStack(spacing: 8) {
                             Image(systemName: "play.fill")
@@ -479,7 +496,18 @@ private struct ConversationMediaCard: View {
         .cardSurface(radius: 12)
         .onScrollVisibilityChange(threshold: 0.01) {
             visible = $0
-            if !$0 && !isNativeFullscreen && !presentingFullscreen { stopPlayer() }
+            if !$0 && !isNativeFullscreen && !presentingFullscreen {
+                stopPlayer()
+                if modal == nil { image = nil }
+                if player == nil { videoMeta = videoMeta?.withoutPoster() }
+            }
+        }
+        .onChange(of: modal?.id) { _, current in
+            if current == nil && !visible { image = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            if modal == nil { image = nil }
+            if player == nil && !isNativeFullscreen && !presentingFullscreen { videoMeta = videoMeta?.withoutPoster() }
         }
         .task(id: "\(visible)-\(scenePhase)-\(previewAttempt)") {
             guard visible, scenePhase == .active, ref.available, ref.kind == .image, image == nil else { return }
@@ -491,7 +519,7 @@ private struct ConversationMediaCard: View {
         }
         // If a video is already cached on the iPhone, load its poster frame, true aspect ratio and duration.
         .task(id: "\(ref.id)-\(visible)") {
-            guard visible, ref.kind == .video, videoMeta == nil, let cachedURL = MediaCache.file(conversation, ref) else { return }
+            guard visible, ref.kind == .video, videoMeta?.poster == nil, let cachedURL = MediaCache.file(conversation, ref) else { return }
             let meta = await loadVideoMetadata(from: cachedURL)
             if !Task.isCancelled { videoMeta = meta }
         }

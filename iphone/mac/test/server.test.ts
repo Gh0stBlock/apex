@@ -26,7 +26,7 @@ const probeTls = (port: number) => new Promise<string>((resolve) => {
   s.on('close', () => resolve('refused'))
 })
 
-async function setup() {
+async function setup(opts: { stt?: (audio: Buffer, type: string, lang: 'fr' | 'en' | 'auto', signal?: AbortSignal) => Promise<string> } = {}) {
   const { base, dir, cleanup } = privateTempDir('apex-srv-')
   cleanups.push(cleanup)
   const home = join(base, 'home')
@@ -37,7 +37,7 @@ async function setup() {
   const ts = new FakeTailscale({ stableId: 'node-mac', userId: 'u' }, [['127.0.0.1', { stableId: 'node-phone', userId: 'u', tags: [], addresses: ['127.0.0.1/32'] }]])
   const port = 47000 + Math.floor(Math.random() * 900)
   const clock = { wall: () => Date.now(), mono: () => performance.now() }
-  const core = new RemoteCore({ apex, tailscale: ts, dir, pin: id.pin, host: TEST_HOST, port, clock })
+  const core = new RemoteCore({ apex, tailscale: ts, dir, pin: id.pin, host: TEST_HOST, port, clock, ...(opts.stt ? { stt: opts.stt } : {}) })
   apex.emit = (e) => core.observe(e)
   core.enable()
   const ch = new MessageChannel()
@@ -309,5 +309,50 @@ describe('link admission slots', () => {
     })
     expect(overflowLines).toEqual([{ t: 'resync' }])
     expect(closed).toContain('s-over')
+  })
+
+  it('aborts a running Mac dictation over IPC when the iPhone cancels or drops the request', async () => {
+    let started = false
+    let aborted = false
+    let calls = 0
+    const t = await setup({
+      stt: (_audio, _type, _lang, signal) => new Promise((resolve, reject) => {
+        calls++
+        if (calls <= 2) {
+          started = true
+          if (signal?.aborted) { aborted = true; reject(Object.assign(new Error('aborted'), { name: 'AbortError' })); return }
+          signal?.addEventListener('abort', () => {
+            aborted = true
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          }, { once: true })
+        } else {
+          resolve('fresh transcript')
+        }
+      })
+    })
+    const view = t.core.pairing.start() as { qr: string }
+    t.setEpoch(JSON.parse((await t.fetchRaw('GET', '/v1/hello')).body.toString()).epoch)
+    const p = pairPayload(view.qr, t.phone, 'iPhone')
+    expect((await t.fetchRaw('POST', '/v1/pair', p.body, p.headerMap)).status).toBe(200)
+    t.core.pairing.decide(true)
+    t.phone.deviceId = t.core.devices()[0].id
+
+    const audio = Buffer.from('fake-audio-payload')
+    const sttHeaders = { host: `${TEST_HOST}:${t.port}`, 'content-type': 'audio/mp4', 'content-length': String(audio.length), ...t.phone.headerMap('POST', '/v1/stt?lang=fr', audio, t.epoch) }
+    // Fire two concurrent STT requests, then cancel/drop the first two so both Mac engines abort and free both slots.
+    for (let i = 0; i < 2; i++) {
+      started = false; aborted = false
+      const req = request({ host: '127.0.0.1', port: t.port, method: 'POST', path: '/v1/stt?lang=fr', servername: TEST_HOST, rejectUnauthorized: false, minVersion: 'TLSv1.3', agent: false, headers: { ...sttHeaders, ...t.phone.headerMap('POST', '/v1/stt?lang=fr', audio, t.epoch) } })
+      req.on('error', () => undefined)
+      req.end(audio)
+      await waitFor(() => started, 2000)
+      req.destroy()
+      await waitFor(() => aborted, 2000)
+      expect(aborted).toBe(true)
+    }
+    // Concurrency slots are freed: a new dictation immediately succeeds instead of hitting 429 busy.
+    const next = await t.fetchRaw('POST', '/v1/stt?lang=fr', audio, { 'content-type': 'audio/mp4', ...t.phone.headerMap('POST', '/v1/stt?lang=fr', audio, t.epoch) })
+    expect(next.status).toBe(200)
+    expect(JSON.parse(next.body.toString())).toEqual({ text: 'fresh transcript' })
   })
 })

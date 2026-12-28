@@ -1,12 +1,14 @@
 // Jarvis in the window: subscribes to the dedicated channel, runs commands in the main window only.
 import * as store from '../store'
 import {textDrafts} from '../composerDrafts'
+import {DRAW_WHOLE_THREAD} from '../components/useTurnWindow'
 import {listeningLocalServers} from '../../../shared/localServers'
 import type {LocalServerSnapshot} from '../../../shared/localServers'
 import {JarvisRunner} from './runner'
 import {jarvisState,setJarvis} from './state'
 import {isModuleEnabled} from '../../../shared/modules'
 
+const drawWholeThread=()=>window.dispatchEvent(new Event(DRAW_WHOLE_THREAD))
 let runner:JarvisRunner|null=null
 let started=false
 
@@ -35,7 +37,7 @@ export function createRunner():JarvisRunner {
       forkSessionStrict:store.forkSessionStrict,interruptStrict:store.interruptStrict,setSearch:store.setSearch,toggleArchived:store.toggleArchived,
       openConversations:store.openConversations,openProjects:id=>store.openProjects(id ?? null),setCategoryCollapsed:store.setCategoryCollapsed,
       openAccounts:store.openAccounts,openActivity:store.openActivity,openDesignPalette:store.openDesignPalette,toggleBrowser:store.toggleBrowser,
-      openLocalServer:store.openLocalServer,loadEarlier:store.loadEarlier
+      openLocalServer:store.openLocalServer,loadEarlier:id=>{drawWholeThread();return store.loadEarlier(id)}
     },
     drafts:{get:owner=>textDrafts.get(owner).text,edit:(owner,text)=>textDrafts.edit(owner,text)},
     dom:{
@@ -43,6 +45,7 @@ export function createRunner():JarvisRunner {
       scroll:where=>{
         const element=document.querySelector('[data-jarvis-scroll="conversation"]')
         if(!element)return false
+        if(where==='top')drawWholeThread()
         element.scrollTo({top:where==='top'?0:element.scrollHeight,behavior:'smooth'})
         return true
       },

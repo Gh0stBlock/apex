@@ -75,3 +75,27 @@ it('does not read thousands of conversations again when a quota is refreshed or 
   }
   expect(f.kept.list.work.builds).toBe(builds)
 })
+
+it('does not patch an account or rebuild summaries when account models are structurally identical',()=>{
+  const f=fixture()
+  const models=[{value:'opus',label:'Opus',efforts:['high','xhigh']},{value:'sonnet',label:'Sonnet',efforts:['high']}] as never
+  f.store.patchAccount('claude-a',{models,defaultModel:'opus'})
+  f.kept.invalidateSummaries()
+  f.kept.summaries()
+  const builds=f.kept.list.work.builds,rev=f.store.revision,savedModels=f.store.account('claude-a')!.models
+  // Identical fresh models array: no revision bump, no SummaryList rebuild, same models identity.
+  f.store.patchAccount('claude-a',{models:structuredClone(models),defaultModel:'opus'})
+  expect(f.store.revision).toBe(rev)
+  expect(f.store.account('claude-a')!.models).toBe(savedModels)
+  f.kept.invalidateSummaries();f.kept.summaries()
+  expect(f.kept.list.work.builds).toBe(builds)
+  // Identical fresh models array paired with a usage update: usage saves, models keeps identity, no SummaryList rebuild.
+  f.store.patchAccount('claude-a',{models:structuredClone(models),usage:{status:'allowed',updatedAt:99} as never})
+  expect(f.store.account('claude-a')!.models).toBe(savedModels)
+  f.kept.invalidateSummaries();f.kept.summaries()
+  expect(f.kept.list.work.builds).toBe(builds)
+  // Actually different models: saves and rebuilds summaries.
+  f.store.patchAccount('claude-a',{models:[{value:'opus',label:'Opus',efforts:['high']}] as never})
+  f.kept.invalidateSummaries();f.kept.summaries()
+  expect(f.kept.list.work.builds).toBe(builds+1)
+})

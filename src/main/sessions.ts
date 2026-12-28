@@ -61,9 +61,9 @@ import {historyLimit,MAX_HISTORY_ITEMS,type ConversationOpenOptions} from '../sh
 import {abliterationCliModel} from '../shared/abliteration'
 import {experientialCliModel} from '../shared/experiential'
 import {modelEffort} from '../shared/accountModels'
-import {accountReserveState,isFullQuotaActive,providerReserveStatus,routeProviderAccount,type AccountRouteCandidate} from '../shared/quota'
+import {accountReserveState,isFullQuotaActive,planSend,providerReserveStatus,routeProviderAccount,type AccountRouteCandidate} from '../shared/quota'
 import {RESUME_INTERRUPTED_PROMPT} from '../shared/recovery'
-import type {ReservePauseInput} from './limitManager'
+import {QuotaHeldError,type Parking,type ReservePauseInput} from './limitManager'
 import {DraftThrottle} from './draftThrottle'
 import {boundedAdd,boundedSet,fullQuotaOverageNotice,Interruptions,pauseWindow,reserveAttachmentsError,reserveDetail,reservePauseNotice,sentUserItem,type UserItem} from './engineRuntime'
 
@@ -106,6 +106,9 @@ interface Runtime {
   seenResults?:Set<string>
   liveItems?:Item[]
   liveIndex?:Map<string,number>
+  evictRefused?:{lastActivity:number;stamp:string}
+  /** Sends on their way. Across their waits nothing else says that this runtime is in use. */
+  sends?:number
   finalCandidateIds?:string[]
   receiptCheck?:Promise<void>
   receiptStamp?:string
@@ -496,7 +499,6 @@ export class SessionManager {
 
   async snapshot(id: string,options:ConversationOpenOptions={}): Promise<ConversationSnapshot> {
     const limit=historyLimit(options.limit)
-    const r = this.rt(id)
     const rec = this.deps.store.session(id)
     let path = this.deps.catalog.transcriptPath(id)
     let copyNote: string | null = null
@@ -505,44 +507,50 @@ export class SessionManager {
       copyNote = 'Copie : l’historique ci-dessus sera repris dans cette conversation au premier message.'
     }
     let read:Awaited<ReturnType<typeof readConversation>> = path ? await readConversation(path, this.images,limit) : { items: [], hiddenBefore: 0, cutOff: false,userIds:[] }
+    let r = this.runtimes.get(id)
+    const currentRec = this.deps.store.session(id)
+    if (!r && currentRec.outgoingMessages?.length) r = this.rt(id)
     // A queued prompt can be consumed while the bounded file read is in flight. Read once more to
     // obtain its actual position; a transport echo alone must not move the preceding response.
-    if(path && this.deps.store.session(id).outgoingMessages?.some(item=>item.delivery==='queued' && r.confirmedVisibleIds?.has(item.id) && !read.userIds.includes(r.confirmedVisibleIds.get(item.id)!)))read=await readConversation(path,this.images,limit)
+    if(path && r && currentRec.outgoingMessages?.some(item=>item.delivery==='queued' && r!.confirmedVisibleIds?.has(item.id) && !read.userIds.includes(r!.confirmedVisibleIds.get(item.id)!)))read=await readConversation(path,this.images,limit)
     const recordedIds=new Set(read.userIds)
-    const awaiting=this.awaiting(r,rec.outgoingMessages)
-    this.acknowledgeRead(r,read,awaiting)
-    const committed=new Set([...read.userIds,...[...(r.confirmedVisibleIds ?? [])].filter(([,nativeId])=>recordedIds.has(nativeId)).map(([clientId])=>clientId)])
-    read.items=mergeTimelineTail(read.items,r.liveItems ?? [],committed,!read.hiddenBefore && !read.cutOff)
-    read.items=insertPendingUsers(read.items,awaiting.map(item=>r.confirmedVisibleIds?.has(item.id)?{...item,delivery:'sent'}:item),committed)
-    const notPositioned=new Set((this.deps.store.session(id).outgoingMessages ?? []).filter(item=>!!r.proc?.alive && r.pendingVisible?.get(item.id)?.delivery!=='unconfirmed' && item.delivery==='queued' && !committed.has(item.id)).map(item=>item.id))
-    read.items=read.items.map(item=>item.kind==='user' && notPositioned.has(item.id)?{...item,delivery:'queued' as const}:item)
-    const recordedUsage = rec.tokenUsageByPrompt ?? (rec.forkOf ? this.deps.store.session(rec.forkOf).tokenUsageByPrompt : undefined)
+    let committed=recordedIds
+    if (r) {
+      const awaiting=this.awaiting(r,currentRec.outgoingMessages)
+      this.acknowledgeRead(r,read,awaiting)
+      committed=new Set([...read.userIds,...[...(r.confirmedVisibleIds ?? [])].filter(([,nativeId])=>recordedIds.has(nativeId)).map(([clientId])=>clientId)])
+      read.items=mergeTimelineTail(read.items,r.liveItems ?? [],committed,!read.hiddenBefore && !read.cutOff)
+      read.items=insertPendingUsers(read.items,awaiting.map(item=>r!.confirmedVisibleIds?.has(item.id)?{...item,delivery:'sent'}:item),committed)
+      const notPositioned=new Set((this.deps.store.session(id).outgoingMessages ?? []).filter(item=>!!r!.proc?.alive && r!.pendingVisible?.get(item.id)?.delivery!=='unconfirmed' && item.delivery==='queued' && !committed.has(item.id)).map(item=>item.id))
+      read.items=read.items.map(item=>item.kind==='user' && notPositioned.has(item.id)?{...item,delivery:'queued' as const}:item)
+    }
+    const recordedUsage = currentRec.tokenUsageByPrompt ?? (currentRec.forkOf ? this.deps.store.session(currentRec.forkOf).tokenUsageByPrompt : undefined)
     for (const item of read.items) if (item.kind === 'user' && recordedUsage?.[item.id]) item.tokenUsage = recordedUsage[item.id]
-    const liveUsage = this.currentStreamingUsage(r)
+    const liveUsage = r ? this.currentStreamingUsage(r) : undefined
     if (liveUsage) read.items.push({id: `usage:turn:${liveUsage.promptId}`, kind: 'usage', wholeTurn: true, usage: liveUsage.usage})
     if (read.cutOff) read.items.unshift({ id: 'cut', kind: 'notice', tone: 'info', text: 'Début de l’historique non affiché (conversation très longue).' })
     if (copyNote) read.items.push({ id: 'copy-note', kind: 'notice', tone: 'info', text: copyNote })
     return {
       id,
       eventSequence:this.deps.eventSequence?.(id),
-      thinking:r.thinking,
+      thinking:r?.thinking ?? false,
       history:{limit,hasMore:read.hiddenBefore>0 && limit<MAX_HISTORY_ITEMS,limited:read.cutOff || (read.hiddenBefore>0 && limit>=MAX_HISTORY_ITEMS)},
       background:this.backgroundState(id),
       // A live echo is not proof that this disk snapshot contains the message yet.
       committedUserIds:[...committed],
       items: read.items,
       hiddenBefore: read.hiddenBefore,
-      status: r.status,
-      draft: r.draft,
-      pending: [...r.pending.values()],
-      limit: r.limit,
-      ...(r.suggestion ? { suggestion: r.suggestion } : {})
+      status: r?.status ?? 'idle',
+      draft: r?.draft ?? null,
+      pending: r ? [...r.pending.values()] : [],
+      limit: r?.limit ?? null,
+      ...(r?.suggestion ? { suggestion: r.suggestion } : {})
     }
   }
 
   // ---- starting and sending ----
 
-  async startSession(input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],valid?:()=>boolean,messageId?:string): Promise<string> {
+  async startSession(input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],valid?:()=>boolean,messageId?:string,parking:Parking='typed'): Promise<string> {
     if(this.closing)throw new Error('Apex est en cours de fermeture.')
     if(valid && !valid())throw new Error('Création de conversation annulée.')
     if (!existsSync(input.cwd)) throw new Error(`Le dossier ${input.cwd} n’existe pas`)
@@ -583,7 +591,7 @@ export class SessionManager {
     this.deps.store.rememberCwd(input.cwd)
     this.deps.catalogChanged()
     try {
-      await this.send(id, text, images,false,files,valid,messageId,input.byUser)
+      await this.send(id, text, images,false,files,valid,messageId,input.byUser,parking)
     } catch (e) {
       if (!this.deps.catalog.transcriptPath(id) && !this.deps.store.session(id).outgoingMessages?.length) {
         this.runtimes.get(id)?.proc?.kill()
@@ -597,10 +605,14 @@ export class SessionManager {
     return id
   }
 
-  async send(id: string, text: string, images: ImageAttachment[] = [],automatic=false,files:MessageFile[]=[],valid?:()=>boolean,messageId?:string,byUser=false): Promise<void|'unconfirmed'> {
+  async send(id: string, text: string, images: ImageAttachment[] = [],automatic=false,files:MessageFile[]=[],valid?:()=>boolean,messageId?:string,byUser=false,parking:Parking='typed'): Promise<void|'parked'|'unconfirmed'> {
     await this.interruptions.afterLocalStop(id)
     if(valid && !valid())throw new Error('Envoi annulé.')
     const r = this.rt(id)
+    r.sends=(r.sends ?? 0)+1
+    try{return await this.sendOn(r,id,text,images,automatic,files,valid,messageId,byUser,parking)}finally{r.sends--}
+  }
+  private async sendOn(r:Runtime,id:string,text:string,images:ImageAttachment[],automatic:boolean,files:MessageFile[],valid:(()=>boolean)|undefined,messageId:string|undefined,byUser:boolean,parking:Parking): Promise<void|'parked'|'unconfirmed'> {
     if (!text.trim() && !images.length && !files.length) return
     if(files.length && !this.deps.fileContext)throw new Error('Pièces jointes indisponibles dans ce moteur.')
     const sendingAccount=this.accountFor(this.meta(id))
@@ -617,36 +629,21 @@ export class SessionManager {
       if(providerOf(currentAccount)==='claude') {
         const model=current.model ?? 'default'
         const routing=this.deps.store.session(id).accountRouting
-        const fullQuota=this.fullQuota()
         const lang=this.lang()
-        const currentState=accountReserveState(currentAccount,model)
-        const shouldRoute=routing==='auto' || currentState.tier==='reserve' || currentState.tier==='blocked' || (fullQuota && currentState.tier==='overage')
-        if(shouldRoute) {
-          const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:current.accountId,active:this.deps.activeAccounts?.(id),stayOnPreferred:true,fullQuota})
-          r.autoHandoverPending=false
-          if(pool.available) {
-            if(pool.available.account.id!==current.accountId) {
-              await this.update(id,{accountId:pool.available.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},valid)
-            }
-          } else if(pool.allConstrained && (fullQuota || currentState.tier!=='overage') && this.deps.onReservePause) {
-            // Use full quota: a send to an account already at 100 % could start paid extra usage, so it waits as well.
-            if(images.length || files.length) {
-              throw new Error(reserveAttachmentsError('Claude',fullQuota,lang))
-            }
-            const rw=pool.reserveWindow ?? currentState.reserveWindow
-            if(fullQuota) {
-              this.notice(id,'info',fullQuotaOverageNotice(currentAccount.label,lang))
-              this.deps.onReservePause({id,provider:'claude',accountId:currentAccount.id,model,reason:'limit',...pauseWindow(rw),pendingPrompt:text,dueAt:pool.nextResetAtMs ?? currentState.earliestResetMs})
-              return
-            }
-            this.notice(id,'info',reservePauseNotice(rw,lang))
-            this.deps.onReservePause({id,provider:'claude',accountId:currentAccount.id,model,reason:'reserve',...pauseWindow(rw),pendingPrompt:text,dueAt:pool.nextResetAtMs})
-            return
-          }
+        const plan=planSend(()=>this.deps.accounts.list(),currentAccount,model,routing,this.deps.store.state.prefs,{active:()=>this.deps.activeAccounts?.(id),stayOnPreferred:true})
+        r.autoHandoverPending=false
+        if(plan.action==='switch') await this.update(id,{accountId:plan.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},valid)
+        else if(plan.action==='wait' && this.deps.onReservePause) {
+          // Use full quota: a send to an account already at 100 % could start paid extra usage, so it waits as well.
+          const {reason,window,dueAt}=plan
+          if(images.length || files.length) throw new Error(reserveAttachmentsError('Claude',reason==='limit',lang))
+          if(parking==='automatic')throw new QuotaHeldError()
+          this.notice(id,'info',reason==='limit'?fullQuotaOverageNotice(currentAccount.label,lang):reservePauseNotice(window,lang))
+          this.deps.onReservePause({id,provider:'claude',accountId:currentAccount.id,model,reason,...pauseWindow(window),pendingPrompt:text,dueAt,parking})
+          return 'parked'
         }
       }
     }
-    if(!automatic) this.deps.onCancelLimitPause?.(id)
     // Another app may have opened this conversation since our last message: never write alongside it.
     const holders = await this.holders(this.ownPids(),0)
     if(this.closing)throw new Error('Apex est en cours de fermeture.')
@@ -1387,7 +1384,7 @@ export class SessionManager {
             : `Marge préservée sur ${latestAccount.label}${detail}. Pause en attente de crédits : reprise automatique dès qu’un compte se libère, ou active « Utiliser tout le quota » sous Comptes.`
           this.notice(r.id,'info',pauseMsg)
           r.limit=null
-          this.deps.onReservePause({id:r.id,provider:'claude',accountId:latestAccount.id,model,reason:'reserve',...pauseWindow(rw),dueAt:pool.nextResetAtMs})
+          this.deps.onReservePause({id:r.id,provider:'claude',accountId:latestAccount.id,model,reason:'reserve',...pauseWindow(rw),dueAt:pool.nextResetAtMs ?? latestState.earliestResetMs})
           this.notify(r.id,lang==='en'?`Reserve pause${detail}: auto-resume scheduled`:`Pause réserve${detail} : reprise automatique prévue`,'progress')
         }
       } finally {
@@ -1405,13 +1402,10 @@ export class SessionManager {
     if(!currentAccount || providerOf(currentAccount)!=='claude')return
     const model=current.model ?? 'default'
     const routing=this.deps.store.session(r.id).accountRouting
-    const fullQuota=this.fullQuota()
-    const currentState=accountReserveState(currentAccount,model)
-    if(routing!=='auto' && currentState.tier!=='reserve' && currentState.tier!=='blocked' && !(fullQuota && currentState.tier==='overage'))return
-    const pool=providerReserveStatus(this.deps.accounts.list(),'claude',model,{preferredId:currentAccount.id,active:this.deps.activeAccounts?.(r.id),stayOnPreferred:true,fullQuota})
+    const plan=planSend(()=>this.deps.accounts.list(),currentAccount,model,routing,this.deps.store.state.prefs,{active:()=>this.deps.activeAccounts?.(r.id),stayOnPreferred:true})
     r.autoHandoverPending=false
-    if(!pool.available || pool.available.account.id===currentAccount.id)return
-    void this.update(r.id,{accountId:pool.available.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},()=>!this.closing && !this.isBusy(r) && !r.outstanding.length && !r.pending.size && this.canAutoSwitch(r.id)).catch(()=>undefined)
+    if(plan.action!=='switch')return
+    void this.update(r.id,{accountId:plan.account.id,...(routing==='auto'?{accountRouting:'auto'}:{})},()=>!this.closing && !this.isBusy(r) && !r.outstanding.length && !r.pending.size && this.canAutoSwitch(r.id)).catch(()=>undefined)
   }
 
   private tryAutomaticResume(r:Runtime):void {
@@ -1793,7 +1787,6 @@ export class SessionManager {
       if(automaticTaskApproval(patch.permissionMode,request.toolName,this.deps.store.state.prefs.guardConnectors))this.respond(id,request.requestId,{behavior:'allow'})
     }
     if (accountChange) {
-      this.deps.onCancelLimitPause?.(id)
       if(r) r.fastModeStatus=undefined
       const acc = this.deps.accounts.get(patch.accountId)
       if (acc) this.notice(id, 'info', `Suite sur le compte ${acc.letter} · ${acc.label}${acc.email ? ' (' + acc.email + ')' : ''}`)
@@ -1878,9 +1871,127 @@ export class SessionManager {
     }
   }
 
+  private evicting?: Promise<void>
+
   private reapIdle(): void {
     const now = Date.now()
     for (const r of this.runtimes.values()) if (this.idleProcess(r) && now - r.lastActivity > IDLE_STOP_MS) void r.proc!.stop()
+    void this.evictIdleRuntimes()
+  }
+
+  private canEvictRuntime(id: string, r: Runtime): boolean {
+    return (
+      !r.proc?.alive
+      && !r.starting
+      && r.status === 'idle'
+      && !r.sends
+      && !r.turnActive
+      && !r.outstanding.length
+      && !r.pending.size
+      && !r.backgroundTasks
+      && !r.backgroundTaskIds.size
+      && !r.backgroundUnconfirmed
+      && !r.handedOver
+      && !r.underWay
+      && !this.awaitsReceipt(r)
+      && !r.receiptCheck
+      && !r.limit
+      && !r.limitHit
+      && !r.failedPrompt
+      && !r.draft
+      && !r.thinking
+      && !this.drafts.has(id)
+      && !r.suggestion
+      && !r.autoPending
+      && !r.autoInFlight
+      && !r.autoHandoverPending
+      && !r.reservePausing
+      && !r.unread?.size
+      && !r.kept?.length
+      && !r.passing
+      && !r.unreadTimer
+      && !r.calls?.size
+      && !r.writing
+      && !this.settingsChanges.has(id)
+    )
+  }
+
+  /** True when dropping `r.liveItems` would leave `snapshot(id)` with the exact same items from disk. */
+  private async liveItemsPersisted(id: string, r: Runtime): Promise<'yes' | 'no' | 'skipped'> {
+    if (!r.liveItems?.length) return 'yes'
+    const path = this.deps.catalog.transcriptPath(id)
+    let stamp = ''
+    if (path) {
+      try {
+        const info = await stat(path)
+        stamp = `${path}:${info.size}:${info.mtimeMs}`
+      } catch {
+        stamp = ''
+      }
+    }
+    if (r.evictRefused && r.evictRefused.lastActivity === r.lastActivity && r.evictRefused.stamp === stamp) return 'skipped'
+    if (!path || !stamp) {
+      r.evictRefused = { lastActivity: r.lastActivity, stamp }
+      return 'no'
+    }
+    let read: Awaited<ReturnType<typeof readConversation>>
+    try { read = await readConversation(path, this.images) } catch {
+      r.evictRefused = { lastActivity: r.lastActivity, stamp }
+      return 'no'
+    }
+    if (this.closing || this.runtimes.get(id) !== r || !this.canEvictRuntime(id, r)) return 'no'
+    const recordedIds = new Set(read.userIds)
+    const committed = new Set([
+      ...read.userIds,
+      ...[...(r.confirmedVisibleIds ?? [])].filter(([, nativeId]) => recordedIds.has(nativeId)).map(([clientId]) => clientId)
+    ])
+    const merged = mergeTimelineTail(read.items, r.liveItems ?? [], committed, !read.hiddenBefore && !read.cutOff)
+    if (merged.length !== read.items.length) {
+      r.evictRefused = { lastActivity: r.lastActivity, stamp }
+      return 'no'
+    }
+    for (let i = 0; i < merged.length; i++) {
+      const a = merged[i], b = read.items[i]
+      if (
+        a.id !== b.id
+        || a.kind !== b.kind
+        || (a.kind === 'text' && b.kind === 'text' && (a.text !== b.text || (a.phase === 'final' && b.phase !== 'final')))
+        || (a.kind === 'tool' && b.kind === 'tool' && a.done !== b.done)
+      ) {
+        r.evictRefused = { lastActivity: r.lastActivity, stamp }
+        return 'no'
+      }
+    }
+    r.evictRefused = undefined
+    return 'yes'
+  }
+
+  private evictIdleRuntimes(maxIdle = 12, maxReadsPerTick = 4): Promise<void> {
+    if (this.evicting || this.closing) return this.evicting ?? Promise.resolve()
+    const disposable: [string, Runtime][] = []
+    for (const [id, r] of this.runtimes) if (this.canEvictRuntime(id, r)) disposable.push([id, r])
+    if (disposable.length <= maxIdle) return Promise.resolve()
+    disposable.sort((a, b) => a[1].lastActivity - b[1].lastActivity)
+    const task = (async () => {
+      let remaining = disposable.length, reads = 0
+      for (const [id, r] of disposable) {
+        if (remaining <= maxIdle || this.closing) break
+        if (this.runtimes.get(id) !== r || !this.canEvictRuntime(id, r)) continue
+        if (r.liveItems?.length) {
+          if (reads >= maxReadsPerTick) break
+          const verdict = await this.liveItemsPersisted(id, r)
+          if (verdict !== 'skipped') reads++
+          if (verdict !== 'yes') continue
+        }
+        if (this.closing || this.runtimes.get(id) !== r || !this.canEvictRuntime(id, r)) continue
+        r.liveItems = undefined
+        r.liveIndex = undefined
+        this.runtimes.delete(id)
+        remaining--
+      }
+    })().finally(() => { if (this.evicting === task) this.evicting = undefined })
+    this.evicting = task
+    return task
   }
 
   private idleProcess(r: Runtime): boolean {

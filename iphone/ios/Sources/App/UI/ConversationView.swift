@@ -149,7 +149,7 @@ struct ConversationView: View {
                                 if model.loadFailed {
                                     VStack(spacing: 10) {
                                         Text(L("Historique indisponible pour le moment.", "History unavailable right now.")).font(.footnote).foregroundStyle(Theme.muted)
-                                        Button(L("Réessayer", "Retry")) { Task { await store.loadFirstPage(model.id) } }.font(.footnote.weight(.semibold))
+                                        Button(L("Réessayer", "Retry")) { Task { await store.loadFirstPage(model.id, force: true) } }.font(.footnote.weight(.semibold))
                                     }
                                     .frame(maxWidth: .infinity).padding(.top, 60)
                                 } else if !model.loaded {
@@ -259,7 +259,7 @@ struct ConversationView: View {
                             store.note("scroll after turn: height \(Int(g.height)), offset \(Int(g.y)), view \(Int(g.viewport)), past end \(Int(g.overshoot)), following \(atBottom)")
                         }
                     }
-                    .refreshable { await store.loadFirstPage(model.id) }
+                    .refreshable { await store.loadFirstPage(model.id, force: true) }
 
                     RefreshingHint(active: model.loadingPage || (!store.online && store.quietReconnecting))
                         .frame(maxWidth: .infinity).padding(.bottom, 10)
@@ -302,9 +302,7 @@ struct ConversationView: View {
             }
             if let fresh = try? await store.fundingApprovals(model.id) { funding = fresh }
             while !Task.isCancelled {
-                let ns: UInt64 = store.supportsFundingEvents
-                    ? (funding.isEmpty ? 60_000_000_000 : 20_000_000_000)
-                    : ((model.isWorking || !funding.isEmpty) ? 4_000_000_000 : 25_000_000_000)
+                guard let ns = FundingPolling.nextIntervalNanoseconds(supportsEvents: store.supportsFundingEvents, hasPending: !funding.isEmpty, isWorking: model.isWorking) else { return }
                 do { try await Task.sleep(nanoseconds: ns) } catch { return }
                 guard scenePhase == .active, store.supportsFundingApprovals, store.online else { continue }
                 if let fresh = try? await store.fundingApprovals(model.id) { funding = fresh }
@@ -592,12 +590,19 @@ private struct TurnView: View, Equatable {
                         onToggle: { onToggleLine(turn.id, msg, $0) }
                     )
                     .padding(.leading, traffic.turnInRun ? 16 : 0)
+                    if let notice = u.deliveryNotice {
+                        MessageDeliveryRow(notice: notice, conversationId: conversationId, alignedTrailing: false)
+                            .padding(.leading, traffic.turnInRun ? 16 : 0)
+                    }
                     if traffic.turnLineOpen, u.hasMedia == true || MediaHints.containsReference(u.text ?? "") {
                         ConversationMediaGallery(conversation: conversationId, item: u.id, handle: u.h, text: u.text ?? "", explicitMedia: u.hasMedia == true)
                             .padding(.leading, traffic.turnInRun ? 16 : 0)
                     }
                 } else {
                     UserBubble(text: u.text ?? "", images: u.images ?? 0, attachments: (u.attachments ?? []).filter(\.isValid), conversationId: conversationId, highlighted: highlighted)
+                    if let notice = u.deliveryNotice {
+                        MessageDeliveryRow(notice: notice, conversationId: conversationId, alignedTrailing: true)
+                    }
                     if u.hasMedia == true || MediaHints.containsReference(u.text ?? "") {
                         ConversationMediaGallery(conversation: conversationId, item: u.id, handle: u.h, text: u.text ?? "", explicitMedia: u.hasMedia == true)
                     }
@@ -643,6 +648,45 @@ private struct TurnView: View, Equatable {
         }
         .padding(highlighted ? 8 : 0)
         .cardSurface(fill: highlighted ? Theme.accent.opacity(0.08) : .clear, stroke: highlighted ? Theme.accent.opacity(0.55) : nil, radius: 12, lineWidth: 1.5)
+    }
+}
+
+private struct MessageDeliveryRow: View {
+    @Environment(AppStore.self) private var store
+    let notice: ChatItem.DeliveryNotice
+    let conversationId: String
+    let alignedTrailing: Bool
+    @State private var checking = false
+
+    var body: some View {
+        HStack {
+            if alignedTrailing { Spacer(minLength: 48) }
+            VStack(alignment: alignedTrailing ? .trailing : .leading, spacing: 4) {
+                Text(notice.text)
+                    .font(.caption)
+                    .foregroundStyle(notice == .unconfirmed ? Theme.warn : Theme.muted)
+                    .multilineTextAlignment(alignedTrailing ? .trailing : .leading)
+                if notice.allowsCheck {
+                    Button {
+                        guard !checking else { return }
+                        checking = true
+                        Haptics.selection()
+                        Task {
+                            _ = await store.loadFirstPage(conversationId, force: true)
+                            checking = false
+                        }
+                    } label: {
+                        Text(checking ? L("Vérification…", "Checking…") : L("Vérifier la réception", "Check receipt"))
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Theme.accentText)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(checking || !store.online)
+                    .accessibilityIdentifier("message.check-delivery")
+                }
+            }
+            if !alignedTrailing { Spacer(minLength: 0) }
+        }
     }
 }
 
@@ -776,7 +820,16 @@ private struct MessageImage: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        .onScrollVisibilityChange(threshold: 0.01) {
+            visible = $0
+            if !$0 && presentedImage == nil { image = nil }
+        }
+        .onChange(of: presentedImage?.id) { _, current in
+            if current == nil && !visible { image = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            if presentedImage == nil { image = nil }
+        }
         .task(id: "\(attempt)-\(visible)-\(scenePhase)") {
             guard image == nil, visible, scenePhase == .active else { return }
             if let img = await store.image(conversationId, ref) { image = img } else if !Task.isCancelled { failed = true }

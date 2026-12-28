@@ -6,24 +6,25 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 import { handoffWithFiles } from '../shared/handoff'
-import { DEFAULT_EFFORT,isApiAccount, providerOf, PROVIDER_LABELS, type Account, type AccountRouting, type LimitInfo, type Provider,type InterruptScope,type ConversationSnapshot, type ImageAttachment, type NewSessionInput, type PermissionDecision, type PermissionRequest, type RelaisEvent, type SessionPatch, type SessionSummary,type ItemPatch } from '../shared/types'
+import { DEFAULT_EFFORT,isApiAccount, providerOf, PROVIDER_LABELS, type Account, type LimitInfo, type Provider,type InterruptScope,type ConversationSnapshot, type ImageAttachment, type NewSessionInput, type PermissionDecision, type PermissionRequest, type RelaisEvent, type SessionPatch, type SessionSummary,type ItemPatch } from '../shared/types'
 import {buildIndex,applyPatches} from '../shared/transcript'
 import {mergeTimelineTail} from '../shared/timeline'
 import {accountModel,accountMode,capPermissionMode,defaultAccountMode,modelEffort} from '../shared/accountModels'
-import {accountReserveState,isFullQuotaActive,providerReserveStatus,routeProviderAccount,supportsAutoRouting,type AccountRouteCandidate,type ProviderReserveStatus} from '../shared/quota'
+import {isFullQuotaActive,planSend,providerReserveStatus,routeProviderAccount,supportsAutoRouting,type SendPlan} from '../shared/quota'
 import type { Accounts } from './accounts'
 import type { Catalog } from './catalog'
 import type { CodexSessions } from './codexSessions'
 import type { ConversationJournal } from './journal'
-import type { ReservePauseInput } from './limitManager'
+import { QuotaHeldError, type LimitClaim, type LimitRelease, type Parking, type ReservePauseInput } from './limitManager'
 import type { SessionManager,ClaudeExhaustion } from './sessions'
 import type { Store } from './store'
 import {SummaryList} from './summaryList'
 import type {RecoveryContext} from '../shared/recovery'
+import {conversationBusy} from '../shared/orchestration'
 import {claudePoolExhausted,codexFallbackAccount} from '../shared/failover'
 import {validateMessageFiles,type MessageFile,type LocalMessageFile} from '../shared/fileAttachments'
 import {historyLimit,MAX_HISTORY_ITEMS,type ConversationOpenOptions} from '../shared/history'
-import type { ConversationMailbox } from './conversationMailbox'
+import { copiedMail, type ConversationMailbox } from './conversationMailbox'
 import {automaticTitle} from '../shared/titles'
 import {fullQuotaOverageNotice,Interruptions,newConversationId,pauseWindow,reserveAttachmentsError,reservePauseNotice} from './engineRuntime'
 
@@ -43,6 +44,11 @@ interface Deps {
   limitInfo?:(id:string)=>LimitInfo|undefined
   onReservePause?:(input:ReservePauseInput)=>void
   onCancelLimitPause?:(id:string)=>void
+  /** What already waits for quota in a conversation, asked before each send (see LimitManager.claim). */
+  claimLimitPause?:(id:string,parking:Parking)=>LimitClaim|'parked'|undefined
+  /** What waited for quota is leaving right now. */
+  releasingLimitPause?:(id:string)=>LimitRelease|undefined
+  holdsForQuota?:(id:string)=>boolean
   fileContext?:(files:MessageFile[])=>Promise<LocalMessageFile[]>
   coordination?:(summaries:readonly SessionSummary[])=>ReadonlyMap<string,string>
   /** Live active-conversation counts by account for load-aware routing. Absent or undefined: legacy routing. */
@@ -188,7 +194,7 @@ export class Engines {
     return s
   }
 
-  start(input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],valid?:()=>boolean,organizerAccountId?:string,messageId?:string): Promise<string> {
+  start(input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],valid?:()=>boolean,organizerAccountId?:string,messageId?:string,parking:Parking='typed'): Promise<string> {
     if(valid && !valid())throw new Error('Création de conversation annulée.')
     if(input.coordinatorId!==undefined) {
       const parent=typeof input.coordinatorId==='string'?this.summary(input.coordinatorId):undefined
@@ -216,14 +222,13 @@ export class Engines {
     }
     if (providerOf(a) === 'antigravity') {
       if (!this.deps.antigravity) throw new Error('Moteur Antigravity indisponible.')
-      const canAuto = input.accountRouting === 'auto' || (input.accountRouting !== 'manual' && this.deps.store.state.prefs.autoSwitch)
-      const fullQuota = this.fullQuota()
-      const reserve = canAuto && this.deps.onReservePause ? this.googleReserve(a, input.model, input.accountRouting) : undefined
-      if (reserve?.pool.allConstrained && (fullQuota || reserve.state.tier !== 'overage')) {
+      const plan = planSend(()=>this.deps.accounts.list(), a, input.model, input.accountRouting, this.deps.store.state.prefs, { active: () => this.deps.activeAccounts?.() })
+      if (plan.action === 'wait' && this.deps.onReservePause) {
+        if (parking === 'automatic') throw new QuotaHeldError()
         if (!isAbsolute(input.cwd) || !statSync(input.cwd, { throwIfNoEntry: false })?.isDirectory()) {
           throw new Error('Choisis un dossier de travail existant.')
         }
-        if (images.length || files.length) throw new Error(reserveAttachmentsError('Google', fullQuota, this.lang()))
+        if (images.length || files.length) throw new Error(reserveAttachmentsError('Google', plan.reason === 'limit', this.lang()))
         const id = newConversationId(input.id, id => !!this.deps.store.state.sessions[id])
         const now = Date.now()
         this.deps.store.patchSession(id, {
@@ -236,15 +241,17 @@ export class Engines {
           coordinatorId: input.coordinatorId, firstPrompt: text.slice(0, 500)
         })
         this.deps.store.rememberCwd(input.cwd)
-        this.pauseGoogleSend(id, a, input.model, text, reserve, fullQuota)
+        this.pauseGoogleSend(id, a, input.model, text, plan)
         return Promise.resolve(id)
       }
       return this.deps.antigravity.startSession(input,text,images,files,valid,messageId)
     }
-    return (providerOf(a) === 'codex' ? this.deps.codex : this.deps.claude).startSession(input, text, images,files,valid,messageId)
+    if (providerOf(a) === 'codex') return this.deps.codex.startSession(input, text, images,files,valid,messageId)
+    return this.deps.claude.startSession(input, text, images,files,valid,messageId,parking)
   }
 
-  async send(id: string, text: string, images: ImageAttachment[],files:MessageFile[]=[],valid?:()=>boolean,preserveUnread=false,interactive: boolean | 'phone' = false,messageId?:string): Promise<void> {
+  /** `parked`: the prompt waits for quota and has not left. An automatic prompt is never parked: it is refused (QuotaHeldError). */
+  async send(id: string, text: string, images: ImageAttachment[],files:MessageFile[]=[],valid?:()=>boolean,preserveUnread=false,interactive: boolean | 'phone' = false,messageId?:string,parking:Parking=preserveUnread?'automatic':'typed'): Promise<void|'parked'|'unconfirmed'> {
     await this.interruptions.afterLocalStop(id)
     if(valid && !valid())throw new Error('Envoi annulé.')
     files=validateMessageFiles(files,images.length)
@@ -254,9 +261,18 @@ export class Engines {
     if(interactive)await this.deps.settleSelfRoute?.(id)
     await this.switches.get(id)
     if(valid && !valid())throw new Error('Envoi annulé.')
-    const provider = this.provider(id)
     const pendingMission=this.preparedSends.get(id)
-    if(pendingMission){await pendingMission.catch(()=>undefined);return this.send(id,text,images,files,valid,preserveUnread,interactive,messageId)}
+    if(pendingMission){await pendingMission.catch(()=>undefined);return this.send(id,text,images,files,valid,preserveUnread,interactive,messageId,parking)}
+    const ahead=parking==='held' || parking==='next'?undefined:this.deps.releasingLimitPause?.(id)
+    if(ahead && parking==='automatic')throw new QuotaHeldError()
+    if(ahead && parking==='continuation')return 'parked'
+    if(ahead) {
+      const stopped=ahead.cancelled
+      await ahead.over
+      // Stopped while it waited, like everything typed before that Stop. A prompt typed after it goes on.
+      if(ahead.cancelled && !stopped)throw new Error('Envoi annulé.')
+      return this.send(id,text,images,files,valid,preserveUnread,interactive,messageId,parking)
+    }
     const mission = this.deps.store.session(id).preparedMission
     if (mission && interactive !== true) {
       if (isApiAccount(this.deps.accounts.get(this.deps.store.session(id).accountId ?? undefined)))
@@ -270,40 +286,68 @@ export class Engines {
       this.deps.store.patchSession(id,{})
     }
     if(!preserveUnread && this.deps.store.setUnread(id,false)) {this.deps.emit({type:'unread',sessionId:id,unread:false});this.deps.changed()}
+    // One owner for what waits for quota. A typed prompt that will wait as well joins it further down, in order.
+    const claim=(parking==='typed' || parking==='next') && this.wouldWait(id)?undefined:this.deps.claimLimitPause?.(id,parking)
+    if(claim==='parked')return 'parked'
+    try {
+      if(claim?.prompts.length) {
+        let left=claim.prompts,outcome:void|'parked'|'unconfirmed'=undefined
+        try{
+          for(;left.length && outcome!=='parked';left=left.slice(1)) {
+            outcome=await this.send(id,left[0],[],[],valid,false,interactive,undefined,left===claim.prompts?'held':'next')
+            if(claim.release.cancelled)throw new Error('Envoi annulé.')
+          }
+        }catch(error){claim.done(false,left);throw error}
+        // The quota closed again: the rest waits behind the prompt it stopped, this one last.
+        if(outcome==='parked') {
+          const kept=!images.length && !files.length
+          claim.done('parked',kept?[...left,text]:left)
+          if(!kept)throw new Error(reserveAttachmentsError(this.provider(id)==='antigravity'?'Google':'Claude',false,this.lang()))
+          if(mission)this.deps.store.patchSession(id,{preparedMission:undefined})
+          return 'parked'
+        }
+        claim.done(true)
+      }
+      const outcome=await this.deliver(id,text,images,files,valid,preserveUnread,interactive,messageId,parking,mission)
+      if(claim && !claim.prompts.length)claim.done(true)
+      return outcome
+    } catch(error) {if(claim && !claim.prompts.length)claim.done(false);throw error}
+    finally {claim?.end()}
+  }
+  private async deliver(id:string,text:string,images:ImageAttachment[],files:MessageFile[],valid:(()=>boolean)|undefined,preserveUnread:boolean,interactive:boolean|'phone',messageId:string|undefined,parking:Parking,mission:string|undefined):Promise<void|'parked'|'unconfirmed'> {
+    const provider=this.provider(id)
     // A tracked recovery resume must stay on its original native Google session; auto-handover here would clear
     // antigravitySessionId and immediately trip the recovery guard ("Envoi Antigravity annulé.").
     const isRecoveryResume = !!messageId && this.deps.store.state.recovery?.[id]?.receiptId === messageId
     if (provider === 'antigravity' && this.deps.antigravity && !this.deps.antigravity.busyIds().includes(id) && !isRecoveryResume) {
       const routing = this.deps.store.session(id).accountRouting
-      const canAuto = routing === 'auto' || (routing !== 'manual' && this.deps.store.state.prefs.autoSwitch)
-      const current = canAuto ? this.summary(id) : undefined
+      const current = this.summary(id)
       const currentAccount = current?.accountId ? this.deps.accounts.get(current.accountId) : undefined
       if (current && currentAccount) {
         const model = current.model ?? ''
-        const fullQuota = this.fullQuota()
-        const reserve = this.googleReserve(currentAccount, model, routing, id)
-        if (reserve?.pool.available) {
-          if (reserve.pool.available.account.id !== current.accountId) {
-            await this.update(id, { accountId: reserve.pool.available.account.id, ...(routing === 'auto' ? { accountRouting: 'auto' } : {}) }, true, valid, true)
-          }
-        } else if (reserve?.pool.allConstrained && (fullQuota || reserve.state.tier !== 'overage') && this.deps.onReservePause) {
-          if (images.length || files.length) throw new Error(reserveAttachmentsError('Google', fullQuota, this.lang()))
-          this.pauseGoogleSend(id, currentAccount, model, text, reserve, fullQuota)
-          return
+        const plan = planSend(()=>this.deps.accounts.list(), currentAccount, model, routing, this.deps.store.state.prefs, { active: () => this.deps.activeAccounts?.(id), stayOnPreferred: true })
+        if (plan.action === 'switch') {
+          await this.update(id, { accountId: plan.account.id, ...(routing === 'auto' ? { accountRouting: 'auto' } : {}) }, true, valid, true)
+        } else if (plan.action === 'wait' && this.deps.onReservePause) {
+          if (images.length || files.length) throw new Error(reserveAttachmentsError('Google', plan.reason === 'limit', this.lang()))
+          this.pauseGoogleSend(id, currentAccount, model, text, plan, parking)
+          // The waiting text starts with the mission: left in place, it would keep the wait from ever ending.
+          if (mission) this.deps.store.patchSession(id, { preparedMission: undefined })
+          return 'parked'
         }
       }
     }
-    if (provider !== 'claude') this.deps.onCancelLimitPause?.(id)
     const dispatch=async()=>{
       const outcome=provider==='codex'?await this.deps.codex.send(id,text,images,valid,files,messageId)
         :provider==='antigravity' && this.deps.antigravity?await this.deps.antigravity.send(id,text,images,files,valid,messageId)
-        :await this.deps.claude.send(id,text,images,false,files,valid,messageId,interactive!==false)
+        :await this.deps.claude.send(id,text,images,false,files,valid,messageId,interactive!==false,parking)
       if(mission && this.deps.store.session(id).preparedMission===mission)this.deps.store.patchSession(id,{preparedMission:undefined})
       if(preserveUnread && outcome==='unconfirmed')throw Error('Le moteur n’a pas confirmé cet envoi. Vérifie le fil avant toute nouvelle tentative.')
+      return outcome
     }
     const task=dispatch()
     if(mission)this.preparedSends.set(id,task)
-    try{await task}finally{if(mission)this.preparedSends.delete(id)}
+    try{return await task}finally{if(mission)this.preparedSends.delete(id)}
   }
   interrupt(id: string, scope:InterruptScope='foreground'): Promise<void> {
     const covering=this.interruptions.covering(id,scope)
@@ -317,36 +361,31 @@ export class Engines {
   private fullQuota():boolean {return isFullQuotaActive(this.deps.store.state.prefs)}
   private lang():'fr'|'en' {return this.deps.store.state.prefs.language==='en'?'en':'fr'}
 
-  /** When a Google account routes automatically or reached its reserve: the pool its conversation may move to. */
-  private googleReserve(account:Account,model:string,routing:AccountRouting|undefined,excludeId?:string):{state:AccountRouteCandidate;pool:ProviderReserveStatus}|undefined {
-    const fullQuota=this.fullQuota()
-    const state=accountReserveState(account,model)
-    if(routing!=='auto' && state.tier!=='reserve' && state.tier!=='blocked' && !(fullQuota && state.tier==='overage'))return undefined
-    return {state,pool:providerReserveStatus(this.deps.accounts.list(),'antigravity',model,{preferredId:account.id,active:this.deps.activeAccounts?.(excludeId),stayOnPreferred:!!excludeId,fullQuota})}
+  /** A send now would only be parked until the quota reserve reopens. */
+  reserved(id:string):boolean {
+    const summary=this.summary(id),account=this.deps.accounts.get(summary?.accountId ?? undefined),{store,activeAccounts}=this.deps
+    return !!summary && !!account && planSend(()=>this.deps.accounts.list(),account,summary.model ?? '',store.session(id).accountRouting,store.state.prefs,{active:()=>activeAccounts?.(id),stayOnPreferred:true}).action==='wait'
   }
 
-  /** A send now would only be parked until the quota reserve reopens. Same rule as the two sends that park (here and in sessions.ts). */
-  reserved(id:string):boolean {
-    const summary=this.summary(id),account=this.deps.accounts.get(summary?.accountId ?? undefined),provider=providerOf(account)
-    if(!summary || !account || !supportsAutoRouting(provider))return false
-    const routing=this.deps.store.session(id).accountRouting,model=summary.model ?? ''
-    if(routing==='manual' || (routing!=='auto' && !this.deps.store.state.prefs.autoSwitch))return false
-    const fullQuota=isFullQuotaActive(this.deps.store.state.prefs)
-    const {tier}=accountReserveState(account,model)
-    if((!fullQuota && tier==='overage') || (routing!=='auto' && tier!=='reserve' && tier!=='blocked' && !(fullQuota && tier==='overage')))return false
-    const pool=providerReserveStatus(this.deps.accounts.list(),provider,model,{preferredId:account.id,active:this.deps.activeAccounts?.(id),stayOnPreferred:true,fullQuota})
-    return !pool.available && pool.allConstrained
+  /** A new conversation on this account would only wait for quota. */
+  quotaClosed(accountId:string,model:string):boolean {
+    const account=this.deps.accounts.get(accountId)
+    return !!account && planSend(()=>this.deps.accounts.list(),account,model,undefined,this.deps.store.state.prefs).action==='wait'
   }
+  /** A prompt sent now would wait, as opposed to joining work already under way. */
+  private wouldWait(id:string):boolean {const summary=this.summary(id);return !!summary && !conversationBusy(summary) && this.reserved(id)}
+  /** An automatic prompt sent now would be refused: its sender keeps it instead. */
+  quotaHeld(id:string):boolean {return !!this.deps.holdsForQuota?.(id) || this.wouldWait(id)}
 
   /** Every Google account is in its reserve (or reached 100 % of included quota): the send waits, and resumes by itself once credits reopen. */
-  private pauseGoogleSend(id:string,account:Account,model:string,text:string,{state,pool}:{state:AccountRouteCandidate;pool:ProviderReserveStatus},fullQuota=false):void {
-    const window=pool.reserveWindow ?? state.reserveWindow
+  private pauseGoogleSend(id:string,account:Account,model:string,text:string,{reason,window,dueAt}:Extract<SendPlan,{action:'wait'}>,parking:Parking='typed'):void {
+    if(parking==='automatic')throw new QuotaHeldError()
     const lang=this.lang()
-    const noticeText=fullQuota?fullQuotaOverageNotice(account.label,lang):reservePauseNotice(window,lang)
+    const noticeText=reason==='limit'?fullQuotaOverageNotice(account.label,lang):reservePauseNotice(window,lang)
     const notice:ItemPatch={id:`n-${randomUUID()}`,kind:'notice',tone:'info',text:noticeText}
     this.deps.journal.append(id,[notice])
     this.deps.emit({type:'session',sessionId:id,event:{type:'items',patches:[notice]}})
-    this.deps.onReservePause!({id,provider:'antigravity',accountId:account.id,model,reason:fullQuota?'limit':'reserve',...pauseWindow(window),pendingPrompt:text,dueAt:pool.nextResetAtMs ?? state.earliestResetMs})
+    this.deps.onReservePause!({id,provider:'antigravity',accountId:account.id,model,reason,...pauseWindow(window),pendingPrompt:text,dueAt,parking})
   }
   respond(id: string, requestId: string, decision: PermissionDecision): void { return this.engine(id).respond(id, requestId, decision) }
   /** The engine's own pending request object (read only; the iPhone checks it has not been replaced). */
@@ -380,14 +419,14 @@ export class Engines {
     // Agent-initiated (configure_conversation, including on itself) and automatic handovers never loosen guardrails:
     // the conversation keeps the stricter of its current mode and the new account's default. Only the user's own
     // composer or iPhone switch may adopt a looser account default.
-    const p = this.handover(id, patch,valid,localAccountChange === true,localAccountChange === 'organizer' || automatic)
+    const p = this.handover(id, patch,valid,localAccountChange === true,localAccountChange === 'organizer' || automatic,automatic)
     this.switches.set(id, p)
     this.invalidateSummaries()
     this.deps.changed()
     try { await p } finally { if (this.switches.get(id) === p) this.switches.delete(id);this.invalidateSummaries();this.deps.changed() }
   }
 
-  private async handover(id: string, patch: SessionPatch,valid?:()=>boolean,stopForGoogle=false,keepStricter=false): Promise<void> {
+  private async handover(id: string, patch: SessionPatch,valid?:()=>boolean,stopForGoogle=false,keepStricter=false,automatic=false): Promise<void> {
     const check=()=>{if(valid && !valid())throw new Error('Changement annulé.')}
     check()
     const from = this.summary(id)!
@@ -439,7 +478,8 @@ export class Engines {
     const effort = modelEffort(account,model,patch.effort ?? account.defaultEffort ?? DEFAULT_EFFORT)
     this.deps.store.patchSession(id, {
       ...patch, provider, accountId: account.id,
-      accountRouting: supportsAutoRouting(provider) ? (patch.accountRouting ?? 'manual') : undefined,
+      // Only an account the user picked pins the conversation.
+      accountRouting: supportsAutoRouting(provider) ? (patch.accountRouting ?? (automatic ? rec.accountRouting : 'manual')) : undefined,
       createdInRelais: true, fastMode:false,
       title: rec.title ?? (!rec.createdInRelais ? from.title : undefined),
       autoTitle: rec.autoTitle ?? (from.title !== 'Nouvelle conversation' ? from.title : undefined),
@@ -503,7 +543,7 @@ export class Engines {
     this.deps.store.patchSession(copy,{projectId:this.deps.store.session(id).projectId,projectMemory:undefined})
     this.deps.changed()
     if (this.deps.journal.has(id)) await this.deps.journal.readAsync(id)
-    if (this.deps.journal.has(id)) this.deps.journal.seed(copy, this.deps.journal.read(id))
+    if (this.deps.journal.has(id)) this.deps.journal.seed(copy, copiedMail(this.deps.journal.read(id)))
     return copy
   }
 

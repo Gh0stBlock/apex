@@ -1,6 +1,6 @@
-import {execFile} from 'node:child_process'
 import {basename,dirname,resolve} from 'node:path'
 import type {LoadSettings} from '../../shared/loadManager'
+import {readDeliveryGit} from '../deliveryGit'
 
 export interface LoadProject {
   /** Main folder of the repository: every worktree gives the same one. */
@@ -9,7 +9,9 @@ export interface LoadProject {
   name:string
 }
 type Git=(cwd:string,args:string[])=>Promise<string|null>
-const git:Git=(cwd,args)=>new Promise(resolve=>execFile('/usr/bin/git',['-C',cwd,...args],{timeout:4000,maxBuffer:64*1024},(error,stdout)=>resolve(error?null:stdout.trim() || null)))
+const git:Git=(cwd,args)=>readDeliveryGit(cwd,args,4000).then(text=>text.trim() || null,()=>null)
+/** Top folder of the worktree, null outside a repository. */
+export const loadRoot=(cwd:string):Promise<string|null>=>git(cwd,['rev-parse','--show-toplevel'])
 
 /** An address without its user, password or query: it is stored and shown. */
 function cleanOrigin(value:string|null):string|null {

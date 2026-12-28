@@ -79,13 +79,22 @@ export async function loginShellPath(): Promise<string> {
   return shellPath
 }
 
+/** The one list of variables no Claude process inherits: another sign-in, gateway or model route, and Apex's own process. */
 const STRIP_EXACT = new Set([
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CONFIG_DIR',
   'CLAUDE_SECURESTORAGE_CONFIG_DIR', 'CLAUDE_CODE_SUBSCRIPTION_TYPE', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_AGENT_SDK_VERSION',
   'CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR', 'CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR', 'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_GATEWAY', 'CLAUDE_CODE_REMOTE',
+  'CLAUDE_CODE_SUBAGENT_MODEL', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW', 'NODE_CHANNEL_FD',
   'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ATTACH_CONSOLE'
 ])
+export function strippedVariable(name: string): boolean {
+  return STRIP_EXACT.has(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_CODE_OAUTH') || name.startsWith('VITE_') || name.startsWith('ELECTRON_RENDERER')
+}
+
+let engineExtras: () => Record<string, string> = () => ({})
+/** Variables the user's settings add to the local engines, read again at each start. */
+export function setEngineEnv(read: () => Record<string, string>): void { engineExtras = read }
 
 /**
  * Environment for one `claude` process. Credentials never pass through here: the CLI reads its own
@@ -95,11 +104,12 @@ export async function childEnv(configDir: string | null): Promise<NodeJS.Process
   const env: NodeJS.ProcessEnv = {}
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue
-    if (STRIP_EXACT.has(k) || k.startsWith('ANTHROPIC_') || k.startsWith('CLAUDE_CODE_OAUTH') || k.startsWith('VITE_') || k.startsWith('ELECTRON_RENDERER')) continue
+    if (strippedVariable(k)) continue
     env[k] = v
   }
   env.PATH = await loginShellPath()
   env.DISABLE_AUTOUPDATER='1'
+  Object.assign(env, engineExtras())
   if (configDir) env.CLAUDE_CONFIG_DIR = configDir
   return env
 }

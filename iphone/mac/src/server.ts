@@ -208,8 +208,16 @@ export class Frontend {
       let body: Buffer
       try { body = await readBody(req, length, this.cfg.timeouts?.requestMs ?? 60_000) }
       catch { return void req.socket.destroy() }
-      const response = await this.link.handle({ ...base, body, ...(admission ? { admission } : {}) }).catch(() => ({ status: 503, body: { error: 'busy' } }))
-      await this.send(res, response, encoding)
+      const ac = new AbortController()
+      const onClose = () => { if (!res.writableEnded) ac.abort() }
+      res.once('close', onClose)
+      try {
+        if (res.destroyed || req.socket.destroyed) ac.abort()
+        const response = await this.link.handle({ ...base, body, ...(admission ? { admission } : {}) }, ac.signal).catch(() => ({ status: 503, body: { error: 'busy' } }))
+        if (!ac.signal.aborted) await this.send(res, response, encoding)
+      } finally {
+        res.off('close', onClose)
+      }
     } finally {
       this.releaseNode(conn.nodeId)
       if (large) { this.large--; this.queued -= length }

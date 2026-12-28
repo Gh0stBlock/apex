@@ -5,6 +5,7 @@ import { REVEAL_MAIN_CONVERSATION } from '../../../shared/conversationLinks'
 import { providerOf, PROVIDER_NAMES } from '../../../shared/types'
 import { useI18n } from '../i18n'
 import { api, loadApexChat, openAccounts, select, setApexChatView, useApp } from '../store'
+import { sessionById } from '../sessionIndex'
 import { shortPath } from '../util'
 import { Badge } from './Badge'
 import { Conversation } from './Conversation'
@@ -44,13 +45,15 @@ export function ApexChatsButton() {
   const button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null)
   const requests = useRef<Partial<Record<ApexChatTarget, number>>>({})
   const id = slots[target]?.id, error = slots[target]?.error
-  const summary = useApp(s => id ? s.sessions.find(session => session.id === id) : undefined)
+  // A closed panel draws none of this, so it follows none of it.
+  const summary = useApp(s => id && phase !== 'closed' ? sessionById(s.sessions, id) : undefined)
   const account = useApp(s => {
     if (!summary) return undefined
     const st = s.statuses[summary.id] ?? summary.status
     return resolveDisplayAccount(s.accounts, summary, st === 'running' || st === 'starting' || st === 'waiting' || !!s.backgrounds[summary.id]?.count, undefined, isFullQuotaActive(s.prefs))
   })
-  const unread = useApp(s => id ? s.unread[id] : false), statuses = useApp(s => s.statuses)
+  const unread = useApp(s => id ? s.unread[id] : false)
+  const macStatus = useApp(s => slots.mac?.id && s.statuses[slots.mac.id]), mobileStatus = useApp(s => slots.mobile?.id && s.statuses[slots.mobile.id])
 
   const show = () => { const b = button.current?.getBoundingClientRect(); if (b?.width) setOrigin(Math.max(0, b.left + b.width / 2 - PANEL_LEFT)); setPhase('open') }
   const close = (restoreFocus = true) => { setPhase(c => c === 'open' ? (reducedMotion() ? 'closed' : 'closing') : c); if (restoreFocus) button.current?.focus({ preventScroll: true }) }
@@ -77,7 +80,7 @@ export function ApexChatsButton() {
   // Model/account pickers are portalled into the document; they belong to this panel too.
   usePopoverDismiss(open, [panel, button], close, { ignoreClosest: '.popover, .context-menu, dialog[open], .modal-backdrop', ignoreModalOnEsc: true, extraWindowEvents: REVEAL_EVENTS })
 
-  const working = (v: ApexChatTarget) => { const slot = slots[v]?.id; return !!slot && ['starting', 'running', 'waiting'].includes(statuses[slot] ?? '') }
+  const working = (v: ApexChatTarget) => ['starting', 'running', 'waiting'].includes((v === 'mac' ? macStatus : mobileStatus) ?? '')
 
   return <>
     <button ref={button} type="button" className="apex-chats-toggle no-drag"

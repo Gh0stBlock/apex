@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import type { RemoteView, TailscaleAction } from '../../../shared/remote'
 import { useI18n } from '../i18n'
+import { dateLocale } from '../time'
 import { ipcErrorText, ToggleRow } from './ui'
 import './remote-panel.css'
 
@@ -61,7 +62,7 @@ function Countdown({ until }: { until: number }) {
 }
 
 export function RemotePanel({ embedded = false }: { embedded?: boolean } = {}) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
   const remoteApi = typeof window !== 'undefined' ? window.apexRemote : remote
   const [view, setView] = useState<RemoteView | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [copiedLink, setCopiedLink] = useState(false)
 
@@ -258,7 +259,7 @@ export function RemotePanel({ embedded = false }: { embedded?: boolean } = {}) {
         {view.devices.map(d => (
           <li key={d.id} className="field-row">
             <span>{d.name}</span>
-            <span className="muted small">{t('appairé le', 'paired')} {new Date(d.pairedAt).toLocaleDateString()}{d.lastSeenAt ? ` · ${t('vu', 'seen')} ${new Date(d.lastSeenAt).toLocaleString()}` : ''} · {t('nœud', 'node')} <span className="mono">{d.nodeId.slice(0, 8)}</span></span>
+            <span className="muted small">{t('appairé le', 'paired')} {new Date(d.pairedAt).toLocaleDateString(dateLocale(language))}{d.lastSeenAt ? ` · ${t('vu', 'seen')} ${new Date(d.lastSeenAt).toLocaleString(dateLocale(language))}` : ''} · {t('nœud', 'node')} <span className="mono">{d.nodeId.slice(0, 8)}</span></span>
             <span className="spacer" />
             <button type="button" className="btn small" onClick={() => void run(remoteApi.revoke(d.id))}>{t('Révoquer', 'Revoke')}</button>
           </li>

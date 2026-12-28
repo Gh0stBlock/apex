@@ -157,7 +157,7 @@ async function setup() {
     [...events].reverse().find((e) => e.type === 'session' && e.event.type === 'status')?.type === 'session'
       ? ((events.filter((e) => e.type === 'session' && e.event.type === 'status').pop() as any).event.status as string)
       : undefined
-  return { dir, store, accounts, sm, procs, events, holders,status,notes,setNotify:(on:boolean)=>{notifyOn=on},setProjectContext:(value:string|undefined)=>{projectContext=value},setFileContext:(value:(files:MessageFile[])=>Promise<LocalMessageFile[]>)=>{fileContext=value} }
+  return { dir, store, accounts, catalog, sm, procs, events, holders,status,notes,setNotify:(on:boolean)=>{notifyOn=on},setProjectContext:(value:string|undefined)=>{projectContext=value},setFileContext:(value:(files:MessageFile[])=>Promise<LocalMessageFile[]>)=>{fileContext=value} }
 }
 
 const ok = { type: 'result', subtype: 'success', is_error: false, result: 'fini', queued_turn_count: 0 }
@@ -1128,7 +1128,7 @@ describe('SessionManager', () => {
     t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.92, resetsAt: future }, sevenDay: { utilization: 0.2, resetsAt: future + 86400 } } })
     t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.4, resetsAt: future + 600 }, sevenDay: { utilization: 0.96, resetsAt: future + 86400 } } })
     // Legacy / delegated chat (accountRouting undefined) with prefs.autoSwitch = true.
-    await t.sm.send('s1', 'Do not burn reserve')
+    expect(await t.sm.send('s1', 'Do not burn reserve')).toBe('parked')
     expect(t.procs).toHaveLength(0)
     expect(pauses).toHaveLength(1)
     // Routines ask the same question before sending, so their prompt is never parked.
@@ -1136,6 +1136,10 @@ describe('SessionManager', () => {
     expect(reserved()).toBe(true)
     t.store.state.prefs.autoSwitch = false; expect(reserved()).toBe(false); t.store.state.prefs.autoSwitch = true
     expect(pauses[0]).toMatchObject({ id: 's1', provider: 'claude', accountId: 'a', reason: 'reserve', pendingPrompt: 'Do not burn reserve', dueAt: future * 1000 })
+    // An automatic prompt is refused before any notice or pause: its sender keeps it.
+    const shown = t.events.length
+    await expect(t.sm.send('s1', 'Automatic', [], false, [], undefined, undefined, false, 'automatic')).rejects.toThrow('Quota')
+    expect(pauses).toHaveLength(1);expect(t.events).toHaveLength(shown);expect(t.procs).toHaveLength(0)
     // If B drops under reserve, pre-send automatically rotates to B and sends.
     t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.4, resetsAt: future + 600 }, sevenDay: { utilization: 0.4, resetsAt: future + 86400 } } })
     expect(reserved()).toBe(false)
@@ -1143,6 +1147,60 @@ describe('SessionManager', () => {
     expect(t.store.session('s1').accountId).toBe('b')
     expect(t.procs).toHaveLength(1)
     expect(t.procs[0].sent).toEqual(['Now run on B'])
+    await t.sm.shutdown()
+  })
+
+  it('refuses an automatic first turn that would only wait for quota, and leaves no empty conversation', async () => {
+    const future = Math.ceil(Date.now() / 1000) + 7200, pauses: any[] = [], id = '11111111-2222-4333-8444-555555555555'
+    ;(t.sm as any).deps.onReservePause = (input: any) => pauses.push(input)
+    t.store.state.prefs.autoSwitch = true
+    for (const account of ['a', 'b']) t.store.patchAccount(account, { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.92, resetsAt: future } } })
+    const input = { id, cwd: t.store.dir, accountId: 'a', model: 'opus', effort: 'high' as const, permissionMode: 'plan' as const }
+    await expect(t.sm.startSession(input, 'Mission', [], [], undefined, undefined, 'automatic')).rejects.toThrow('Quota')
+    expect(pauses).toEqual([]);expect(t.store.state.sessions[id]).toBeUndefined()
+    expect(await t.sm.startSession(input, 'Mission', [])).toBe(id);expect(pauses).toHaveLength(1)
+    await t.sm.shutdown()
+  })
+
+  it('knows when to look again even if the window in reserve gives no reset date', async () => {
+    const future = Math.ceil(Date.now() / 1000) + 7200, pauses: any[] = []
+    ;(t.sm as any).deps.onReservePause = (input: any) => pauses.push(input)
+    t.store.state.prefs.autoSwitch = true
+    for (const id of ['a', 'b']) t.store.patchAccount(id, { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.92, resetsAt: 0 }, sevenDay: { utilization: 0.2, resetsAt: future } } })
+    expect(await t.sm.send('s1', 'Wait')).toBe('parked')
+    expect(pauses[0]).toMatchObject({ reason: 'reserve', dueAt: future * 1000 })
+    await t.sm.shutdown()
+  })
+
+  it('keeps the prompt waiting for quota when Apex itself moves the idle conversation to a free account', async () => {
+    const future = Math.ceil(Date.now() / 1000) + 3600, cancel = vi.fn()
+    Object.assign((t.sm as any).deps, { onReservePause: () => undefined, onCancelLimitPause: cancel })
+    t.store.state.prefs.autoSwitch = true
+    await t.sm.send('s1', 'Opens the engine')
+    t.procs[0].say(ok)
+    await tick(30)
+    t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.92, resetsAt: future } } })
+    t.sm.onAccountUsageUpdated('a')
+    await vi.waitFor(() => expect(t.store.session('s1').accountId).toBe('b'))
+    await tick(10)
+    expect(cancel).not.toHaveBeenCalled()
+    await t.sm.shutdown()
+  })
+
+  it('continues interrupted work on the free account its own resume moves it to', async () => {
+    const { InterruptedWork } = await import('../src/main/recovery')
+    const future = Math.ceil(Date.now() / 1000) + 3600
+    t.store.state.prefs.autoSwitch = true
+    t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.92, resetsAt: future } } })
+    t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.2, resetsAt: future } } })
+    const context = () => ({ id: 's1', title: 't', accountId: t.store.session('s1').accountId ?? 'a', provider: 'claude' as const, nativeId: 's1' })
+    t.store.state.recovery = { s1: { ...context(), phase: 'pending', at: Date.now() } }
+    ;(t.sm as any).deps.onReservePause = () => undefined
+    const recovery = new InterruptedWork({ store: t.store, active: () => [], context, unavailable: () => undefined, changed: () => undefined,
+      send: (id, prompt, valid) => t.sm.send(id, prompt, [], false, [], valid, undefined, false, 'continuation') })
+    expect(await recovery.resume(['s1'])).toEqual({ started: 1, failed: 0, uncertain: 0 })
+    expect(t.store.session('s1').accountId).toBe('b')
+    expect(t.procs[0].sent).toHaveLength(1)
     await t.sm.shutdown()
   })
 
@@ -1606,6 +1664,203 @@ describe('a conversation that stays available',()=>{
     t.store.patchAccount('a',{email:'other@example.com'})
     expect(t.sm.canReadUsage('a')).toBe(false)
     expect(t.sm.runningUsage('a')).toBeUndefined()
+  })
+
+  it('does not create permanent runtimes when opening idle conversations to read',async()=>{
+    const file=join(t.dir,'read-only.jsonl')
+    writeFileSync(file,[
+      JSON.stringify({type:'user',uuid:'u-1',message:{role:'user',content:'Hello from disk'}}),
+      JSON.stringify({type:'assistant',message:{id:'m-1',role:'assistant',content:[{type:'text',text:'Answer on disk'}]}})
+    ].join('\n')+'\n')
+    t.catalog.transcriptPath=(id?:string)=>id==='cold-missing'?undefined:file
+    // Cold state: missing transcript creates no runtime.
+    const empty=await t.sm.snapshot('cold-missing')
+    expect(empty.items).toEqual([])
+    expect(t.sm.liveIds()).toEqual([])
+    // Reading 20 idle conversations with transcripts creates zero runtimes.
+    for(let i=0;i<20;i++){
+      const id=`idle-read-${i}`
+      t.store.patchSession(id,{accountId:'a',cwd:t.dir})
+      const snap=await t.sm.snapshot(id)
+      expect(snap.items.map(item=>item.kind)).toEqual(['user','text'])
+    }
+    expect(t.sm.liveIds()).toEqual([])
+  })
+
+  it('evicts finished idle runtimes beyond the cap only when safe, and preserves reopen and send after eviction',async()=>{
+    const paths=new Map<string,string>()
+    t.catalog.transcriptPath=(id?:string)=>id?paths.get(id):undefined
+    const writeTranscript=(id:string,userId:string,userText:string,assistantId:string,assistantText:string)=>{
+      const file=join(t.dir,`${id}.jsonl`)
+      paths.set(id,file)
+      writeFileSync(file,[
+        JSON.stringify({type:'user',uuid:userId,message:{role:'user',content:userText}}),
+        JSON.stringify({type:'assistant',message:{id:assistantId,role:'assistant',stop_reason:'end_turn',content:[{type:'text',text:assistantText}]}})
+      ].join('\n')+'\n')
+    }
+    const finishConv=async(id:string,text:string,reply:string,persistToDisk=true)=>{
+      t.store.patchSession(id,{accountId:'a',cwd:t.dir,permissionMode:'bypassPermissions'})
+      await t.sm.send(id,text)
+      const proc=t.procs.at(-1)!
+      const userId=proc.ids.at(-1)!
+      const assistantId=`asst-${id}`
+      proc.say({type:'assistant',message:{id:assistantId,role:'assistant',content:[{type:'text',text:reply}]}})
+      proc.say(ok)
+      if(persistToDisk){
+        writeTranscript(id,userId,text,assistantId,reply)
+        await t.sm.reconcilePendingReceipts()
+      }
+      await proc.stop()
+      return {userId,assistantId}
+    }
+
+    // Protected runtimes (all older than the finished batch): none of these may be evicted.
+    // 1. Running
+    t.store.patchSession('keep-running',{accountId:'a',cwd:t.dir,permissionMode:'bypassPermissions'})
+    await t.sm.send('keep-running','Still going')
+    const runtimes=(t.sm as any).runtimes as Map<string,any>
+    runtimes.get('keep-running').lastActivity=1
+
+    // 2. Pending permission
+    await finishConv('keep-pending','Ask','Pending')
+    runtimes.get('keep-pending').pending.set('req-1',{requestId:'req-1',toolName:'Bash',input:{}})
+    runtimes.get('keep-pending').lastActivity=2
+
+    // 3. Unconfirmed outgoing message
+    await finishConv('keep-unconfirmed','Send','Done',false)
+    runtimes.get('keep-unconfirmed').lastActivity=3
+
+    // 4. Background task
+    await finishConv('keep-bg','Bg','Done')
+    runtimes.get('keep-bg').backgroundTasks=1
+    runtimes.get('keep-bg').lastActivity=4
+
+    // 5. Limited
+    await finishConv('keep-limit','Lim','Done')
+    runtimes.get('keep-limit').limit={accountId:'a',message:'limit'}
+    runtimes.get('keep-limit').lastActivity=5
+
+    // 6. Drafted
+    await finishConv('keep-draft','Dr','Done')
+    runtimes.get('keep-draft').draft='partial text'
+    runtimes.get('keep-draft').lastActivity=6
+
+    // 7. Assistant item not yet in the transcript on disk
+    const unFlushed=await finishConv('keep-unflushed','Sync','Not on disk yet',true)
+    writeFileSync(paths.get('keep-unflushed')!,JSON.stringify({type:'user',uuid:unFlushed.userId,message:{role:'user',content:'Sync'}})+'\n')
+    runtimes.get('keep-unflushed').lastActivity=7
+
+    // 16 clean finished idle runtimes: oldest 4 (fin-0..fin-3) should be evicted, newest 12 kept.
+    for(let i=0;i<16;i++){
+      const id=`fin-${i}`
+      await finishConv(id,`Prompt ${i}`,`Reply ${i}`,true)
+      runtimes.get(id).lastActivity=100+i
+    }
+    const beforeEvict=await t.sm.snapshot('fin-0')
+    // Drive enough ticks for bounded reads per tick (4/tick) to evict all 5 excess finished runtimes.
+    for(let tickNum=0;tickNum<3;tickNum++)await (t.sm as any).evictIdleRuntimes()
+    expect(t.sm.liveIds()).not.toContain('fin-0')
+
+    for(let i=0;i<5;i++)expect(t.sm.liveIds()).not.toContain(`fin-${i}`)
+    for(let i=5;i<16;i++)expect(t.sm.liveIds()).toContain(`fin-${i}`)
+    for(const keep of ['keep-running','keep-pending','keep-unconfirmed','keep-bg','keep-limit','keep-draft','keep-unflushed']){
+      expect(t.sm.liveIds(),`should keep ${keep}`).toContain(keep)
+    }
+
+    // Opening fin-0 again after eviction returns the same items and creates no permanent runtime.
+    const afterEvict=await t.sm.snapshot('fin-0')
+    expect(afterEvict.items).toEqual(beforeEvict.items)
+    expect(t.sm.liveIds()).not.toContain('fin-0')
+
+    // Sending to fin-0 after eviction starts a fresh process and completes cleanly.
+    const procsBefore=t.procs.length
+    await t.sm.send('fin-0','Follow up after eviction')
+    expect(t.procs.length).toBe(procsBefore+1)
+    expect(t.procs.at(-1)!.sent).toContain('Follow up after eviction')
+    t.procs.at(-1)!.say(ok)
+
+    // A send already on its way uses its runtime, even while nothing else says so: a dropped one could no longer be stopped.
+    for(let i=0;i<4;i++)await finishConv(`late-${i}`,`Late ${i}`,`Reply ${i}`)
+    runtimes.get('fin-5').lastActivity=1
+    let found!:(holders:Map<string,{pid:number}>)=>void
+    t.holders.mockImplementationOnce(()=>new Promise(resolve=>{found=resolve}))
+    const sending=t.sm.send('fin-5','Sent during the cleanup')
+    await new Promise(resolve=>setImmediate(resolve))
+    for(let tickNum=0;tickNum<3;tickNum++)await (t.sm as any).evictIdleRuntimes()
+    found(new Map());await sending
+    const proc=t.procs.at(-1)!
+    expect(proc.sent).toContain('Sent during the cleanup')
+    expect(t.sm.ownPids().has(proc.pid)).toBe(true);expect(t.sm.busyIds()).toContain('fin-5')
+    proc.say(ok);await proc.stop()
+  })
+
+  it('keeps a conversation whose saved transcript does not say that its last message is the answer',async()=>{
+    const paths=new Map<string,string>()
+    t.catalog.transcriptPath=(id?:string)=>id?paths.get(id):undefined
+    const runtimes=(t.sm as any).runtimes as Map<string,any>
+    for(let i=0;i<14;i++){
+      const id=`end-${i}`,saved=i===0?null:'end_turn'
+      t.store.patchSession(id,{accountId:'a',cwd:t.dir,permissionMode:'bypassPermissions'})
+      await t.sm.send(id,`Prompt ${i}`)
+      const proc=t.procs.at(-1)!,message={id:`asst-${id}`,role:'assistant',stop_reason:saved,content:[{type:'text',text:`Reply ${i}`}]}
+      proc.say({type:'assistant',message});proc.say(ok)
+      const file=join(t.dir,`${id}.jsonl`)
+      writeFileSync(file,[{type:'user',uuid:proc.ids.at(-1)!,message:{role:'user',content:`Prompt ${i}`}},{type:'assistant',message}].map(line=>JSON.stringify(line)).join('\n')+'\n')
+      paths.set(id,file)
+      await proc.stop();await t.sm.reconcilePendingReceipts()
+      runtimes.get(id).lastActivity=100+i
+    }
+    const answer=async()=>(await t.sm.snapshot('end-0')).items.findLast(item=>item.kind==='text' && item.phase==='final')
+    expect(await answer()).toMatchObject({text:'Reply 0'})
+    for(let tickNum=0;tickNum<3;tickNum++)await (t.sm as any).evictIdleRuntimes()
+    expect(t.sm.liveIds()).not.toContain('end-1')
+    expect(await answer()).toMatchObject({text:'Reply 0'})
+  })
+
+  it('remembers eviction refusal for live-only items and caps transcript reads per tick across ten ticks',async()=>{
+    const transcripts=await import('../src/main/transcripts')
+    const paths=new Map<string,string>()
+    t.catalog.transcriptPath=(id?:string)=>id?paths.get(id):undefined
+    const runtimes=(t.sm as any).runtimes as Map<string,any>
+    const finishMissing=async(id:string,lastActivity:number)=>{
+      t.store.patchSession(id,{accountId:'a',cwd:t.dir,permissionMode:'bypassPermissions'})
+      await t.sm.send(id,`Prompt ${id}`)
+      const proc=t.procs.at(-1)!,userId=proc.ids.at(-1)!,file=join(t.dir,`${id}.jsonl`)
+      proc.say({type:'assistant',message:{id:`asst-${id}`,role:'assistant',stop_reason:'end_turn',content:[{type:'text',text:`Reply ${id}`}]}})
+      proc.say(ok)
+      writeFileSync(file,JSON.stringify({type:'user',uuid:userId,message:{role:'user',content:`Prompt ${id}`}})+'\n')
+      paths.set(id,file)
+      await proc.stop()
+      await t.sm.reconcilePendingReceipts()
+      runtimes.get(id).lastActivity=lastActivity
+      return {userId,file}
+    }
+    // 13 finished runtimes (> cap 12), each missing its assistant reply on disk so all 13 stay candidates across every tick.
+    const files:string[]=[]
+    for(let i=0;i<13;i++){
+      const {file}=await finishMissing(`missing-${i}`,100+i)
+      files.push(file)
+    }
+
+    const readSpy=vi.spyOn(transcripts,'readConversation')
+    try{
+      // Tick 1: capped at 4 transcript reads (not all 13).
+      await (t.sm as any).evictIdleRuntimes()
+      expect(readSpy.mock.calls.length).toBe(4)
+
+      // Ticks 2..10: remaining 9 are read once each (max 4/tick), and refused runtimes are never re-read.
+      for(let i=1;i<10;i++)await (t.sm as any).evictIdleRuntimes()
+      expect(readSpy.mock.calls.length).toBe(13)
+      for(const file of files)expect(readSpy.mock.calls.filter(([p])=>p===file).length).toBe(1)
+      expect(t.sm.liveIds()).toContain('missing-0')
+
+      // Once missing-0's reply lands on disk (file size/mtime changes), a new tick re-checks only missing-0 and evicts it.
+      appendFileSync(files[0],JSON.stringify({type:'assistant',message:{id:'asst-missing-0',role:'assistant',stop_reason:'end_turn',content:[{type:'text',text:'Reply missing-0'}]}})+'\n')
+      await (t.sm as any).evictIdleRuntimes()
+      expect(readSpy.mock.calls.filter(([p])=>p===files[0]).length).toBe(2)
+      expect(readSpy.mock.calls.length).toBe(14)
+      expect(t.sm.liveIds()).not.toContain('missing-0')
+    }finally{readSpy.mockRestore()}
   })
 })
 

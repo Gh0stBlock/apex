@@ -1,10 +1,11 @@
-import {mkdtempSync,mkdirSync,realpathSync,rmSync} from 'node:fs'
+import {execFileSync} from 'node:child_process'
+import {chmodSync,existsSync,mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {afterEach,expect,it,vi} from 'vitest'
 import {autofixNote,deliveryContains,deliveryCounts,deliveryPrItem,deliveryRepository,type DeliveryPullRequest,type DeliveryRemote} from '../src/shared/delivery'
 import {Deliveries,deliveryRemote} from '../src/main/delivery'
-import {DeliveryGitCatalog,deliveryDirty,deliveryWorktrees,repositoryFilters,type DeliveryGit} from '../src/main/deliveryGit'
+import {DeliveryGitCatalog,deliveryDirty,deliveryWorktrees,readDeliveryGit,repositoryFilters,type DeliveryGit} from '../src/main/deliveryGit'
 
 const a='a'.repeat(40),b='b'.repeat(40),c='c'.repeat(40),d='d'.repeat(40)
 const branch=(name:string,sha:string,commits:string[]=[])=>({name,sha,commits,complete:false})
@@ -179,17 +180,16 @@ it('treats malformed deployment timestamps as unverified rather than choosing an
   expect(result.environments.production.latest?.state).toBe('unknown')
   expect(result.environments.production.active).toBeUndefined()
 })
-it('never runs git status in a worktree with repository-defined filters or belonging to another repository (P2-13)',async()=>{
+it('never runs git status in a worktree belonging to another repository',async()=>{
   const dir=realpathSync(mkdtempSync(join(tmpdir(),'apex-delivery-filters-')));mkdirSync(join(dir,'.git'))
   const head='a'.repeat(40),calls:string[][]=[]
-  for(const [config,common,expected] of [['local\tfilter.evil.clean sh -c id','.git',0],['global\tfilter.lfs.clean git-lfs clean -- %f','.git',1],['',`/elsewhere/.git`,0]] as const){
+  for(const [common,expected] of [['.git',1],[`/elsewhere/.git`,0]] as const){
     calls.length=0
     const git:DeliveryGit=async(cwd,args)=>{
       calls.push(args)
       if(args[0]==='remote')return 'https://github.com/team/app.git'
       if(args[0]==='rev-parse')return cwd===dir && calls.filter(call=>call[0]==='rev-parse').length===1?'.git':common
       if(args[0]==='worktree')return `worktree ${dir}\nHEAD ${head}\nbranch refs/heads/main\n\n`
-      if(args[0]==='config')return config
       if(args[0]==='status')return ''
       if(args[0]==='show')return '100'
       return ''
@@ -199,6 +199,58 @@ it('never runs git status in a worktree with repository-defined filters or belon
     expect(result.items).toHaveLength(expected)
     expect(calls.some(call=>call[0]==='status')).toBe(expected===1)
   }
-  expect(repositoryFilters('worktree\tfilter.x.process run')).toBe(true);expect(repositoryFilters('system\tfilter.lfs.clean x')).toBe(false)
+  expect(repositoryFilters('local\tfilter.evil.clean sh -c id')).toBe(true);expect(repositoryFilters('worktree\tfilter.x.process run')).toBe(true);expect(repositoryFilters('global\tfilter.lfs.clean git-lfs clean -- %f')).toBe(false);expect(repositoryFilters('system\tfilter.lfs.clean x')).toBe(false)
   rmSync(dir,{recursive:true,force:true})
+})
+/** Real repositories whose settings name a program: it only leaves a mark in the temporary folder. */
+function hostile() {
+  const dir=realpathSync(mkdtempSync(join(tmpdir(),'apex-delivery-git-'))),root=join(dir,'r'),mark=join(dir,'ran'),program=join(dir,'program.sh')
+  const env={PATH:'/usr/bin:/bin',HOME:'/nonexistent',LC_ALL:'C',GIT_AUTHOR_NAME:'a',GIT_AUTHOR_EMAIL:'a@example.com',GIT_COMMITTER_NAME:'a',GIT_COMMITTER_EMAIL:'a@example.com'}
+  const git=(cwd:string,args:string[],input?:string)=>execFileSync('/usr/bin/git',['-C',cwd,...args],{env,input,encoding:'utf8',stdio:['pipe','pipe','ignore']}).trim()
+  const init=(cwd:string)=>{mkdirSync(cwd,{recursive:true});git(cwd,['init','-q']);writeFileSync(join(cwd,'a.txt'),'one\n');git(cwd,['add','-A']);git(cwd,['commit','-qm','one'])}
+  writeFileSync(program,`#!/bin/sh\necho ran >> '${mark}'\ncat >/dev/null 2>&1\nexit 0\n`);chmodSync(program,0o755)
+  init(root);git(root,['remote','add','origin','https://github.com/team/app.git'])
+  const read=async()=>{const catalog=new DeliveryGitCatalog(()=>[{id:'c',title:'t',cwd:root,at:1}]),{repos}=await catalog.repositories();return catalog.locals(repos[0])}
+  return {dir,root,program,git,init,read,ran:()=>existsSync(mark),forget:()=>rmSync(mark,{force:true}),done:()=>rmSync(dir,{recursive:true,force:true})}
+}
+it('never runs the signature program a repository names',async()=>{
+  const t=hostile()
+  try {
+    const raw=t.git(t.root,['cat-file','commit','HEAD']),at=raw.indexOf('\n\n')
+    const sha=t.git(t.root,['hash-object','-t','commit','-w','--stdin'],`${raw.slice(0,at)}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n AAAA\n -----END PGP SIGNATURE-----${raw.slice(at)}\n`)
+    t.git(t.root,['reset','-q','--hard',sha]);t.git(t.root,['config','log.showSignature','true']);t.git(t.root,['config','gpg.program',t.program])
+    expect((await t.read()).items).toMatchObject([{changed:0,untracked:0}])
+    await readDeliveryGit(t.root,['log','-1','--format=%H %ct'])
+    expect(t.ran()).toBe(false)
+  }finally{t.done()}
+})
+it('never runs the filter of a submodule, and still shows a submodule that moved',async()=>{
+  const t=hostile(),sub=join(t.root,'sub')
+  try {
+    t.init(sub);writeFileSync(join(t.root,'.gitmodules'),'[submodule "sub"]\n\tpath = sub\n\turl = https://github.com/team/sub.git\n\tignore = none\n')
+    t.git(t.root,['add','-A']);t.git(t.root,['commit','-qm','sub'])
+    writeFileSync(join(sub,'.gitattributes'),'* filter=x\n');t.git(sub,['config','filter.x.clean',t.program]);writeFileSync(join(sub,'a.txt'),'two\n')
+    expect((await t.read()).items).toMatchObject([{changed:0,untracked:0}]);expect(t.ran()).toBe(false)
+    t.git(sub,['commit','-q','--allow-empty','-m','moved']);t.forget()
+    expect((await t.read()).items).toMatchObject([{changed:1,untracked:0}]);expect(t.ran()).toBe(false)
+  }finally{t.done()}
+})
+it('refuses every read that would run a filter the repository defines, whoever asks',async()=>{
+  const t=hostile()
+  try {
+    writeFileSync(join(t.root,'.gitattributes'),'* filter=x\n');t.git(t.root,['config','filter.x.clean',t.program]);writeFileSync(join(t.root,'a.txt'),'two\n')
+    expect(await t.read()).toMatchObject({items:[],unavailable:1})
+    await expect(readDeliveryGit(t.root,['status','--porcelain=v1','-z'])).rejects.toThrow('filter')
+    await expect(readDeliveryGit(t.root,['worktree','add','--detach',join(t.dir,'copy'),'HEAD'])).rejects.toThrow('filter')
+    expect(await readDeliveryGit(t.root,['rev-parse','--show-toplevel'])).toBe(t.root+'\n')
+    expect(t.ran()).toBe(false)
+  }finally{t.done()}
+})
+it('never fetches a missing object through a program the repository names',async()=>{
+  const t=hostile()
+  try {
+    const tree=t.git(t.root,['rev-parse','HEAD^{tree}']);rmSync(join(t.root,'.git/objects',tree.slice(0,2),tree.slice(2)))
+    for(const [key,value] of [['core.repositoryFormatVersion','1'],['extensions.partialClone','evil'],['remote.evil.url',t.root],['remote.evil.promisor','true'],['remote.evil.uploadpack',t.program]])t.git(t.root,['config',key,value])
+    expect(await t.read()).toMatchObject({items:[],unavailable:1});expect(t.ran()).toBe(false)
+  }finally{t.done()}
 })

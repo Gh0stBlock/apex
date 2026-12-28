@@ -27,7 +27,9 @@ The user, their Mac account and the official engines are trusted. An engine's ow
   `src/main/passwordVault.ts`).
 - **Agents cannot attach, preview or upload Apex's private files.** Everything in its data folders is private unless
   listed as shareable (`credentialFiles` and `appSecretDirs` in `src/main/index.ts`).
-- **A password is filled into the page, never returned to the agent** (`src/main/passwordVault.ts`).
+- **A password is filled into the page, never returned to the agent** (`src/main/passwordVault.ts`). A page that a script
+  of the conversation can still read receives none until it is reloaded, no script runs next to a filled one, and the
+  console stays silent until the tab leaves that site (`src/main/browser.ts`).
 - **A login an agent needs is typed in Apex's own pop-up**, which always shows the site it is for. The agent only
   learns that it was saved, and under which name and username (`src/main/vaultRequests.ts`).
 - **A saved password goes to a new site only after the user's click.** The agent may propose a saved login for another
@@ -46,9 +48,13 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 
 - **The tool server listens on the loopback address only**, with a token per conversation, an exact `Host` and no
   `Origin` (`src/main/browserMcp.ts`).
-- **A shared credential proves nothing by itself.** Codex conversations of one account share a token, so the claimed
-  caller is checked against what is running, and refused when in doubt (`src/main/browserMcp.ts`).
+- **A shared credential proves nothing by itself.** Codex conversations of one account share a token: the claimed caller
+  must be running, and none more restricted, an outside turn first (`src/main/browserMcp.ts`).
 - **A worker's permission mode is capped by its organizer's** (`src/shared/accountModels.ts`).
+- **A turn started by an outside message stays restricted until its real end**, resumes and background work included, and
+  starts alone only in a repository confirmed private (`src/main/githubBridge.ts`, `src/shared/browser.ts`).
+- **Reading a folder runs no program its settings name**: hooks, filters, signature check or fetch, submodules included
+  (`readDeliveryGit` in `src/main/deliveryGit.ts`).
 
 ### Only the user approves
 
@@ -58,19 +64,17 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 - **A command leaves this Mac only after two choices made in native dialogs**: the program that reaches the user's
   machines, and the project. The interface can remove them, never add one (`src/main/loadManagerHost.ts`). A command
   that uses a private variable stays here, and its arguments are never written to disk (`src/main/loadManager`).
-- **Voice control cannot press approval buttons**: they carry `data-jarvis="never"`
-  (`src/renderer/src/jarvis/click.ts`).
+- **Voice control cannot press approval buttons**: they carry `data-jarvis="never"` (`src/renderer/src/jarvis/click.ts`).
 - **Billed accounts and fast mode need a native confirmation** when an agent asks (`src/main/orchestration.ts`).
-- **A test-wallet transfer needs a native approval for its exact amount and recipient**
-  (`src/main/walletFunding.ts`).
+- **A test-wallet transfer needs a native approval for its exact amount and recipient** (`src/main/walletFunding.ts`).
 
 ### Rendered content cannot act
 
 - **HTML written by an agent runs in a sandboxed frame with no origin, network, storage or navigation**
   (`src/main/apexViews.ts`, `src/renderer/src/components/ApexView.tsx`).
 - **Links open in the user's browser**, after the address is checked (`src/main/apexViews.ts`).
-- **Text from other conversations is quoted as data**, never as the user's words
-  (`src/main/conversationMailbox.ts`).
+- **Text from other conversations and other people is quoted as data**, never as the user's words
+  (`src/main/conversationMailbox.ts`, `src/main/githubBridge.ts`).
 
 ### Updates
 
@@ -79,7 +83,6 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 
 ## Known limits
 
-- Equally restricted Codex conversations running at the same time on one account can name each other. Neither gains a
-  right it did not have.
+- Equally restricted Codex conversations running at once on one account can name each other, and gain nothing by it.
 - In the most permissive mode an engine runs commands without asking. Questions still reach the user on every engine,
   and guarded connector actions still ask on Claude and Antigravity. Codex decides from its own approval policy.

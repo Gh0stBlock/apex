@@ -21,6 +21,8 @@ const KIND_CONVERSATIONS = 64
 const RECENT_PRESENCE_MS = 60_000
 /** Background-task signals can arrive many times a second: the phones' catalog follows them at most once per window. */
 export const BACKGROUND_PUBLISH_MS = 250
+/** After the last phone disconnects for this long, stop projecting and buffering until one syncs again. */
+export const HUB_IDLE_MS = 20 * 60_000
 
 export interface HubDeps {
   home: string
@@ -28,6 +30,8 @@ export interface HubDeps {
   accounts(): Account[]
   prefs(): Prefs
   summaries(): SessionSummary[]
+  /** Direct membership check by id when available (returns undefined to fall back to catalog/baseline). */
+  hasConversation?(id: string): boolean | undefined
   /** The conversation a device shows in the foreground, if any (Leases.presentOn). */
   presentOn(deviceId: string): string | null
   wallet?(): { address: string } | null
@@ -36,6 +40,7 @@ export interface HubDeps {
   /** Opaque item handle minting so live items carry handles without forcing a page reload (v3.13). */
   handleFor?(conversationId: string, itemId: string): string
   agentChat?(): GitHubBridgeSnapshot | null
+  now?(): number
 }
 
 interface Buffered { seq: number; content?: string; line: string }
@@ -66,6 +71,10 @@ export function projectApproval(r: ApprovalRecord): Record<string, unknown> {
 export class Hub {
   seq = 0
   active = false
+  private publishing = false
+  private floorSeq = 0
+  private idleSince: number | null = null
+  private idleTimer: NodeJS.Timeout | null = null
   private buffer: Buffered[] = []
   private bufferBytes = 0
   private baseline = new Map<string, string>()
@@ -92,27 +101,98 @@ export class Hub {
 
   constructor(private deps: HubDeps) {}
 
-  /** Starts serving (remote access on): fresh catalog baseline and redactor. */
+  private now = (): number => this.deps.now?.() ?? Date.now()
+
+  /** Starts serving (remote access on): stays dormant with zero projection work until a phone syncs. */
   activate(): void {
     this.active = true
+    this.publishing = false
+    this.idleSince = null
+    this.clearIdleTimer()
+    this.buffer = []
+    this.bufferBytes = 0
+    this.baseline.clear()
+    this.convMutatedSeq.clear()
+    this.floorSeq = this.seq
     this.redactor = new Redactor(this.deps.accounts())
-    this.baseline = new Map(this.projectSummaries().map((s) => [s.id, JSON.stringify(s)]))
     this.lastAgentChatJson = ''
   }
 
   deactivate(): void {
     this.active = false
+    this.publishing = false
+    this.idleSince = null
+    this.clearIdleTimer()
     this.closeAll()
     this.buffer = []
     this.bufferBytes = 0
+    this.baseline.clear()
     this.convMutatedSeq.clear()
     this.recentPresence.clear()
     this.lastSentDraft.clear()
     this.lastDraftFlushAt.clear()
     this.lastAgentChatJson = ''
+    if (this.seq > 0) { this.seq++; this.floorSeq = this.seq }
     for (const t of this.draftTimers.values()) clearTimeout(t)
     this.draftTimers.clear()
     this.cancelBackgroundPublish()
+  }
+
+  private clearIdleTimer(): void {
+    if (!this.idleTimer) return
+    clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  private armIdleTimer(): void {
+    this.clearIdleTimer()
+    if (!this.active || !this.publishing || this.subscribers.size > 0) return
+    this.idleSince = this.now()
+    this.idleTimer = setTimeout(() => { this.idleTimer = null; this.checkIdle() }, HUB_IDLE_MS)
+    this.idleTimer.unref?.()
+  }
+
+  private checkIdle(): boolean {
+    if (!this.publishing || this.subscribers.size > 0 || this.idleSince === null) return false
+    if (this.now() - this.idleSince < HUB_IDLE_MS) return false
+    this.sleep()
+    return true
+  }
+
+  private sleep(): void {
+    this.publishing = false
+    this.idleSince = null
+    this.clearIdleTimer()
+    this.cancelBackgroundPublish()
+    this.buffer = []
+    this.bufferBytes = 0
+    this.baseline.clear()
+    this.lastAgentChatJson = ''
+    this.convMutatedSeq.clear()
+    // Advance seq so no phone holding an earlier seq can ever match `since === this.seq`
+    // or `ifSeq >= convSeqOf(id)`: returning phones must resync with a full snapshot.
+    this.seq++
+    this.floorSeq = this.seq
+  }
+
+  /** Changes were not followed while it slept: a page or a list read meanwhile is never taken for the current one. */
+  private publishAgain(): void {
+    this.publishing = true
+    this.buffer = []
+    this.bufferBytes = 0
+    this.floorSeq = ++this.seq
+  }
+
+  private wake(): void {
+    this.publishAgain()
+    this.convMutatedSeq.clear()
+    this.redactor = new Redactor(this.deps.accounts())
+    const sessions = this.deps.summaries()
+    const ids = new Set(sessions.map((s) => s.id))
+    const next = new Map<string, string>()
+    for (const s of sessions) next.set(s.id, this.projectedSummary(s, ids).json)
+    this.baseline = next
+    this.lastAgentChatJson = ''
   }
 
   // ---- state kept whatever the switch says ----
@@ -120,41 +200,64 @@ export class Hub {
   limitOf = (id: string): LimitInfo | null => this.limits.get(id) ?? null
   draftOf = (id: string): { text: string | null; thinking: boolean } | null => this.drafts.get(id) ?? null
   kindOf = (id: string, itemId: string): Item['kind'] | undefined => this.kinds.get(id)?.get(itemId)
-  convSeqOf = (id: string): number => this.convMutatedSeq.get(id) ?? 0
+  convSeqOf = (id: string): number => Math.max(this.floorSeq, this.convMutatedSeq.get(id) ?? 0)
   private summaryIds = (): Set<string> => new Set(this.deps.summaries().map((s) => s.id))
+
+  private validConversations(ids?: ReadonlySet<string>): { has(id: string): boolean } {
+    if (ids) return ids
+    const lookup = this.deps.hasConversation
+    if (!lookup) return this.publishing ? this.baseline : this.summaryIds()
+    let fallback: { has(id: string): boolean } | null = null
+    return {
+      has: (id) => {
+        const direct = lookup(id)
+        if (direct !== undefined) return direct
+        return (fallback ??= this.publishing ? this.baseline : this.summaryIds()).has(id)
+      }
+    }
+  }
 
   /** Marks a conversation as recently viewed by a phone so short disconnects still buffer its items. */
   notePresent(conversationId: string | null): void {
     if (!conversationId) return
-    this.recentPresence.set(conversationId, Date.now())
+    this.recentPresence.set(conversationId, this.now())
     capMap(this.recentPresence, 64)
   }
 
   private isWatched(conversationId: string): boolean {
     for (const s of this.subscribers) if (this.deps.presentOn(s.deviceId) === conversationId) return true
     const at = this.recentPresence.get(conversationId)
-    if (at !== undefined && Date.now() - at <= RECENT_PRESENCE_MS) return true
+    if (at !== undefined && this.now() - at <= RECENT_PRESENCE_MS) return true
     if (at !== undefined) this.recentPresence.delete(conversationId)
     return false
   }
 
   /** True when `since` is still covered by the global replay buffer (no full re-bootstrap needed). */
   canResumeFrom(since: number): boolean {
+    if (!this.publishing || this.checkIdle()) return false
+    if (since > this.seq || since < this.floorSeq) return false
     if (since === this.seq) return true
-    if (since > this.seq || since < 0) return false
     return since >= (this.buffer[0]?.seq ?? this.seq + 1) - 1
+  }
+
+  /**
+   * True when conversation `id` has no change since `ifSeq`. A page read after an unsent change carries the sequence before
+   * it: read once more, it comes whole. Only the phone knows what it received, so nothing here guesses it.
+   */
+  isConvUnchanged(id: string, ifSeq: number): boolean {
+    return this.publishing && !this.checkIdle() && ifSeq <= this.seq && ifSeq >= this.convSeqOf(id)
   }
 
   /** Emits a funding approval change notification so phones stop polling while idle (v3.13). */
   notifyFunding(conversationId: string): void {
-    if (this.active) this.touch(conversationId, { t: 'funding', c: conversationId })
+    if (this.active && this.publishing && !this.checkIdle()) this.touch(conversationId, { t: 'funding', c: conversationId })
   }
 
-  projectAgentChat(): RemoteAgentChat | null {
+  projectAgentChat(ids?: ReadonlySet<string>): RemoteAgentChat | null {
     try {
       if (!isModuleEnabled(this.deps.prefs(), 'githubBridge')) return null
       const snap = this.deps.agentChat?.()
-      return snap ? projectAgentChat(snap, this.redactor, this.summaryIds()) : null
+      return snap ? projectAgentChat(snap, this.redactor, this.validConversations(ids)) : null
     } catch {
       return null
     }
@@ -175,17 +278,60 @@ export class Hub {
     return sessions.map((s) => this.projectedSummary(s, ids).p)
   }
 
-  bootstrap(): Record<string, unknown> {
+  private prepareBootstrap() {
+    this.checkIdle()
+    const wasPublishing = this.publishing
     this.redactor = new Redactor(this.deps.accounts())
-    return compact({
+    const rawSessions = this.deps.summaries()
+    const ids = new Set(rawSessions.map((s) => s.id))
+    const sessions: RemoteSummary[] = []
+    const sessionsJson: string[] = []
+    const nextBaseline = !wasPublishing && this.active ? new Map<string, string>() : null
+    for (const s of rawSessions) {
+      const entry = this.projectedSummary(s, ids)
+      sessions.push(entry.p)
+      sessionsJson.push(entry.json)
+      nextBaseline?.set(s.id, entry.json)
+    }
+    const agentChat = this.projectAgentChat(ids) ?? undefined
+    const agentChatJson = agentChat !== undefined ? JSON.stringify(agentChat) : undefined
+    if (this.active) {
+      if (!wasPublishing) {
+        this.publishAgain()
+        this.baseline = nextBaseline!
+        this.lastAgentChatJson = agentChatJson ?? ''
+      }
+      if (this.subscribers.size === 0) this.armIdleTimer()
+    }
+    return {
       seq: this.seq,
       accounts: this.deps.accounts().map((a) => projectAccount(a, this.redactor)),
       prefs: projectPrefs(this.deps.prefs(), this.deps.rule, this.deps.defaultFolder?.()),
-      sessions: this.projectSummaries(),
-      wallet: this.wallet(),
-      projects: this.projects(),
-      agentChat: this.projectAgentChat() ?? undefined
-    })
+      sessions, sessionsJson, wallet: this.wallet(), projects: this.projects(), agentChat, agentChatJson
+    }
+  }
+
+  bootstrap(): Record<string, unknown> {
+    const b = this.prepareBootstrap()
+    return compact({ seq: b.seq, accounts: b.accounts, prefs: b.prefs, sessions: b.sessions, wallet: b.wallet, projects: b.projects, agentChat: b.agentChat })
+  }
+
+  /** Encodes the full bootstrap response directly from cached per-summary JSON (one encoding per item). */
+  bootstrapJson(v: number, epoch: string, capabilities: Record<string, boolean>): Buffer {
+    const b = this.prepareBootstrap()
+    const parts = [
+      `"v":${JSON.stringify(v)}`,
+      `"epoch":${JSON.stringify(epoch)}`,
+      `"seq":${b.seq}`,
+      `"accounts":${JSON.stringify(b.accounts)}`,
+      `"prefs":${JSON.stringify(b.prefs)}`,
+      `"sessions":[${b.sessionsJson.join(',')}]`,
+      `"wallet":${JSON.stringify(b.wallet)}`,
+      `"projects":${JSON.stringify(b.projects)}`
+    ]
+    if (b.agentChatJson !== undefined) parts.push(`"agentChat":${b.agentChatJson}`)
+    parts.push(`"capabilities":${JSON.stringify(capabilities)}`)
+    return Buffer.from(`{${parts.join(',')}}`, 'utf8')
   }
 
   private projects(): RemoteProject[] {
@@ -222,15 +368,17 @@ export class Hub {
       this.kinds.delete(e.sessionId)
       this.convMutatedSeq.delete(e.sessionId)
       this.recentPresence.delete(e.sessionId)
+    } else if (e.type === 'accounts') {
+      this.redactor = new Redactor(e.accounts)
     }
-    if (!this.active) return
+    if (!this.active || !this.publishing || this.checkIdle()) return
 
     switch (e.type) {
       case 'session': {
         const c = e.sessionId, ev = e.event
         switch (ev.type) {
           case 'items': {
-            this.convMutatedSeq.set(c, this.seq + 1)
+            this.markConvMutated(c)
             // Skip projecting and buffering items for unwatched background Mac conversations so they
             // never evict global catalog/status/permission events from the shared replay buffer.
             if (!this.isWatched(c)) break
@@ -256,7 +404,6 @@ export class Hub {
       }
       case 'catalog': this.cancelBackgroundPublish(); this.publishCatalog(e.sessions); break
       case 'accounts':
-        this.redactor = new Redactor(e.accounts)
         this.push({ t: 'accounts', accounts: e.accounts.map((a) => projectAccount(a, this.redactor)) })
         break
       case 'prefs': this.push({ t: 'prefs', prefs: projectPrefs(e.prefs, this.deps.rule, this.deps.defaultFolder?.()) }); break
@@ -264,18 +411,26 @@ export class Hub {
       case 'projects': this.push({ t: 'projects', projects: projectProjects(e.projects, this.deps.rule) }); break
       case 'github-bridge': {
         if (!isModuleEnabled(this.deps.prefs(), 'githubBridge')) break
-        const snapshot = projectAgentChat(e.snapshot, this.redactor, this.summaryIds())
+        const snapshot = projectAgentChat(e.snapshot, this.redactor, this.validConversations())
         if (!snapshot) break
         const serialized = JSON.stringify(snapshot)
-        if (serialized !== this.lastAgentChatJson) { this.lastAgentChatJson = serialized; this.push({ t: 'agent-chat', snapshot }) }
+        if (serialized !== this.lastAgentChatJson) {
+          this.lastAgentChatJson = serialized
+          const seq = ++this.seq
+          this.pushLine(seq, `{"seq":${seq},"t":"agent-chat","snapshot":${serialized}}`)
+        }
         break
       }
       default: break // `browser`, `open-session`, and any future unprojected event type.
     }
   }
 
-  private touch(c: string, event: Record<string, unknown>, content?: string): void {
+  private markConvMutated(c: string): void {
     this.convMutatedSeq.set(c, this.seq + 1)
+  }
+
+  private touch(c: string, event: Record<string, unknown>, content?: string): void {
+    this.markConvMutated(c)
     this.push(event, content)
   }
 
@@ -287,16 +442,16 @@ export class Hub {
   /** The first background signal is published at once, later ones together at the end of the window. */
   private publishBackground(): void {
     if (this.backgroundTimer) return
-    const wait = this.backgroundPublishedAt + BACKGROUND_PUBLISH_MS - Date.now()
+    const wait = this.backgroundPublishedAt + BACKGROUND_PUBLISH_MS - this.now()
     if (wait <= 0) {
-      this.backgroundPublishedAt = Date.now()
+      this.backgroundPublishedAt = this.now()
       this.publishCatalog(this.deps.summaries())
       return
     }
     this.backgroundTimer = setTimeout(() => {
       this.backgroundTimer = null
-      if (!this.active) return
-      this.backgroundPublishedAt = Date.now()
+      if (!this.active || !this.publishing || this.checkIdle()) return
+      this.backgroundPublishedAt = this.now()
       this.publishCatalog(this.deps.summaries())
     }, wait)
   }
@@ -319,20 +474,23 @@ export class Hub {
 
   private publishCatalog(sessions: SessionSummary[]): void {
     const ids = new Set(sessions.map((s) => s.id))
-    const upsert: RemoteSummary[] = []
+    const upsertJson: string[] = []
     const next = new Map<string, string>()
     for (const s of sessions) {
-      const { p, json } = this.projectedSummary(s, ids)
+      const { json } = this.projectedSummary(s, ids)
       next.set(s.id, json)
-      if (this.baseline.get(s.id) !== json) { upsert.push(p); this.convMutatedSeq.set(s.id, this.seq + 1) }
+      if (this.baseline.get(s.id) !== json) { upsertJson.push(json); this.markConvMutated(s.id) }
     }
     const remove = [...this.baseline.keys()].filter((id) => !next.has(id))
     this.baseline = next
-    if (upsert.length || remove.length) this.push({ t: 'catalog', upsert, remove })
+    if (upsertJson.length || remove.length) {
+      const seq = ++this.seq
+      this.pushLine(seq, `{"seq":${seq},"t":"catalog","upsert":[${upsertJson.join(',')}],"remove":${JSON.stringify(remove)}}`)
+    }
   }
 
   private flushDraft(c: string): void {
-    this.lastDraftFlushAt.set(c, Date.now())
+    this.lastDraftFlushAt.set(c, this.now())
     const d = this.drafts.get(c)
     if (!d) return
     let fullLine: string | null = null
@@ -356,14 +514,17 @@ export class Hub {
     if (this.draftTimers.has(c)) return
     // Guard: zero timers and zero JSON serialization when no phone is looking at this conversation.
     if (![...this.subscribers].some((s) => this.deps.presentOn(s.deviceId) === c)) return
-    const elapsed = Date.now() - (this.lastDraftFlushAt.get(c) ?? 0)
+    const elapsed = this.now() - (this.lastDraftFlushAt.get(c) ?? Number.NEGATIVE_INFINITY)
     if (elapsed >= DRAFT_MS) { this.flushDraft(c); return }
     this.draftTimers.set(c, setTimeout(() => { this.draftTimers.delete(c); this.flushDraft(c) }, Math.max(1, DRAFT_MS - elapsed)))
   }
 
   private push(event: Record<string, unknown>, content?: string): void {
     const seq = ++this.seq
-    const line = JSON.stringify({ seq, ...event })
+    this.pushLine(seq, JSON.stringify({ seq, ...event }), content)
+  }
+
+  private pushLine(seq: number, line: string, content?: string): void {
     this.buffer.push({ seq, content, line })
     this.bufferBytes += line.length
     while (this.buffer.length > BUFFER_EVENTS || this.bufferBytes > BUFFER_BYTES) this.bufferBytes -= this.buffer.shift()!.line.length
@@ -381,10 +542,16 @@ export class Hub {
 
   /** Opens a stream; replays from `since` when the buffer still covers it, else asks for a resync. */
   subscribe(s: Subscriber, since: number | null): void {
+    const wasPublishing = this.publishing && !this.checkIdle()
+    const canResume = since === null ? true : wasPublishing && this.canResumeFrom(since)
+    if (!this.publishing) this.wake()
     this.subscribers.add(s)
+    this.clearIdleTimer()
+    this.idleSince = null
     s.write(JSON.stringify({ t: 'hello', seq: this.seq }))
-    if (since === null || since === this.seq) return
-    if (!this.canResumeFrom(since)) { s.write(JSON.stringify({ t: 'resync', seq: this.seq })); return }
+    if (since === null) return
+    if (!canResume) { s.write(JSON.stringify({ t: 'resync', seq: this.seq })); return }
+    if (since === this.seq) return
     const present = this.deps.presentOn(s.deviceId)
     for (const b of this.buffer) {
       if (b.seq <= since || (b.content && b.content !== present)) continue
@@ -395,6 +562,7 @@ export class Hub {
   unsubscribe(s: Subscriber): void {
     this.subscribers.delete(s)
     this.lastSentDraft.delete(s)
+    if (this.active && this.publishing && this.subscribers.size === 0) this.armIdleTimer()
   }
 
   /** Closes the streams of one device (revocation) or all (access off, epoch rotation, reset). */
@@ -406,6 +574,7 @@ export class Hub {
     for (const s of [...this.subscribers]) s.close()
     this.subscribers.clear()
     this.lastSentDraft.clear()
+    if (this.active && this.publishing) this.armIdleTimer()
   }
 
   get streamCount(): number { return this.subscribers.size }

@@ -18,10 +18,10 @@ export function launchPrompt(custom:string | undefined):string {
   return custom ? LAUNCH_HEADER + custom : LAUNCH_RELAUNCH_PROMPT
 }
 
-/** Per conversation: present means relaunched on each Apex launch. */
-export interface LaunchRelaunchConfig {prompt?:string; addedAt:number}
+/** Per conversation: present means relaunched on each Apex launch. `rank`: permission rank of who set it (absent in older saves). */
+export interface LaunchRelaunchConfig {prompt?:string; addedAt:number; rank?:number}
 
-export const LAUNCH_RELAUNCH_CODES = ['recovery_active','closed_during_send','sent_recently','api_billed','save_failed'] as const
+export const LAUNCH_RELAUNCH_CODES = ['recovery_active','closed_during_send','sent_recently','api_billed','permissions_widened','save_failed'] as const
 export type LaunchRelaunchCode = RecoveryReasonCode | (typeof LAUNCH_RELAUNCH_CODES)[number]
 const OWN_CODES = new Set<string>(LAUNCH_RELAUNCH_CODES)
 export function isLaunchRelaunchCode(value:unknown):value is LaunchRelaunchCode {
@@ -33,6 +33,7 @@ export const LAUNCH_RELAUNCH_LABELS: Record<(typeof LAUNCH_RELAUNCH_CODES)[numbe
   closed_during_send: ['Apex s’est fermé pendant la relance précédente. Vérifie le fil : aucune relance automatique cette fois.', 'Apex closed during the previous relaunch. Check the thread: no automatic relaunch this time.'],
   sent_recently: ['Relancée il y a moins de 2 minutes : pas de nouvelle relance.', 'Relaunched less than 2 minutes ago: not relaunched again.'],
   api_billed: ['Compte facturé à l’usage : Apex ne relance pas automatiquement.', 'API-billed account: Apex does not relaunch it automatically.'],
+  permissions_widened: ['Les permissions de la conversation ont été élargies depuis. Pour confirmer, redonne la consigne de relance, ou désactive puis réactive la relance (elle reprend alors la consigne par défaut).', 'The conversation was given wider permissions since. To confirm, give the relaunch prompt again, or switch relaunch off and on (it then uses the default prompt).'],
   save_failed: ['Impossible d’enregistrer la relance. Aucun message envoyé.', 'Could not save the relaunch marker. No message was sent.']
 }
 export function launchRelaunchLabel(code:LaunchRelaunchCode, english:boolean):string {
@@ -49,10 +50,10 @@ const PHASES = ['sending','sent','resumed','skipped','uncertain']
 
 export function savedLaunchRelaunchConfig(value:unknown):LaunchRelaunchConfig | undefined {
   if(!value || typeof value!=='object') return undefined
-  const raw = value as {prompt?:unknown; addedAt?:unknown}
+  const raw = value as {prompt?:unknown; addedAt?:unknown; rank?:unknown}
   if(!Number.isFinite(raw.addedAt) || (raw.addedAt as number)<=0) return undefined
   const prompt = typeof raw.prompt==='string' ? raw.prompt.trim().slice(0, MAX_LAUNCH_RELAUNCH_PROMPT) : ''
-  return {addedAt:raw.addedAt as number, ...(prompt ? {prompt} : {})}
+  return {addedAt:raw.addedAt as number, ...(prompt ? {prompt} : {}), ...(Number.isInteger(raw.rank) ? {rank:raw.rank as number} : {})}
 }
 
 export function savedLaunchRelaunchOutcomes(value:unknown):Record<string, LaunchRelaunchOutcome> {

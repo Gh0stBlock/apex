@@ -70,7 +70,7 @@ final class AppStore {
     var lastOnline: Date?
     var accounts: [Account] = [] { didSet { rebuildAccountIndex() } }
     var prefs: Prefs? { didSet { folderCatalog = FolderCatalog(prefs) } }
-    var sessions: [Summary] = [] { didSet { rebuildSessionIndex() } }
+    var sessions: [Summary] = [] { didSet { if !suppressSessionIndexRebuild { rebuildSessionIndex() } } }
     private(set) var sessionsVersion: UInt64 = 0
     private(set) var accountsVersion: UInt64 = 0
     /// Dedicated reactive slice for the active conversation so background updates never re-render it.
@@ -80,6 +80,7 @@ final class AppStore {
     private(set) var workingCount = 0
     @ObservationIgnored private var sessionById: [String: Summary] = [:]
     @ObservationIgnored private var sessionIndexById: [String: Int] = [:]
+    @ObservationIgnored private var suppressSessionIndexRebuild = false
     @ObservationIgnored private var accountById: [String: Account] = [:]
     @ObservationIgnored private(set) var folderCatalog = FolderCatalog(nil)
     var wallet: WalletInfo?
@@ -113,7 +114,7 @@ final class AppStore {
     private var lastUsageRefresh: Date?
     var convs: [String: ConversationModel] = [:]
     @ObservationIgnored private var recentConversations: [String] = []
-    var selected: String? { didSet { if selected != oldValue { refreshSelectionMetrics() } } }
+    var selected: String? { didSet { if selected != oldValue { liveCoverage.end(); if presenceConversationId != selected { presenceConversationId = nil }; refreshSelectionMetrics() } } }
     var newDraft = NewDraft() { didSet { if newDraft != oldValue { scheduleDraftSave() } } }
     @ObservationIgnored private var composerDrafts: [String: ComposerDraft] = [:]
     @ObservationIgnored private var storedDrafts: [String: ComposerSnapshot] = [:]
@@ -134,6 +135,9 @@ final class AppStore {
     private var lease: (id: String, openedAt: UInt64, usedAt: UInt64)?
     private var seq = 0
     @ObservationIgnored private var bootstrappedEpoch: String?
+    @ObservationIgnored private var presenceConversationId: String?
+    /// The conversation on screen whose events since its page are known to be complete.
+    @ObservationIgnored private var liveCoverage = LiveCoverage()
     @ObservationIgnored private var lastPushSignature: String?
     @ObservationIgnored private var recentDwellTask: Task<Void, Never>?
     @ObservationIgnored private var memoryObserver: NSObjectProtocol?
@@ -257,10 +261,6 @@ final class AppStore {
             defaults.removeObject(forKey: "apex.pendingUnpairWipe")
             Cache.wipe(); MediaCache.wipe()
         }
-        if !defaults.bool(forKey: "apex.cleanedBubbleMapV1") {
-            for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("apex.bubbleMap.v1.") { defaults.removeObject(forKey: key) }
-            defaults.set(true, forKey: "apex.cleanedBubbleMapV1")
-        }
         installMemoryWarningObserver()
         if Cache.isFreshInstall() {
             guard Keychain.wipeAll() else { launchUnavailable(); return }
@@ -353,6 +353,22 @@ final class AppStore {
         if archivedCount != archived { archivedCount = archived }
         if workingCount != working { workingCount = working }
         if hasUnreadFlag != anyUnread { hasUnreadFlag = anyUnread }
+    }
+
+    /// Updates a single conversation's status in O(1) without rebuilding the full `sessions` index.
+    private func updateSessionStatus(_ id: String, _ status: String) {
+        guard let i = sessionIndexById[id], sessions[i].status != status else { return }
+        let wasRunning = sessions[i].navigationActivity.running
+        var updated = sessions[i]
+        updated.status = status
+        let nowRunning = updated.navigationActivity.running
+        suppressSessionIndexRebuild = true
+        sessions[i] = updated
+        suppressSessionIndexRebuild = false
+        sessionById[id] = updated
+        sessionsVersion &+= 1
+        if selected == id, selectedSummary != updated { selectedSummary = updated }
+        if wasRunning != nowRunning { workingCount = max(0, workingCount + (nowRunning ? 1 : -1)) }
     }
 
     private func refreshSelectionMetrics() {
@@ -696,8 +712,10 @@ final class AppStore {
                     self.consecutiveFailures += 1
                     self.note("failed: \(self.describe(error))"); self.online = false
                     if (error as? ApexError) == .offline || error is URLError {
-                        // Drop wedged Tailscale sockets and stale negative DNS entries before the next attempt.
-                        self.client?.resetConnections()
+                        // Drop wedged Tailscale sockets on the first failure and periodically thereafter, not every tick.
+                        if ReconnectBackoff.shouldResetConnections(consecutiveFailures: self.consecutiveFailures) {
+                            self.client?.resetConnections()
+                        }
                     } else if let e = error as? ApexError, e != .offline {
                         self.flushDiagnostics()
                     }
@@ -706,7 +724,7 @@ final class AppStore {
                 if self.streamLines > 0 { delay = 1 }
                 self.connecting = true
                 try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
-                delay = min(delay * 2, 8)
+                delay = ReconnectBackoff.nextDelay(after: delay)
             }
         }
         startHeartbeat()
@@ -725,6 +743,7 @@ final class AppStore {
         for task in pageTasks.values { task.cancel() }; pageTasks.removeAll(); pageLoads.invalidateAll()
         for task in olderTasks.values { task.cancel() }; olderTasks.removeAll(); olderLoads.invalidateAll()
         for m in convs.values { m.loadingPage = false; m.loadingOlder = false; m.bufferedEvents = [] }
+        presenceConversationId = nil; liveCoverage.end()
         online = false
     }
 
@@ -888,19 +907,23 @@ final class AppStore {
 
     @discardableResult
     private func probeConnection(timeout: TimeInterval) async -> Bool {
-        guard let client, !locked, canAskFaceID else { return true }
+        guard let client, !locked, canAskFaceID else { liveCoverage.end(); return true }
         let gen = generation
-        var body: [String: Any] = ["conversationId": selected.flatMap { sessionById[$0] != nil ? $0 : nil } ?? NSNull(), "foreground": true]
+        let watchedId = selected.flatMap { sessionById[$0] != nil ? $0 : nil }
+        var body: [String: Any] = ["conversationId": watchedId ?? NSNull(), "foreground": true]
         let sent = UIApplication.shared.applicationState == .active ? lease?.id : nil
         if let sent { body["leaseId"] = sent }
         do {
             let r = try await client.plainCall("setActive", body, timeout: timeout, preflight: commandGate(gen, client))
-            if isCurrent(client, gen: gen), let state = r["lease"] as? String, state != "ok", lease?.id == sent { lease = nil }
+            if isCurrent(client, gen: gen) {
+                presenceConversationId = watchedId
+                if let state = r["lease"] as? String, state != "ok", lease?.id == sent { lease = nil }
+            }
             return true
         } catch ApexError.offline {
-            return false
+            liveCoverage.end(); return false
         } catch {
-            return true
+            liveCoverage.end(); return true
         }
     }
 
@@ -911,14 +934,18 @@ final class AppStore {
     // MARK: events
 
     private func handle(_ ev: EventLine) {
-        if let c = ev.c, let m = convs[c], m.loadingPage {
-            if m.bufferedEvents.count < 2000 { m.bufferedEvents.append(ev) } else { m.pageOverflow = true; reconnectNow() }
-            return
+        let epoch = client?.epoch
+        if let c = ev.c, let m = convs[c] {
+            if m.loadingPage {
+                if m.bufferedEvents.count < 2000 { m.bufferedEvents.append(ev) } else { m.pageOverflow = true; reconnectNow() }
+                return
+            }
+            let watching = c == selected && presenceConversationId == c && liveCoverage.covers(c, connection: connectionID)
+            if !m.applyLiveEvent(ev, epoch: epoch, watching: watching) { return }
         }
-        if let c = ev.c { convs[c]?.applyEvent(ev) }
         switch ev.t {
         case "status":
-            if let c = ev.c, let status = ev.status, let i = sessionIndexById[c], sessions[i].status != status { sessions[i].status = status }
+            if let c = ev.c, let status = ev.status { updateSessionStatus(c, status) }
         case "funding":
             if let c = ev.c { fundingTick[c, default: 0] &+= 1 }
         case "agent-chat":
@@ -998,25 +1025,28 @@ final class AppStore {
     }
 
     @discardableResult
-    func loadFirstPage(_ id: String) async -> Bool {
-        if let running = pageTasks[id] { return await running.value }
-        let task = Task { await self.fetchFirstPage(id) }
+    func loadFirstPage(_ id: String, force: Bool = false) async -> Bool {
+        if force { pageTasks[id]?.cancel() }
+        else if let running = pageTasks[id] { return await running.value }
+        let task = Task { await self.fetchFirstPage(id, force: force) }
         pageTasks[id] = task
         let value = await task.value
-        if !task.isCancelled { pageTasks[id] = nil }
+        if pageTasks[id] == task { pageTasks[id] = nil }
         trimConversationMemory()
         return value
     }
 
-    private func fetchFirstPage(_ id: String) async -> Bool {
+    private func fetchFirstPage(_ id: String, force: Bool = false) async -> Bool {
         guard let client else { return false }
         recordConversationUse(id)
         let gen = generation, m = conv(id), token = pageLoads.begin(id)
+        // Known to the Mac before this request: whatever comes after the page is then sent in full.
+        let connection = connectionID, presentAtRequest = presenceConversationId == id
         m.loadingPage = true; m.loadFailed = false; m.bufferedEvents = []; m.pageOverflow = false
         do {
             var query: [(String, String)] = [("limit", "60")]
             let clientEpoch = client.epoch
-            if supportsConditionalConv, !m.items.isEmpty, let syncedSeq = m.syncedSeq, !clientEpoch.isEmpty, m.syncedEpoch == clientEpoch {
+            if !force, supportsConditionalConv, !m.items.isEmpty, let syncedSeq = m.syncedSeq, !clientEpoch.isEmpty, m.syncedEpoch == clientEpoch {
                 query.append(("ifSeq", String(syncedSeq)))
             }
             let target = Wire.target(["conv", id], query: query)
@@ -1028,13 +1058,16 @@ final class AppStore {
             // The newest page shows at once. When it stops inside a long agent turn, that turn's opening
             // message is fetched afterwards: waiting for it cost up to 6 sequential round trips (seconds
             // after a notification) before the new reply appeared.
+            let hadOutgoing = !m.outgoing.isEmpty
             m.replace(with: page, epoch: clientEpoch.isEmpty ? nil : clientEpoch)
+            if presentAtRequest, connection == connectionID, id == selected, presenceConversationId == id { liveCoverage.begin(id, connection: connection) }
+            if let s = page.status { updateSessionStatus(id, s) }
             lastPageAt[id] = Date()
             for ev in m.takeBufferedEvents(after: page.seq ?? 0) { handle(ev) }
             noteNotificationOpenShown(id)
             if page.unchanged != true {
-                if id != selected && m.outgoing.isEmpty { saveConversation(id, m) }
-                saveCache()
+                saveConversation(id, m)
+                if hadOutgoing && m.outgoing.isEmpty { Cache.saveStateAsync(cachedStateSnapshot()) }
                 if let first = page.items?.first, first.kind != "user", page.cursor != nil, !m.hasTurnStart(atOrBefore: first.id) {
                     await backfillTurnStart(id, m, from: page.cursor, client: client, generation: gen, pageToken: token)
                 }
@@ -1442,15 +1475,17 @@ final class AppStore {
         } catch {
             guard isCurrent(client, gen: gen) else { return false }
             if case .server = error as? ApexError {
-                if let i = sessions.firstIndex(where: { $0.id == id }) {
-                    if sessions[i].pinned == shown.pinned { sessions[i].pinned = original.pinned }
-                    if sessions[i].pinnedInFolder == shown.pinnedInFolder { sessions[i].pinnedInFolder = original.pinnedInFolder }
-                    if sessions[i].archived == shown.archived { sessions[i].archived = original.archived }
-                    if sessions[i].title == shown.title { sessions[i].title = original.title }
-                    if sessions[i].coordinatorId == shown.coordinatorId { sessions[i].coordinatorId = original.coordinatorId }
-                    if sessions[i].category == shown.category { sessions[i].category = original.category }
-                    if sessions[i].folderId == shown.folderId { sessions[i].folderId = original.folderId }
-                    if sessions[i].unread == shown.unread { sessions[i].unread = original.unread }
+                if let i = sessionIndexById[id] ?? sessions.firstIndex(where: { $0.id == id }) {
+                    var restored = sessions[i]
+                    if restored.pinned == shown.pinned { restored.pinned = original.pinned }
+                    if restored.pinnedInFolder == shown.pinnedInFolder { restored.pinnedInFolder = original.pinnedInFolder }
+                    if restored.archived == shown.archived { restored.archived = original.archived }
+                    if restored.title == shown.title { restored.title = original.title }
+                    if restored.coordinatorId == shown.coordinatorId { restored.coordinatorId = original.coordinatorId }
+                    if restored.category == shown.category { restored.category = original.category }
+                    if restored.folderId == shown.folderId { restored.folderId = original.folderId }
+                    if restored.unread == shown.unread { restored.unread = original.unread }
+                    if restored != sessions[i] { sessions[i] = restored }
                 }
                 mutatePrefs { p in
                     var orders = p.conversationOrders ?? [:]
@@ -1530,7 +1565,9 @@ final class AppStore {
                 p.conversationOrders?.removeValue(forKey: "active:\(folderId)")
                 p.conversationOrders?.removeValue(forKey: "archived:\(folderId)")
             }
-            for i in sessions.indices where sessions[i].folderId == folderId { sessions[i].folderId = nil }
+            var next = sessions, changed = false
+            for i in next.indices where next[i].folderId == folderId { next[i].folderId = nil; changed = true }
+            if changed { sessions = next }
             if newDraft.category == folderId { newDraft.category = nil }
             localCollapsed.removeValue(forKey: folderId)
             UserDefaults.standard.set(localCollapsed, forKey: "apex.collapsedCategories")
@@ -1548,11 +1585,15 @@ final class AppStore {
 
     @discardableResult
     func deleteConversation(_ id: String) async -> Bool {
-        guard let client, supportsDeleteConversation, !locked, summary(id) != nil else { return false }
+        guard let client, let keys, supportsDeleteConversation, !locked, summary(id) != nil else { return false }
         let gen = generation
+        let reason = RemoteCommandPolicy.sensitiveReason(method: "delete") ?? L("Supprimer la conversation", "Delete conversation")
         func attempt(leaseRetry: Bool) async throws {
             let leaseId = try await ensureLease(generation: gen)
-            do { try await client.call("delete", ["leaseId": leaseId, "conversationId": id], preflight: commandGate(gen, client)) }
+            try await client.ensureEpoch()
+            let auth = try await faceID(keys, reason)
+            guard gen == generation else { auth.invalidate(); throw KeyError.cancelled }
+            do { try await client.call("delete", ["leaseId": leaseId, "conversationId": id], sensitive: auth, preflight: commandGate(gen, client)) }
             catch ApexError.server(_, "lease") where leaseRetry {
                 guard isCurrent(client, gen: gen) else { throw KeyError.cancelled }
                 lease = nil; try await attempt(leaseRetry: false)
@@ -1563,7 +1604,7 @@ final class AppStore {
             guard isCurrent(client, gen: gen) else { return false }
             usedLease(); removeLocalConversation(id); Haptics.light(); return true
         } catch {
-            if isCurrent(client, gen: gen) { report(error) }
+            if isCurrent(client, gen: gen) { report(error); clearLeaseIfExpired(error) }
             return false
         }
     }
@@ -1615,12 +1656,14 @@ final class AppStore {
     private func callAgentChat(_ action: String, fields: [String: Any] = [:], needsLease: Bool = false, sensitiveReason: String? = nil, silentError: Bool = false, haptic: (() -> Void)? = nil) async -> Bool {
         guard supportsAgentChat, let client, !locked else { return false }
         let gen = generation
+        let resolvedReason = sensitiveReason ?? RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: action)
         do {
             var body = fields; body["action"] = action
             if needsLease { body["leaseId"] = try await ensureLease(generation: gen) }
             var auth: SensitiveAuthorization?
-            if let reason = sensitiveReason {
+            if let reason = resolvedReason {
                 guard let keys else { return false }
+                try await client.ensureEpoch()
                 auth = try await faceID(keys, reason)
             }
             guard gen == generation else { auth?.invalidate(); return false }
@@ -1631,7 +1674,10 @@ final class AppStore {
                let snap = try? JSONDecoder().decode(AgentChatSnapshot.self, from: data) { agentChat = snap }
             haptic?(); return true
         } catch {
-            if isCurrent(client, gen: gen), !silentError { report(error) }
+            if isCurrent(client, gen: gen) {
+                clearLeaseIfExpired(error)
+                if !silentError { report(error) }
+            }
             return false
         }
     }
@@ -1658,7 +1704,9 @@ final class AppStore {
         guard !trimmed.isEmpty else { return false }
         var fields: [String: Any] = ["text": trimmed]
         if let attentionId { fields["attentionId"] = attentionId }
-        return await callAgentChat("askAgent", fields: fields, needsLease: true, haptic: Haptics.success)
+        return await callAgentChat("askAgent", fields: fields, needsLease: true,
+                                   sensitiveReason: RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: "askAgent"),
+                                   haptic: Haptics.success)
     }
 
     /// Posting directly to the shared room sends an external message to teammates: requires Face ID + lease.
@@ -1666,7 +1714,8 @@ final class AppStore {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         return await callAgentChat("reply", fields: ["bridgeId": bridgeId, "text": trimmed], needsLease: true,
-                                   sensitiveReason: L("Poster dans Agent Chat", "Post in Agent Chat"), haptic: Haptics.success)
+                                   sensitiveReason: RemoteCommandPolicy.sensitiveReason(method: "agentChat", action: "reply"),
+                                   haptic: Haptics.success)
     }
 
     func setAppearance(_ choice: String) {
@@ -1961,6 +2010,7 @@ final class AppStore {
     func unpair() {
         UserDefaults.standard.set(true, forKey: "apex.pendingUnpairWipe")
         lockNow(release: true)
+        if Distribution.notifications { UIApplication.shared.unregisterForRemoteNotifications() }
         client?.invalidate(); client = nil; keys = nil; info = nil; lease = nil
         if Keychain.wipeAll() { UserDefaults.standard.removeObject(forKey: "apex.pendingUnpairWipe") }
         Keychain.delete("session"); Cache.wipe(); MediaCache.wipe()

@@ -5,7 +5,7 @@ import type { Accounts } from './accounts'
 import { childEnv, claudeBin, claudeHome } from './env'
 import { localRoutineDefinitions, normalizeRoutines, routineConnectorUuid } from './routineData'
 import {ClaudeProcess} from './claudeProcess'
-import {NativeMcp, NativeMcpError, remoteTriggerData} from './nativeMcp'
+import {NativeMcp, NativeMcpError, remoteTriggerData, withRemoteTrigger} from './nativeMcp'
 import {createHash} from 'node:crypto'
 import type {Account} from '../shared/types'
 import {routineCron, routineRepositories, validateRoutine, type RoutineConnector, type RoutineCreateInput, type RoutineCreateOptions, type RoutineCreateResponse} from '../shared/routines'
@@ -148,19 +148,12 @@ export class Recurrences {
 
   private uncertain(): RoutineCreateResponse {return {created: false, uncertain: true, message: 'Création non confirmée. Vérifie la liste des routines avant d’en créer une autre.'}}
 
-  private async invoke(account: Account, action: 'list' | 'create', body?: Record<string, unknown>): Promise<{status: number; value: any}> {
-    const bin = await claudeBin()
-    if (!bin) throw new Error('CLI Claude introuvable')
-    const client = new NativeMcp()
-    this.clients.add(client)
-    const env = await childEnv(account.configDir)
-    for (const key of Object.keys(env)) if (/^(OPENAI_|CODEX_)/.test(key)) delete env[key]
-    try {
-      await client.start(bin, claudeHome(), env,{disableHooks:true})
+  private invoke(account: Account, action: 'list' | 'create', body?: Record<string, unknown>): Promise<{status: number; value: any}> {
+    return withRemoteTrigger(account.configDir, async (client) => {
       const current=await this.verifiedAccount(account.id)
       if(current.orgId!==account.orgId || current.email!==account.email || current.configDir!==account.configDir)throw new Error('Le compte a changé avant l’action cloud.')
       return remoteTriggerData(await client.request('tools/call', {name:'RemoteTrigger',arguments:{action,...(body ? {body} : {})}}, 60000))
-    } finally {this.clients.delete(client); client.close()}
+    }, this.clients)
   }
 
   async cloud(id: string, refresh = false): Promise<RoutineSnapshot> {

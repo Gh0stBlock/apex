@@ -1,8 +1,8 @@
-import {existsSync,readFileSync,renameSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {cloudLogObservation,cloudSessionIds,cloudSessionUrl,type CloudTask,type CloudTaskSnapshot,type CloudConversationOverview} from '../shared/cloudTasks'
 import {providerOf,type Account} from '../shared/types'
 import type {Accounts} from './accounts'
+import {readJsonFile,writeJsonAtomic} from './atomicFile'
 import {childEnv,claudeBin,claudeHome} from './env'
 import {NativeMcp} from './nativeMcp'
 import {referenceFileTexts} from './referenceTexts'
@@ -25,14 +25,13 @@ export class CloudTasks {
   private file:string
   constructor(private deps:Deps) {
     this.file=join(deps.dir,'cloud-tasks.json')
-    if(existsSync(this.file)) {
-      try {const rows=JSON.parse(readFileSync(this.file,'utf8'));if(Array.isArray(rows))this.tracked=rows.filter(row=>typeof row.conversationId==='string' && typeof row.identity==='string' && cloudSessionIds(row.task?.id ?? '').includes(row.task?.id) && typeof row.task?.accountId==='string').slice(-1000)} catch { /* Discovery remains available if the optional cache is unreadable. */ }
-    }
+    const rows=readJsonFile(this.file)
+    if(Array.isArray(rows))this.tracked=rows.filter(row=>typeof row?.conversationId==='string' && typeof row.identity==='string' && cloudSessionIds(row.task?.id ?? '').includes(row.task?.id) && typeof row.task?.accountId==='string').slice(-1000)
   }
   dispose():void {for(const client of this.clients)client.close()}
   private save():void {
     this.tracked=this.tracked.slice(-1000)
-    writeFileSync(this.file+'.tmp',JSON.stringify(this.tracked),{mode:0o600});renameSync(this.file+'.tmp',this.file)
+    writeJsonAtomic(this.file,this.tracked)
   }
   observe(conversationId:string,accountId:string|null,texts:string[]):void {
     const account=this.deps.accounts.get(accountId)

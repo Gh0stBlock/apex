@@ -1,4 +1,4 @@
-import {mkdtempSync,writeFileSync} from 'node:fs'
+import {mkdtempSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {describe,expect,it,vi} from 'vitest'
@@ -81,5 +81,14 @@ describe('Cloud observations',()=>{
     // Duplicate observation does not re-emit
     service.observe('conv','work',[`Still ${id}`])
     expect(changed).toHaveBeenCalledTimes(1)
+  })
+  it('writes cloud-tasks.json atomically without following a planted .tmp symlink',()=>{
+    const dir=mkdtempSync(join(tmpdir(),'apex-cloud-atomic-')),canary=join(dir,'canary.txt')
+    writeFileSync(canary,'untouched')
+    symlinkSync(canary,join(dir,'cloud-tasks.json.tmp'))
+    const service=new CloudTasks({dir,accounts:{get:()=>account,authStatus:async()=>account} as any,source:()=>({accountId:'work',paths:[],texts:[]})})
+    service.observe('conv','work',[`Launched ${id}`])
+    expect(readFileSync(canary,'utf8')).toBe('untouched')
+    expect(new CloudTasks({dir,accounts:{get:()=>account,authStatus:async()=>account} as any,source:()=>({accountId:'work',paths:[],texts:[]})}).overview()).toHaveLength(1)
   })
 })

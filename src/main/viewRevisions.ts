@@ -29,4 +29,16 @@ export class ViewRevisions {
     this.versioned.set(summary,result)
     return result
   }
+  /** Versions a full catalog and drops cached serialized summaries for conversations no longer present. */
+  catalog(sessions:readonly SessionSummary[]):SessionSummary[] {
+    const live=new Set<string>()
+    const out=sessions.map(summary=>{live.add(summary.id);return this.summary(summary)})
+    for(const id of this.sent.keys())if(!live.has(id))this.sent.delete(id)
+    const limit=live.size+1024
+    if(this.revisions.size>limit)for(const id of this.revisions.keys()){
+      if(this.revisions.size<=limit)break
+      if(!live.has(id))this.revisions.delete(id)
+    }
+    return out
+  }
 }

@@ -20,6 +20,12 @@ const dom = useDomHost()
 const render=async(v:RemoteView)=>{mocks.state.view=v;await act(async()=>dom.root.render(<RemotePanel/>))}
 const watchdog=()=>dom.host.querySelector<HTMLElement>('[data-watchdog]')
 
+it('dates each iPhone in the language of the app, not of the system',async()=>{
+  const at=new Date(2026,11,1,15,5,9).getTime()
+  await render(view({devices:[{id:'d',name:'iPhone',nodeId:'abcdefgh12',pairedAt:at,lastSeenAt:at}] as RemoteView['devices']}))
+  expect(dom.host.querySelector('.remote-devices')?.textContent).toContain('paired 01/12/2026 · seen 01/12/2026, 15:05:09')
+})
+
 it('warns when the watchdog is not loaded while iPhone access is on, says so when it is, and stays quiet otherwise',async()=>{
   await render(view({watchdog:'missing'}))
   expect(watchdog()?.dataset.watchdog).toBe('missing')

@@ -4,7 +4,8 @@ import {join} from 'node:path'
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import {Store} from '../src/main/store'
 import {InterruptedWork} from '../src/main/recovery'
-import {recoveryRecords,RESUME_INTERRUPTED_PROMPT,type RecoveryContext,type RecoveryReasonCode,type RecoveryView} from '../src/shared/recovery'
+import {recoveryRecords,RECOVERY_REASON_LABELS,RESUME_INTERRUPTED_PROMPT,type RecoveryContext,type RecoveryReasonCode,type RecoveryView} from '../src/shared/recovery'
+import {QuotaHeldError} from '../src/main/limitManager'
 import {LaunchRelaunch,launchViews} from '../src/main/launchRelaunch'
 import {LAUNCH_RELAUNCH_PROMPT} from '../src/shared/launchRelaunch'
 
@@ -18,7 +19,7 @@ function setup(count=5) {
   }))
   let active:RecoveryContext[]=[]
   const blocked=new Map<string,string>(),views:RecoveryView[]=[]
-  const send=vi.fn(async(id:string,_prompt:string,_valid:()=>boolean,_interactive:boolean,receiptId?:string)=>{
+  const send=vi.fn(async(id:string,_prompt:string,_valid:()=>boolean,_interactive:boolean,receiptId?:string):Promise<void|'unconfirmed'>=>{
     active.push(contexts.get(id)!)
     if(receiptId) {
       recovery.googleReceipt(id,receiptId,'submitted')
@@ -356,14 +357,92 @@ describe('Interrupted conversations',()=>{
   })
 })
 
+describe('One resume queue',()=>{
+  /** Interrupted by an update; each send waits for `release`. */
+  function interrupted(...ids:string[]) {
+    const t=setup(),gates=new Map<string,()=>void>()
+    t.setActive(ids);t.recovery.sync();t.recovery.prepareQuit('0.5.200');t.setActive([])
+    const recovery=new InterruptedWork(t.deps),plain=t.send.getMockImplementation()!
+    t.send.mockImplementation(async(id,...rest)=>{await new Promise<void>(resolve=>gates.set(id,resolve));return plain(id,...rest)})
+    const release=async(id:string)=>{await vi.waitFor(()=>expect(gates.has(id)).toBe(true));gates.get(id)!()}
+    return {...t,recovery,release,sent:()=>t.send.mock.calls.map(call=>call[0])}
+  }
+  it('spends the update marker only once another batch has ended, and resumes each conversation once',async()=>{
+    const t=interrupted('task-0','task-1','task-2')
+    const router=t.recovery.resume('task-0'),update=t.recovery.resumeAfterUpdate()
+    expect(t.store.state.recoveryAfterUpdate?.ids).toEqual(['task-0','task-1','task-2'])
+    await t.release('task-0');await router
+    await t.release('task-1');await t.release('task-2')
+    expect(await update).toMatchObject({started:2})
+    expect(t.sent()).toEqual(['task-0','task-1','task-2'])
+    expect(t.store.state.recoveryAfterUpdate).toBeUndefined()
+  })
+  it('keeps the update marker when Apex quits before its turn, and leaves the rest to the user after a cancel',async()=>{
+    const quit=interrupted('task-0','task-1'),first=quit.recovery.resume('task-0'),after=quit.recovery.resumeAfterUpdate()
+    quit.recovery.prepareQuit();await quit.release('task-0');await first;await after
+    expect(quit.sent()).toEqual(['task-0']);expect(quit.store.state.recoveryAfterUpdate?.ids).toContain('task-1')
+    const stop=interrupted('task-0','task-1','task-2'),batch=stop.recovery.resume('task-0'),update=stop.recovery.resumeAfterUpdate(),agent=stop.recovery.resumeNext(['task-1'])
+    stop.recovery.cancel();await stop.release('task-0');await batch
+    expect(await update).toBeUndefined();expect(await agent).toMatchObject({started:0,cancelled:1})
+    expect(stop.sent()).toEqual(['task-0']);expect(stop.recovery.phase('task-1')).toBe('pending')
+  })
+  it('makes automatic callers wait for a running batch and tells them what it did, while a second click is still refused',async()=>{
+    const t=interrupted('task-0','task-1')
+    const batch=t.recovery.resume(['task-0'])
+    const same=t.recovery.resumeNext(['task-0']),other=t.recovery.resumeNext(['task-1'])
+    await expect(t.recovery.resume('task-1')).rejects.toThrow('already running')
+    await t.release('task-0');await t.release('task-1')
+    expect(await batch).toMatchObject({started:1})
+    expect(await same).toEqual({started:1,failed:0,uncertain:0});expect(await other).toEqual({started:1,failed:0,uncertain:0})
+    expect(await t.recovery.resumeNext([])).toEqual({started:0,failed:0,uncertain:0})
+    expect(t.sent()).toEqual(['task-0','task-1'])
+  })
+  it.each([[['chat','update','launch']],[['update','launch','chat']],[['launch','chat','update']]])('sends one prompt per conversation whatever starts first: %s',async order=>{
+    const t=interrupted('task-0','task-1','task-2')
+    for(const id of ['task-0','task-1','task-3'])t.store.patchSession(id,{launchRelaunch:{addedAt:1}})
+    const launched=vi.fn(async()=>undefined)
+    const launch=new LaunchRelaunch({store:t.store,unavailable:()=>undefined,apiBilled:()=>false,rank:()=>0,recoveryPhase:id=>t.recovery.phase(id),resumeRecovery:ids=>t.recovery.resumeNext(ids),
+      send:launched,notice:()=>{},unread:()=>{},changed:()=>{},alive:()=>true,sleep:async()=>{}})
+    const starts={chat:()=>t.recovery.resumeNext(['task-0']),update:()=>t.recovery.resumeAfterUpdate(),launch:()=>launch.start()}
+    const running=order.map(name=>starts[name as keyof typeof starts]())
+    for(const id of ['task-0','task-1','task-2'])await t.release(id)
+    await Promise.all(running)
+    expect(t.sent().sort()).toEqual(['task-0','task-1','task-2'])
+    expect(launched.mock.calls.map(call=>(call as unknown[])[0])).toEqual(['task-3'])
+    expect(t.recovery.view().conversations).toEqual([])
+  })
+  it('relaunches the other conversations while Recovery is stuck on one',async()=>{
+    const t=interrupted('task-0','task-1')
+    for(const id of ['task-1','task-3'])t.store.patchSession(id,{launchRelaunch:{addedAt:1}})
+    const launched=vi.fn(async()=>undefined),stuck=t.recovery.resume('task-0')
+    const launch=new LaunchRelaunch({store:t.store,unavailable:()=>undefined,apiBilled:()=>false,rank:()=>0,recoveryPhase:id=>t.recovery.phase(id),resumeRecovery:ids=>t.recovery.resumeNext(ids),
+      send:launched,notice:()=>{},unread:()=>{},changed:()=>{},alive:()=>true,sleep:async()=>{}}).start()
+    await vi.waitFor(()=>expect(launched).toHaveBeenCalledTimes(1))
+    await t.release('task-0');await stuck;await t.release('task-1');await launch
+    expect(t.store.state.launchRelaunch).toMatchObject({'task-1':{phase:'resumed'},'task-3':{phase:'sent'}})
+  })
+  it('keeps an unconfirmed resume for the user: nothing sends that conversation another prompt by itself',async()=>{
+    const t=setup();t.setActive(['task-1']);t.recovery.sync();t.stopAndReopen()
+    t.store.patchSession('task-1',{launchRelaunch:{addedAt:1}})
+    t.send.mockImplementation(async()=>'unconfirmed')
+    expect(await t.recovery.resume(['task-1'])).toEqual({started:0,failed:0,uncertain:1})
+    expect(t.recovery.view().conversations).toMatchObject([{id:'task-1',status:'uncertain',reasonCode:'send_unconfirmed'}])
+    const launched=vi.fn(async()=>undefined)
+    await new LaunchRelaunch({store:t.store,unavailable:()=>undefined,apiBilled:()=>false,rank:()=>0,recoveryPhase:id=>t.recovery.phase(id),resumeRecovery:ids=>t.recovery.resumeNext(ids),
+      send:launched,notice:()=>{},unread:()=>{},changed:()=>{},alive:()=>true,sleep:async()=>{}}).start()
+    await t.recovery.resumeNext(['task-1']);await t.recovery.resume()
+    expect(launched).not.toHaveBeenCalled();expect(t.send).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('Relaunch at each Apex launch',()=>{
-  function relauncher(store:Store,options:{launchId?:string;now?:number;recovery?:()=>InterruptedWork;blocked?:Map<string,string>;apiBilled?:(id:string)=>boolean;send?:(id:string,prompt:string)=>Promise<void>}={}) {
+  function relauncher(store:Store,options:{launchId?:string;now?:number;recovery?:()=>InterruptedWork;blocked?:Map<string,string>;apiBilled?:(id:string)=>boolean;rank?:(id:string)=>number|undefined;send?:(id:string,prompt:string)=>Promise<void>}={}) {
     const send=vi.fn(options.send ?? (async(_id:string,_prompt:string)=>undefined)),notice=vi.fn(),unread=vi.fn()
     const relaunch=new LaunchRelaunch({store,
       unavailable:id=>{const code=options.blocked?.get(id);return code?{code:code as RecoveryReasonCode}:undefined},
-      apiBilled:options.apiBilled ?? (()=>false),
-      recoveryPhase:id=>options.recovery?.().phase(id),recoveryBusy:()=>!!options.recovery?.().busy,
-      resumeRecovery:ids=>options.recovery?options.recovery().resume(ids):Promise.reject(Error('none')),
+      apiBilled:options.apiBilled ?? (()=>false),rank:options.rank ?? (()=>0),
+      recoveryPhase:id=>options.recovery?.().phase(id),
+      resumeRecovery:ids=>options.recovery?options.recovery().resumeNext(ids):Promise.reject(Error('none')),
       send:(id,prompt)=>send(id,prompt),notice,unread,changed:()=>{},alive:()=>true,now:()=>options.now ?? 1_000_000_000,sleep:async()=>{}},options.launchId)
     return {relaunch,send,notice,unread}
   }
@@ -426,6 +505,15 @@ describe('Relaunch at each Apex launch',()=>{
     expect(launch.unread.mock.calls.map(call=>call[0])).toEqual(['task-1','task-2','task-3'])
   })
 
+  it('never reports as sent a prompt the quota refused, and sends it once that clears',async()=>{
+    const t=setup();enable(t.store,'task-0');let refused=0
+    const launch=relauncher(t.store,{send:async()=>{if(!refused++)throw new QuotaHeldError()}})
+    await launch.relaunch.start()
+    expect(launch.notice.mock.calls[0][1]).toContain(RECOVERY_REASON_LABELS.account_limited[0])
+    await vi.waitFor(()=>expect(t.store.state.launchRelaunch?.['task-0']?.phase).toBe('sent'))
+    expect(launch.send).toHaveBeenCalledTimes(2);expect(launch.notice).toHaveBeenCalledTimes(1)
+  })
+
   it('tries again once a quota or sign-in problem at launch clears, with a single notice',async()=>{
     const t=setup();enable(t.store,'task-0','task-1')
     const blocked=new Map([['task-0','account_limited'],['task-1','archived']]);let checks=0
@@ -437,6 +525,27 @@ describe('Relaunch at each Apex launch',()=>{
     const other=setup();enable(other.store,'task-0');const later=relauncher(other.store,{blocked:new Map([['task-0','account_limited']])})
     Object.assign((later.relaunch as any).deps,{lastActivity:()=>1_000_000_000+5*60_000});await later.relaunch.start();await new Promise(resolve=>setTimeout(resolve,5));expect(later.send).not.toHaveBeenCalled()
     expect(launchViews(t.store,id=>id)).toMatchObject([{id:'task-0',health:'ok'},{id:'task-1',health:'bad',note:expect.any(String)}])
+  })
+  it('does not send a conversation given wider permissions the prompt set before, and says why',async()=>{
+    const t=setup(),ranks:Record<string,number|undefined>={'task-0':4,'task-1':0,'task-2':4,'task-3':undefined}
+    t.store.patchSession('task-0',{launchRelaunch:{addedAt:1,prompt:'Planted in Plan mode.',rank:0}})
+    t.store.patchSession('task-1',{launchRelaunch:{addedAt:2,rank:4}})
+    // Saved by an earlier version: taken as set with the permissions of today, once.
+    t.store.patchSession('task-2',{launchRelaunch:{addedAt:3,prompt:'Watch the deploy.'}})
+    t.store.patchSession('task-3',{launchRelaunch:{addedAt:4}})
+    const rank=(id:string)=>ranks[id]
+    const first=relauncher(t.store,{launchId:'first',rank});await first.relaunch.start()
+    expect(first.send.mock.calls.map(call=>call[0])).toEqual(['task-1','task-2','task-3'])
+    expect(new Store(t.store.dir).state.launchRelaunch?.['task-0']).toMatchObject({phase:'skipped',reason:'permissions_widened'})
+    expect(first.notice.mock.calls).toEqual([['task-0',expect.stringContaining('permissions')]]);expect(first.unread).toHaveBeenCalledWith('task-0')
+    expect(launchViews(t.store,id=>id)[0]).toMatchObject({id:'task-0',health:'bad',note:expect.stringContaining('permissions')})
+    const saved=new Store(t.store.dir)
+    expect(['task-2','task-3'].map(id=>saved.session(id).launchRelaunch)).toEqual([{addedAt:3,prompt:'Watch the deploy.',rank:4},{addedAt:4}])
+    // Next launch: narrower permissions are fine, wider ones are not, and the earlier version's row is no longer an exception.
+    ranks['task-0']=0;ranks['task-1']=2;saved.patchSession('task-2',{launchRelaunch:{...saved.session('task-2').launchRelaunch!,rank:1}})
+    const next=relauncher(saved,{launchId:'next',now:1_000_000_000+3*60_000,rank});await next.relaunch.start()
+    expect(next.send.mock.calls.map(call=>call[0])).toEqual(['task-0','task-1','task-3'])
+    expect(saved.state.launchRelaunch?.['task-2']).toMatchObject({phase:'skipped',reason:'permissions_widened'})
   })
   it('resumes interrupted work through Recovery instead of sending a second prompt',async()=>{
     const t=setup()

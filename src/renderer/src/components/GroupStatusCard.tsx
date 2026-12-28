@@ -5,6 +5,7 @@ import {groupSummary,memberState} from '../../../shared/groupStatus'
 import type {SessionSummary} from '../../../shared/types'
 import {useApp} from '../store'
 import {useI18n} from '../i18n'
+import {hourMinute} from '../time'
 import {GroupStatusTable} from './GroupStatusTable'
 import {IconX} from './icons'
 import './group-status.css'
@@ -49,7 +50,7 @@ export function GroupStatusCard({organizer,members,anchor,pinned,summaryId,onEnt
     .sort((a,b)=>a.state.rank-b.state.rank || b.member.lastActivityAt-a.member.lastActivityAt),[members,evidence,statuses,backgrounds,errors,unread])
   const summary=groupSummary(rows.map(row=>row.state))
   const parts=[summary.needsYou && `${summary.needsYou} ${t('demandent ton attention','need your attention')}`,summary.ready && `${summary.ready} ${t('à valider','to review')}`,summary.active && `${summary.active} ${t('en cours','in progress')}`].filter(Boolean)
-  const checked=snapshot?new Date(snapshot.checkedAt).toLocaleTimeString(language==='en'?'en-GB':'fr-FR',{hour:'2-digit',minute:'2-digit'}):''
+  const checked=snapshot?hourMinute(snapshot.checkedAt,language):''
   return createPortal(<div ref={card} className="group-status-card popover" role="dialog" aria-label={`${t('État du groupe','Group status')} : ${organizer.title}`} tabIndex={-1}
     style={{left:position?.left ?? -9999,top:position?.top ?? 0}} onMouseEnter={onEnter} onMouseLeave={event=>{if(!event.currentTarget.contains(document.activeElement))onLeave()}}
     onFocusCapture={onEnter} onBlurCapture={event=>{if(!pinned && !event.currentTarget.contains(event.relatedTarget as Node) && !anchor.contains(event.relatedTarget as Node))onLeave()}}

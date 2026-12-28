@@ -125,9 +125,10 @@ const TrafficRunLine = memo(function TrafficRunLine({ run, open, onToggle }: Run
 
 /**
  * What of the traffic is on screen: the runs folded into one line, and what the reader opened, which is never folded away
- * from under them. Display state only, for the time the conversation is shown.
+ * from under them. Display state only, for the time the conversation is shown. A run that began before `firstDrawn`, the
+ * oldest turn on screen, has its line there. Opening it asks for all of it: `onReveal`, with its first message.
  */
-export function useTraffic(turns: readonly ConversationTurn[], backgroundTurn: string | undefined, highlightId: string | undefined, onInspect: () => void) {
+export function useTraffic(turns: readonly ConversationTurn[], backgroundTurn: string | undefined, highlightId: string | undefined, onInspect: () => void, onReveal: (first: string) => void, firstDrawn?: string) {
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set())
   const markOpen = useCallback((key: string, open: boolean) => setOpened(prev => {
     if (prev.has(key) === open) return prev
@@ -140,15 +141,15 @@ export function useTraffic(turns: readonly ConversationTurn[], backgroundTurn: s
   const runOpen = (run: TrafficRun) => run.ids.some(id => opened.has(`run:${id}`))
   const toggleRun = useCallback((run: TrafficRun, open: boolean) => {
     onInspect()
-    if (open) markOpen(`run:${run.ids[0]}`, true)
+    if (open) { onReveal(run.ids[0]); markOpen(`run:${run.ids[0]}`, true) }
     else for (const id of run.ids) markOpen(`run:${id}`, false)
-  }, [markOpen, onInspect])
+  }, [markOpen, onInspect, onReveal])
   const folded = (id: string) => {
     const run = runs.get(id)
     return !!run && !runOpen(run) && !opened.has(id) && highlightId !== id
   }
   const className = (id: string) => [highlightId === id && 'search-message-highlight', runs.has(id) && 'in-run'].filter(Boolean).join(' ') || undefined
-  const startsRun = (id: string) => runs.get(id)?.ids[0] === id
+  const startsRun = (id: string) => runs.has(id) && (id === firstDrawn || runs.get(id)!.ids[0] === id)
   return {
     markOpen,
     folded,

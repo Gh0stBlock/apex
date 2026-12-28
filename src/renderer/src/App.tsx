@@ -17,6 +17,7 @@ import { Sidebar } from './components/Sidebar'
 import { VaultRequestDialog } from './components/VaultRequestDialog'
 import { errorText } from './components/ui'
 import { api, boot, getState, newSession, openAccounts, openDesignPalette, select, toast as showToast, useApp } from './store'
+import { sessionById } from './sessionIndex'
 import './components/delivery.css'
 import './components/design.css'
 import './components/jarvis.css'
@@ -40,7 +41,7 @@ export function App() {
   const booted = useApp(s => s.booted), bootError = useApp(s => s.bootError), activeId = useApp(s => s.activeId)
   const accountsOpen = useApp(s => s.accountsOpen), setupOpen = useApp(s => s.setupOpen), activityOpen = useApp(s => s.activityOpen)
   const designPaletteOpen = useApp(s => s.designPaletteOpen), toast = useApp(s => s.toast), codeTarget = useApp(s => s.codeTarget)
-  const cwd = useApp(s => s.codeTarget ? s.sessions.find(item => item.id === s.activeId)?.cwd : undefined)
+  const cwd = useApp(s => s.codeTarget && s.activeId ? sessionById(s.sessions, s.activeId)?.cwd : undefined)
   const browserOpen = useApp(s => s.browserOpen), language = useApp(s => s.prefs.language ?? 'fr')
   const jarvisEnabled = useApp(s => isModuleEnabled(s.prefs, 'jarvis')), deliveryEnabled = useApp(s => isModuleEnabled(s.prefs, 'delivery'))
   const projectHome = useApp(s => s.workspace === 'projects' && s.projectHome)

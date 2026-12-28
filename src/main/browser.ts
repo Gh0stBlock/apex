@@ -2,7 +2,7 @@ import {pickPreviewPoint} from './previewPoint'
 import {localPreview,type PreviewCapture,type PreviewPoint} from '../shared/workbench'
 import { app, BrowserWindow, WebContentsView, nativeImage, clipboard,shell,webFrameMain, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { randomUUID } from 'node:crypto'
-import { browserFrameAllowed,browserUrl,nativeBrowserBounds,redactedRequestUrl,restrictedBrowserTool,type BrowserCaller,type BrowserViewportLease } from '../shared/browser'
+import { browserFrameAllowed,browserSite,browserUrl,nativeBrowserBounds,redactedRequestUrl,restrictedBrowserTool,type BrowserCaller,type BrowserViewportLease } from '../shared/browser'
 import type { BrowserAction, BrowserState, BrowserTab, RelaisEvent } from '../shared/types'
 import { vaultEntryMatchesUrl, vaultTargetOrigin, type VaultFillField, type VaultFillResult } from '../shared/passwordVault'
 import type { PasswordVault } from './passwordVault'
@@ -52,6 +52,14 @@ interface Tab {
   interceptRun?:Promise<void>
   /** Top document loader key where a vault password was injected; blocks browser_evaluate while present. */
   vaultSecretDoc?:string
+  /** Sites that received a vault secret in this tab: its console stays silent until it leaves them. */
+  vaultSites?:Set<string>
+  /** Sites whose documents in this tab an agent script reached: none of them may receive a vault secret. */
+  scripted:Set<string>
+  /** Windows that can reach each other's documents (a page and the popups it opened), with the vault fills made there. */
+  group:{fills:number;filling:number}
+  /** First document of a popup: the page that opened it could prepare its window before the address loaded. */
+  prepared?:boolean
   id: string
   sessionId: string
   view: WebContentsView
@@ -65,6 +73,7 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 /** Off-screen tabs lay out at a desktop size, like a regular browser window. */
 const PARKED: Rectangle = { x: 0, y: 0, width: 1280, height: 800 }
 const RENDER_MS = 30000
+const VAULT_FILLING = 'browser_evaluate est bloqué pendant un remplissage par le coffre. Réessaie dans un instant.'
 const PAGE_CHANGING = 'La page change encore (chargement ou navigation). Réessaie dans un instant.'
 function within<T>(task: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined
@@ -294,11 +303,13 @@ export class BrowserController {
     this.observedWindows.delete(id)
   }
 
-  private create(sessionId: string, navigate = 'about:blank', popupContents?: WebContents,reveal=true): Tab {
+  private create(sessionId: string, navigate = 'about:blank', popupContents?: WebContents,reveal=true,opener?:Tab): Tab {
     if (this.disposed) throw new Error('Le navigateur se ferme')
     if ((this.tabs.get(sessionId)?.length ?? 0) >= 12) throw new Error('Ferme un onglet avant d’en ouvrir un autre (12 maximum par conversation).')
     const view = new WebContentsView({ ...(popupContents ? { webContents: popupContents } : {}), webPreferences: { partition: 'persist:relais-browser', sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true } })
-    const tab: Tab = { id: randomUUID(), sessionId, view, host: null, logs: [] }
+    // A window opened without a link back (noopener) is out of reach of the page that opened it.
+    const linked = popupContents?.opener === null ? undefined : opener
+    const tab: Tab = { id: randomUUID(), sessionId, view, host: null, logs: [], scripted: new Set(linked?.scripted), group: linked?.group ?? { fills: 0, filling: 0 }, prepared: !!linked }
     this.tabs.set(sessionId, [...(this.tabs.get(sessionId) ?? []), tab])
     this.selected.set(sessionId, tab.id)
     this.attach(tab, this.hiddenHost(), PARKED,false)
@@ -325,6 +336,7 @@ export class BrowserController {
     const changed = () => this.update(sessionId)
     wc.on('did-start-loading', changed)
     wc.on('did-stop-loading', changed)
+    wc.on('did-frame-navigate', (_event, url, _code, _status, mainFrame) => this.newDocument(tab, url, mainFrame))
     wc.on('did-navigate', ()=>{tab.find=undefined;tab.findRequest=undefined;tab.fileChooser=undefined;tab.vaultSecretDoc=undefined;this.save(sessionId);changed()})
     wc.on('did-navigate-in-page', ()=>{this.save(sessionId);changed()})
     wc.on('page-title-updated', changed)
@@ -336,12 +348,12 @@ export class BrowserController {
     wc.on('did-start-navigation', (details: any, url?: string, isSameDocument?: boolean, isMainFrame?: boolean) => {
       if ((details?.isMainFrame ?? isMainFrame) && !(details?.isSameDocument ?? isSameDocument)) this.presentIdentity(wc, details?.url ?? url ?? '')
     })
-    wc.on('console-message', (event) => { tab.logs.push(`${event.level}: ${event.message}`.slice(0, 2000)); if (tab.logs.length > 100) tab.logs.shift() })
+    wc.on('console-message', (event) => { if (this.consoleSilent(tab)) return; tab.logs.push(`${event.level}: ${event.message}`.slice(0, 2000)); if (tab.logs.length > 100) tab.logs.shift() })
     wc.setWindowOpenHandler(({ url }) => {
       try { browserUrl(url) } catch { return { action: 'deny' } }
       if ((this.tabs.get(sessionId)?.length ?? 0) >= 12) return { action: 'deny' }
       // Electron's custom tab factory keeps window.opener for official website OAuth popups.
-      return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: { partition: 'persist:relais-browser', sandbox: true, contextIsolation: true, nodeIntegration: false } }, createWindow: (options) => this.create(sessionId, 'about:blank', (options as typeof options & { webContents: WebContents }).webContents).view.webContents }
+      return { action: 'allow', overrideBrowserWindowOptions: { webPreferences: { partition: 'persist:relais-browser', sandbox: true, contextIsolation: true, nodeIntegration: false } }, createWindow: (options) => this.create(sessionId, 'about:blank', (options as typeof options & { webContents: WebContents }).webContents,true,tab).view.webContents }
     })
     wc.once('destroyed', () => {
       clearTimeout(tab.renderTimer)
@@ -796,21 +808,74 @@ export class BrowserController {
     return `${files.length} fichier(s) joint(s).`
   }
 
+  /** The tab and the windows whose documents it can reach, or be reached from. */
+  private linked(tab: Tab): Tab[] { return (this.tabs.get(tab.sessionId) ?? []).filter((other) => other.group === tab.group && !other.view.webContents.isDestroyed()) }
+  private consoleSilent(tab: Tab): boolean { return this.linked(tab).some((other) => !!other.vaultSites) }
+  private frameSites(tab: Tab): string[] {
+    const wc = tab.view.webContents
+    return [wc.getURL(), ...(wc.mainFrame?.framesInSubtree ?? []).filter((frame) => !frame.isDestroyed()).map((frame) => frame.url)].map(browserSite)
+  }
+  /** An agent script reaches every document of its site in linked windows. A blank document has the site of whoever opened it. */
+  private markScripted(tab: Tab): void {
+    const own = browserSite(tab.view.webContents.getURL()), linked = this.linked(tab)
+    const sites = own ? [own] : linked.flatMap((other) => this.frameSites(other)).filter(Boolean)
+    for (const other of linked) {
+      const present = other === tab ? sites : this.frameSites(other)
+      for (const site of sites) if (present.includes(site) || present.includes('')) other.scripted.add(site)
+    }
+  }
+  /** A new document starts clean, unless a script still alive in a linked window of its site can reach it. */
+  private newDocument(tab: Tab, url: string, mainFrame: boolean): void {
+    const site = browserSite(url)
+    if (mainFrame) {
+      if (!tab.prepared) tab.scripted.clear()
+      if (site) tab.prepared = false
+      if (tab.vaultSites && !tab.vaultSites.has(site)) tab.vaultSites = undefined
+    }
+    if (site && this.linked(tab).some((other) => other !== tab && other.scripted.has(site))) tab.scripted.add(site)
+  }
+  private refuseScripted(tab: Tab, url: string): void {
+    const site = browserSite(url)
+    if (!tab.scripted.has(site)) return
+    const others = this.linked(tab).filter((other) => other !== tab && other.scripted.has(site)).map((other) => other.id)
+    throw new Error(`Remplissage refusé : un script (browser_evaluate) a été exécuté sur cette page, il pourrait lire le mot de passe. ${others.length ? `Ferme d’abord les onglets liés à cette page où il est encore actif (${others.join(', ')}). ` : ''}Recharge la page (browser_navigate action:reload), puis remplis avant tout script.`)
+  }
+  /**
+   * Announce a vault secret before it is sent: scripts wait, the console goes silent. The returned function
+   * records what was really filled; without it (lost answer) the secret counts as present.
+   */
+  private startSecretFill(tab: Tab, doc: string, urls: string[]): (filled: { password: boolean; totp: boolean }) => void {
+    const before = { doc: tab.vaultSecretDoc, sites: tab.vaultSites }
+    tab.vaultSecretDoc = doc
+    const sites = tab.vaultSites = new Set([...(before.sites ?? []), ...urls.map(browserSite)])
+    return ({ password, totp }) => {
+      if (!password && tab.vaultSecretDoc === doc) tab.vaultSecretDoc = before.doc
+      if (!password && !totp && tab.vaultSites === sites) tab.vaultSites = before.sites
+    }
+  }
+
   private async evaluate(tab: Tab, args: Record<string, any>): Promise<string> {
-    if (tab.vaultSecretDoc) {
-      if (tab.vaultSecretDoc === 'cross-frame') {
+    const { group } = tab, fills = group.fills, site = browserSite(tab.view.webContents.getURL())
+    if (group.filling) throw new Error(VAULT_FILLING)
+    for (const holder of this.linked(tab)) {
+      const secret = holder.vaultSecretDoc
+      if (!secret || holder !== tab && site && !holder.vaultSites?.has(site)) continue
+      if (secret === 'cross-frame') {
         throw new Error('browser_evaluate est bloqué tant qu’un mot de passe injecté par le coffre est présent sur cette page. Soumets d’abord le formulaire.')
       }
-      const guard = await this.pageIn<{ present?: boolean }>(tab, 'vaultGuard', {}).catch(() => ({ value: { present: true }, doc: tab.vaultSecretDoc }))
-      if (guard.doc === tab.vaultSecretDoc && guard.value?.present !== false) {
+      const guard = await this.pageIn<{ present?: boolean }>(holder, 'vaultGuard', {}).catch(() => ({ value: { present: true }, doc: secret }))
+      if (guard.doc === secret && guard.value?.present !== false) {
         throw new Error('browser_evaluate est bloqué tant qu’un mot de passe injecté par le coffre est présent dans le DOM. Soumets d’abord le formulaire de connexion.')
       }
-      tab.vaultSecretDoc = undefined
+      if (group.fills === fills) holder.vaultSecretDoc = undefined
     }
+    if (group.fills !== fills) throw new Error(VAULT_FILLING)
     const expression = args.expression ?? args.code
     if (typeof expression !== 'string' || !expression.trim() || expression.length > 50000) throw new Error('Expression JavaScript requise.')
     const timeout = Math.max(1000, Math.min(30000, Number(args.timeout_ms) || 10000))
-    const result = await this.cdp(tab, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: false, replMode: true }, timeout)
+    // Marked on both sides: a navigation already under way can put the script in the next document.
+    this.markScripted(tab)
+    const result = await this.cdp(tab, 'Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: false, replMode: true }, timeout).finally(() => { if (!tab.view.webContents.isDestroyed()) this.markScripted(tab) })
     if (result?.exceptionDetails) throw new Error(`Erreur JavaScript : ${String(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text ?? 'erreur').slice(0, 1500)}`)
     const value = result?.result?.value
     const out = value === undefined ? String(result?.result?.description ?? 'undefined') : typeof value === 'string' ? value : JSON.stringify(value, null, 1)
@@ -830,7 +895,11 @@ export class BrowserController {
     const vault = this.options.vault
     if (!vault) throw new Error('Coffre de mots de passe indisponible.')
     if (typeof entryId !== 'string' || !entryId) throw new Error('entry_id requis.')
-    const tab = this.tab(sessionId, options.tabId)
+    const tab = this.tab(sessionId, options.tabId), { group } = tab
+    group.fills++; group.filling++
+    try { return await this.fillVaultTab(vault, tab, entryId, options) } finally { group.filling-- }
+  }
+  private async fillVaultTab(vault: PasswordVault, tab: Tab, entryId: string, options: NonNullable<Parameters<BrowserController['fillVaultEntry']>[2]>): Promise<VaultFillResult> {
     const wc = tab.view.webContents
     if (wc.isDestroyed()) throw new Error('Onglet fermé.')
     await this.render(tab)
@@ -848,11 +917,13 @@ export class BrowserController {
     const wantUsername = options.fields ? options.fields.includes('username') : (!explicitRefs.length || !!usernameRef)
     const wantPassword = options.fields ? options.fields.includes('password') : (!explicitRefs.length || !!passwordRef)
     const wantTotp = options.fields ? options.fields.includes('totp') : (!explicitRefs.length || !!totpRef)
+    const wantSecret = wantPassword || wantTotp
 
     const runInFrame = async (
       placed: PlacedFrame,
       refs: { username?: string; password?: string; totp?: string }
     ): Promise<VaultFillResult> => {
+      if (wantSecret) this.refuseScripted(tab, placed.frame.url)
       const resolved = vault.resolveForUrl(entryId, placed.frame.url)
       const origin = vaultTargetOrigin(placed.frame.url)?.origin ?? placed.frame.origin
       this.checkCall()
@@ -868,15 +939,16 @@ export class BrowserController {
         ...(refs.totp ? { totpRef: refs.totp } : {}),
         submit: options.submit === true
       }
+      const settle = payload.wantPassword || payload.wantTotp ? this.startSecretFill(tab, 'cross-frame', [wc.getURL(), placed.frame.url]) : undefined
       const res: any = await within(
         placed.frame.executeJavaScript(pageCommand('vaultFill', payload)),
         10000,
         'Le cadre ne répond pas.'
       )
       if (!res || typeof res !== 'object') throw new Error('Réponse de remplissage invalide.')
+      settle?.({ password: !!res.hasPasswordFilled, totp: Array.isArray(res.filled) && res.filled.includes('totp') })
       if (res.error) throw new Error(String(res.message ?? 'Remplissage refusé dans le cadre.').slice(0, 300))
       const filled = Array.isArray(res.filled) ? res.filled.filter((f: unknown): f is VaultFillField => validFields.has(f as VaultFillField)) : []
-      if (res.hasPasswordFilled) tab.vaultSecretDoc = 'cross-frame'
       let submitted = false
       if (options.submit === true && filled.length > 0) {
         if (res.submitPoint && Number.isFinite(res.submitPoint.x) && Number.isFinite(res.submitPoint.y)) {
@@ -923,6 +995,8 @@ export class BrowserController {
     // Top-document path (with automatic fallback to a matching cross-origin frame when no explicit refs were passed).
     const summary = vault.getSummary(entryId)
     if (!summary) throw new Error('Entrée introuvable dans le coffre.')
+    // The address is read after the document's identity, and only that document can be filled.
+    const { key } = await this.agentContext(tab, false)
     const pageUrl = wc.getURL()
     const topMatches = vaultEntryMatchesUrl(summary, pageUrl)
 
@@ -935,6 +1009,7 @@ export class BrowserController {
       vault.resolveForUrl(entryId, pageUrl)
     }
 
+    if (wantSecret) this.refuseScripted(tab, pageUrl)
     const resolved = vault.resolveForUrl(entryId, pageUrl)
     const origin = vaultTargetOrigin(pageUrl)?.origin ?? pageUrl
     const payload = {
@@ -949,7 +1024,10 @@ export class BrowserController {
       ...(totpRef ? { totpRef } : {}),
       submit: options.submit === true
     }
-    const { value: res, doc } = await this.pageIn<any>(tab, 'vaultFill', payload)
+    const settle = payload.wantPassword || payload.wantTotp ? this.startSecretFill(tab, key, [pageUrl]) : undefined
+    const { value: res, doc } = await this.pageIn<any>(tab, 'vaultFill', payload, key)
+    settle?.({ password: !!res.hasPasswordFilled, totp: Array.isArray(res.filled) && res.filled.includes('totp') })
+    if (doc !== key) throw new Error(PAGE_CHANGING)
     if (res.error) throw new Error(String(res.message ?? 'Remplissage impossible.'))
     const filled = Array.isArray(res.filled) ? res.filled.filter((f: unknown): f is VaultFillField => validFields.has(f as VaultFillField)) : []
 
@@ -958,7 +1036,6 @@ export class BrowserController {
       if (matchingFrame) return runInFrame(matchingFrame, {})
     }
 
-    if (res.hasPasswordFilled) tab.vaultSecretDoc = doc
     let submitted = false
     if (options.submit === true && filled.length > 0) {
       if (res.submitPoint && Number.isFinite(res.submitPoint.x) && Number.isFinite(res.submitPoint.y)) {
@@ -1079,7 +1156,7 @@ export class BrowserController {
       const wc = tab.view.webContents
       const live = () => { authorized(); if (wc.isDestroyed()) throw new Error('Onglet fermé.') }
       call.check = live
-      if (name === 'browser_console') return text(tab.logs.join('\n') || 'Aucun message console')
+      if (name === 'browser_console') return text(this.consoleSilent(tab) ? 'Console masquée : le coffre a rempli un secret sur ce site. Elle revient quand l’onglet rempli quitte ce site (ouvre une autre adresse, puis reviens).' : tab.logs.join('\n') || 'Aucun message console')
       if (name === 'browser_network') {
         await this.render(tab); await this.cdp(tab, 'Runtime.evaluate', { expression: '1', returnByValue: true }).catch(() => undefined)
         if (args.clear === true) tab.network = []

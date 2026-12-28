@@ -24,7 +24,7 @@ it('refuses to sign installed or immutable staged apps',()=>{
   try{mkdirSync(app);expect(()=>signApp(app)).toThrow('mutable')}
   finally{rmSync(dir,{recursive:true,force:true})}
 })
-it('requires the Hardened Runtime and signs with the minimal entitlements only (P2-1)',()=>{
+it('requires the Hardened Runtime and signs with the minimal entitlements only',()=>{
   expect(()=>signingMetadata(stable.replace('flags=0x10000(runtime)','flags=0x0(none)'))).toThrow('Hardened Runtime')
   const {ENTITLEMENTS}=createRequire(import.meta.url)('../scripts/sign-app.cjs'),plist=readFileSync(ENTITLEMENTS,'utf8')
   expect(plist).toContain('com.apple.security.cs.allow-jit');expect(plist).toContain('com.apple.security.device.audio-input')

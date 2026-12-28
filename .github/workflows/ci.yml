@@ -30,7 +30,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run test
       - name: iPhone bridge
-        run: npm run typecheck:iphone && npm run test:iphone
+        # Its tests already ran with the others.
+        run: npm run typecheck:iphone
       # The voice helper needs the Swift toolchain and is not part of this run.
       - run: npx electron-vite build
       - name: Drive the real app

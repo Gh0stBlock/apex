@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {launchdJobs,launchdSchedule} from '../src/main/launchdJobs'
+import {QuotaHeldError} from '../src/main/limitManager'
 import {LocalRoutines,type RoutineInput} from '../src/main/localRoutines'
 import {dueSlot,nextSlot,parseSchedule,routineVerdict,routinesNeedingUser,scheduleText,withoutRoutineReceipt,type LocalRoutine} from '../src/shared/localRoutines'
 import type {Item,SessionSummary} from '../src/shared/types'
@@ -123,6 +124,40 @@ describe('clock',()=>{
     expect(t.send.mock.calls.map(call=>[call[0],call[1].split('\n')[0]])).toEqual([['desk','[Apex routine: Next step]'],['other','[Apex routine: Other]']])
     t.reply('desk',`ROUTINE OK ${t.code(0)}`);await t.pass(MINUTE)
     expect(t.send.mock.calls.at(-1)![1]).toContain('Health check')
+  })
+  it('keeps its slot when the quota closes during its own send',async()=>{
+    const t=fixture();t.set()
+    t.send.mockImplementationOnce(async()=>{t.state.reserved=true;throw new QuotaHeldError()})
+    await t.to('2026-12-23T15:00:30+01:00')
+    expect(t.view()).toMatchObject({health:'new'});expect(t.saved()[0].runs).toEqual([])
+    await t.pass(10*MINUTE);expect(t.send).toHaveBeenCalledTimes(1)
+    t.state.reserved=false;await t.pass(MINUTE)
+    expect(t.send).toHaveBeenCalledTimes(2);expect(t.saved()[0].runs).toHaveLength(1)
+  })
+  it.each(['the user','the agent'])('does not send a prompt still being prepared when %s switches the routine off',async who=>{
+    const t=fixture();t.set()
+    let ready=()=>{}
+    const prepared=new Promise<void>(resolve=>{ready=resolve}),send=t.send.getMockImplementation()!
+    t.send.mockImplementationOnce(async(id,text,valid)=>{await prepared;return send(id,text,valid)})
+    t.state.now=at('2026-12-23T15:00:30+01:00');await t.service.tick()
+    if(who==='the user')t.service.toggle(t.view().id,false);else t.set({enabled:false})
+    ready();await t.service.settled()
+    expect(t.conversation('desk').items).toEqual([]);expect(t.saved()[0]).toMatchObject({enabled:false,runs:[]})
+    await t.pass(HOUR);expect(t.view().health).toBe('off');expect(t.notify).not.toHaveBeenCalled()
+    // Back on: from its next slot, the cancelled one is not caught up.
+    t.service.toggle(t.view().id,true);await t.pass(MINUTE);expect(t.send).toHaveBeenCalledTimes(1)
+    await t.to('2026-12-24T15:00:30+01:00');expect(t.send).toHaveBeenCalledTimes(2);expect(t.conversation('desk').items).toHaveLength(1)
+  })
+  it('still runs now while switched off, and never repeats a prompt that had already arrived',async()=>{
+    const t=fixture();t.set();const {id}=t.view()
+    t.service.toggle(id,false);t.service.runNow(id);await t.service.settled()
+    expect(t.conversation('desk').items).toHaveLength(1)
+    t.reply('desk',`ROUTINE OK ${t.code()}`);await t.pass(MINUTE)
+    // Switched off after the engine took the prompt, its answer to Apex lost: the conversation tells.
+    t.service.toggle(id,true);const send=t.send.getMockImplementation()!
+    t.send.mockImplementationOnce(async(target,text,valid)=>{await send(target,text,valid);t.service.toggle(id,false);throw Error('Reply lost')})
+    await t.to('2026-12-24T15:00:30+01:00');t.reply('desk',`ROUTINE OK ${t.code()}`);await t.pass(MINUTE)
+    expect(t.saved()[0].runs.map(run=>run.state)).toEqual(['ok','ok']);expect(t.send).toHaveBeenCalledTimes(2);expect(t.notify).not.toHaveBeenCalled()
   })
   it('waits out a quota pause started by its own send without a false verdict',async()=>{
     const t=fixture();t.set();const {summary}=t.conversation('desk')

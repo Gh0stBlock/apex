@@ -70,6 +70,23 @@ it('waits for the closing fence while the reply streams, then renders', async ()
   expect(dom.host.querySelector('iframe')).not.toBeNull()
 })
 
+it('keeps what is already on screen while the rest of the reply is written', async () => {
+  const start = `First **words** and [a link](https://example.com).\n\n${VIEW}\n\n<details><summary>More</summary>\n\nInside\n\n</details>\n\n\`\`\`ts\nconst a = 1\n\`\`\`\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nLast`
+  await render(start, true)
+  const kept = ['p', 'a', 'iframe', 'details', '.code-block .copy', 'code.language-ts', 'table'].map(selector => dom.host.querySelector(selector)!)
+  dom.host.querySelector('details')!.open = true
+  window.getSelection()!.selectAllChildren(kept[0])
+  const selected = window.getSelection()!.toString()
+  for (const more of [' word', ' word and `code`', ' word and `code`\n\n- one\n- two']) await render(start + more, true)
+  await render(`${start} word and \`code\`\n\n- one\n- two`)
+  expect(dom.host.textContent).toContain('two')
+  expect(kept.map(node => node && dom.host.contains(node))).toEqual(kept.map(() => true))
+  expect(dom.host.querySelector('details')!.open).toBe(true)
+  expect(window.getSelection()!.toString()).toBe(selected); expect(selected).toContain('First words')
+  expect(mocks.register).toHaveBeenCalledTimes(1)
+  window.getSelection()!.removeAllRanges()
+})
+
 it('renders an unclosed block of a finished reply instead of waiting forever', async () => {
   await render('```apex-view\n<p>tail</p>')
   expect(mocks.register).toHaveBeenCalledExactlyOnceWith('<p>tail</p>')

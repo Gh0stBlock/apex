@@ -606,10 +606,11 @@ export class Dispatcher {
   private publish():void {
     const now=this.now()
     if(now-this.last.view<(this.options.tick ?? SECOND)-50)return
-    const view=this.view(),text=JSON.stringify(view)
-    if(text===this.shown)return
-    this.last.view=now;this.shown=text
+    const view=this.view()
+    const key=JSON.stringify({...view,mac:{...view.mac,measuredAt:view.mac.measuredAt===null?null:0}})
+    if(key===this.shown)return
+    this.last.view=now;this.shown=key
     this.options.view(view)
-    for(const socket of this.watchers)if(socket.writableLength<REQUEST_LIMIT)socket.write(`${text}\n`)
+    if(this.watchers.size){const text=JSON.stringify(view);for(const socket of this.watchers)if(socket.writableLength<REQUEST_LIMIT)socket.write(`${text}\n`)}
   }
 }

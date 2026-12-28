@@ -1,9 +1,10 @@
 // Zero-identifier telemetry client (<150 lines). No third-party SDK; imports nothing from conversations,
 // workspace, accounts or wallet code. Receives only narrow enums/counts via getSignals().
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { CORE_CONFIG } from '../core/config'
+import { readJsonFile, writeJsonAtomic } from './atomicFile'
 import {
   buildTier0Query, buildTier1Payload, DEFAULT_TELEMETRY_PREFS, formatTier0Url,
   isTelemetryEnvBlocked, isoWeek, sanitizeTelemetryPrefs, utcDay, utcMonth,
@@ -63,28 +64,26 @@ export class TelemetryManager {
 
   private loadState(): StoredState {
     const month = utcMonth(this.now())
-    if (!existsSync(this.statePath)) return { prefs: { ...DEFAULT_TELEMETRY_PREFS }, installMonth: month, crashes: { ...EMPTY_CRASHES } }
-    try {
-      const r = JSON.parse(readFileSync(this.statePath, 'utf8')) as Partial<StoredState>
-      return {
-        prefs: sanitizeTelemetryPrefs(r.prefs),
-        installMonth: typeof r.installMonth === 'string' && /^\d{4}-\d{2}$/.test(r.installMonth) ? r.installMonth : month,
-        lastCheckDay: typeof r.lastCheckDay === 'string' ? r.lastCheckDay : undefined,
-        lastWeek: typeof r.lastWeek === 'string' ? r.lastWeek : undefined,
-        lastMonth: typeof r.lastMonth === 'string' ? r.lastMonth : undefined,
-        lastTier1Day: typeof r.lastTier1Day === 'string' ? r.lastTier1Day : undefined,
-        crashes: { ...EMPTY_CRASHES, ...(r.crashes ?? {}) }
-      }
-    } catch { return { prefs: { ...DEFAULT_TELEMETRY_PREFS }, installMonth: month, crashes: { ...EMPTY_CRASHES } } }
+    const parsed = readJsonFile(this.statePath)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { prefs: { ...DEFAULT_TELEMETRY_PREFS }, installMonth: month, crashes: { ...EMPTY_CRASHES } }
+    const r = parsed as Partial<StoredState>
+    return {
+      prefs: sanitizeTelemetryPrefs(r.prefs),
+      installMonth: typeof r.installMonth === 'string' && /^\d{4}-\d{2}$/.test(r.installMonth) ? r.installMonth : month,
+      lastCheckDay: typeof r.lastCheckDay === 'string' ? r.lastCheckDay : undefined,
+      lastWeek: typeof r.lastWeek === 'string' ? r.lastWeek : undefined,
+      lastMonth: typeof r.lastMonth === 'string' ? r.lastMonth : undefined,
+      lastTier1Day: typeof r.lastTier1Day === 'string' ? r.lastTier1Day : undefined,
+      crashes: { ...EMPTY_CRASHES, ...(r.crashes ?? {}) }
+    }
   }
 
   private loadLog(): TelemetryLogEntry[] {
-    if (!existsSync(this.logPath)) return []
-    try { const parsed = JSON.parse(readFileSync(this.logPath, 'utf8')); return Array.isArray(parsed) ? (parsed as TelemetryLogEntry[]).slice(-MAX_LOG) : [] }
-    catch { return [] }
+    const parsed = readJsonFile(this.logPath)
+    return Array.isArray(parsed) ? (parsed as TelemetryLogEntry[]).slice(-MAX_LOG) : []
   }
 
-  private save(path: string, value: unknown): void { const tmp = `${path}.tmp`; writeFileSync(tmp, JSON.stringify(value), { mode: 0o600 }); renameSync(tmp, path) }
+  private save(path: string, value: unknown): void { writeJsonAtomic(path, value) }
   private flags(date: Date): LocalPeriodFlags {
     return { d: this.stored.lastCheckDay !== utcDay(date) ? 1 : 0, w: this.stored.lastWeek !== isoWeek(date) ? 1 : 0, m: this.stored.lastMonth !== utcMonth(date) ? 1 : 0, c: this.stored.installMonth }
   }
@@ -135,16 +134,15 @@ export class TelemetryManager {
   }
 
   private async dispatch(url: string, init: RequestInit): Promise<boolean> {
-    const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 5000)
-    try { return (await this.fetchImpl(url, { ...init, credentials: 'omit', headers: { ...(init.headers ?? {}), 'User-Agent': 'Apex' }, signal: ctrl.signal })).ok }
-    catch { return false } finally { clearTimeout(t) }
+    try {
+      const res = await this.fetchImpl(url, { ...init, credentials: 'omit', headers: { ...(init.headers ?? {}), 'User-Agent': 'Apex' }, signal: AbortSignal.timeout(5000) })
+      void res.body?.cancel?.().catch(() => undefined); return res.ok
+    } catch { return false }
   }
-
   start(): void {
     if (this.timer || !this.officialBuild) return
     this.timer = setTimeout(() => { void this.sendDailyIfDue(); this.timer = setInterval(() => void this.sendDailyIfDue(), 12 * 3600_000); this.timer.unref?.() }, 30_000)
     this.timer.unref?.()
   }
-
   dispose(): void { if (this.timer) { clearTimeout(this.timer); clearInterval(this.timer); this.timer = null } }
 }

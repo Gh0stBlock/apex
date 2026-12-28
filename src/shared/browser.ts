@@ -44,6 +44,13 @@ export function redactedRequestUrl(value: string): string {
   return `${url.origin !== 'null' ? url.origin : url.protocol}${url.pathname}${query}${url.hash ? '#<redacted>' : ''}`.slice(0, 600)
 }
 
+/** The site of a web address, wide on purpose (last two labels): documents that can reach each other always share it. */
+export function browserSite(input: string): string {
+  let host: string
+  try { const url = new URL(String(input ?? '')); host = (url.hostname || new URL(url.origin).hostname).toLowerCase().replace(/\.$/, '') } catch { return '' }
+  return /^[\d.]+$|:/.test(host) ? host : host.split('.').slice(-2).join('.')
+}
+
 /** Navigations inside a page (redirects, iframes): in-page documents stay allowed, every web address is judged. */
 export function browserFrameAllowed(input: string, isMainFrame: boolean): boolean {
   const value = String(input ?? '')
@@ -64,8 +71,8 @@ export function nativeBrowserBounds(css:BrowserViewportBounds,zoom:number,conten
 
 /** Who is calling a browser tool: its permission mode and whether it runs an unattended Agent Chat auto-reply turn. */
 export interface BrowserCaller {permissionMode?:string;unattended?:boolean}
-/** Tools that run scripts, send files or act on signed-in sites for the caller. */
-export const RESTRICTED_BROWSER_TOOLS=new Set(['browser_evaluate','browser_upload','browser_fill','browser_type','browser_click','browser_vault_fill','browser_vault_request','browser_vault_save'])
+/** Tools that run scripts, send files, act on signed-in sites for the caller or list the vault. */
+export const RESTRICTED_BROWSER_TOOLS=new Set(['browser_evaluate','browser_upload','browser_fill','browser_type','browser_click','browser_key','browser_drag','browser_dialog','browser_vault_list','browser_vault_fill','browser_vault_request','browser_vault_save'])
 /** Why a caller may not use this tool now, or undefined. Plan mode is read-only; peer-triggered turns are untrusted. */
 export function restrictedBrowserTool(name:string,caller:BrowserCaller):string|undefined {
   if(!RESTRICTED_BROWSER_TOOLS.has(name))return undefined

@@ -1,7 +1,7 @@
 // How often an account's usage is read. A read by a starting engine costs seconds of processor time, so an account far
 // from its limit is read less often; within reach of the reserve, or when anything is unknown, the pace stays full.
 
-import {FIVE_HOUR_RESERVE_PERCENT,OTHER_WINDOW_RESERVE_PERCENT,quotaWindows} from '../shared/quota'
+import {FIVE_HOUR_RESERVE_PERCENT,OTHER_WINDOW_RESERVE_PERCENT,quotaResetPassed,quotaWindows} from '../shared/quota'
 import type {Account} from '../shared/types'
 
 /** Between two reads of an account at work, and of one at rest. */
@@ -51,8 +51,7 @@ export class UsagePace {
   resetDue(account:Account,now=Date.now()):boolean {
     const usage=account.usage
     if(!usage)return false
-    const times=[usage.fiveHour?.resetsAt,usage.sevenDay?.resetsAt,...(usage.scoped?.map(window=>window.resetsAt) ?? []),usage.resetsAt]
-    if(!times.some(time=>typeof time==='number' && Number.isFinite(time) && time>0 && time*1000<=now && time*1000>usage.updatedAt))return false
+    if(!quotaResetPassed(usage,now))return false
     const last=this.resets.get(account.id),same=last?.updatedAt===usage.updatedAt?last:undefined
     if(same && now-same.at<Math.min(SLOWEST_RESET_RETRY_MS,RESET_RETRY_MS*2**(same.attempts-1))-1000)return false
     this.resets.set(account.id,{updatedAt:usage.updatedAt,attempts:(same?.attempts ?? 0)+1,at:now})

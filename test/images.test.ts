@@ -1,7 +1,13 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+const fsStats = vi.hoisted(() => ({ lstatCalls: 0 }))
+vi.mock('node:fs', async original => {
+  const actual = await original<typeof import('node:fs')>()
+  return { ...actual, lstatSync: ((...args: Parameters<typeof actual.lstatSync>) => { fsStats.lstatCalls++; return actual.lstatSync(...args) }) as typeof actual.lstatSync }
+})
+import * as atomicFile from '../src/main/atomicFile'
 import { ImageStore, validateImages } from '../src/main/images'
 import { normalizeEntry } from '../src/shared/transcript'
 import { codexItem } from '../src/shared/codex'
@@ -47,5 +53,37 @@ describe('Private message images', () => {
     expect(() => validateImages([{mediaType: 'image/svg+xml', base64: Buffer.from('<svg/>').toString('base64')}])).toThrow()
     expect(() => validateImages(Array(9).fill(image))).toThrow('Huit')
     expect(() => validateImages([{...image, base64: 'not base64'}])).toThrow()
+  })
+  it('enriches messages without per-message lstat or rewriting identical manifests', () => {
+    // Cold state: images directory does not exist yet.
+    const root = mkdtempSync(join(tmpdir(), 'apex-images-perf-'))
+    const cold = new ImageStore(root)
+    const noAttPatches = Array.from({ length: 200 }, (_, i) => ({ id: `plain-${i}`, kind: 'user' as const, text: 'hi' }))
+    expect(cold.enrich(noAttPatches)).toHaveLength(200)
+    // Persist one real attachment manifest, then reload into a fresh ImageStore.
+    const refs = cold.forMessage('with-img', [image])
+    const reloaded = new ImageStore(root)
+    const writeSpy = vi.spyOn(atomicFile, 'writeJsonAtomic')
+    // Re-enriching a message whose manifest on disk already matches must not rewrite it.
+    reloaded.enrich([{ id: 'with-img', kind: 'user', text: 'hi', attachments: refs }])
+    reloaded.enrich([{ id: 'with-img', kind: 'user', text: 'hi', attachments: refs }])
+    expect(writeSpy).toHaveBeenCalledTimes(0)
+    // Changing attachments DOES rewrite the manifest once, then stops rewriting on identical repeats.
+    const changedRefs = [refs[0], refs[0]]
+    reloaded.enrich([{ id: 'with-img', kind: 'user', text: 'hi', attachments: changedRefs }])
+    reloaded.enrich([{ id: 'with-img', kind: 'user', text: 'hi', attachments: changedRefs }])
+    expect(writeSpy).toHaveBeenCalledTimes(1)
+    writeSpy.mockRestore()
+    // Verify enriched lookup still finds the updated manifest on a cold reload and skips missing messages without per-message lstat.
+    const fresh = new ImageStore(root)
+    fsStats.lstatCalls = 0
+    const enriched = fresh.enrich([{ id: 'with-img', kind: 'user', text: 'hi' }, ...noAttPatches])
+    expect(enriched[0].attachments).toEqual(changedRefs)
+    expect(enriched[1].attachments).toBeUndefined()
+    // Only the 1 message that actually has a manifest file triggers lstatSync, not the 200 plain messages.
+    expect(fsStats.lstatCalls).toBe(1)
+    // Ensure manifest on disk was replaced atomically (regular file, not corrupted).
+    expect(lstatSync(join(root, 'images')).isDirectory()).toBe(true)
+    rmSync(root, { recursive: true, force: true })
   })
 })

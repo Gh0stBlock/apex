@@ -1,9 +1,10 @@
-import {appendFileSync,mkdtempSync,writeFileSync} from 'node:fs'
+import {appendFileSync,existsSync,mkdtempSync,readFileSync,symlinkSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {describe,expect,it,vi} from 'vitest'
 import {COORDINATION_INSTRUCTIONS,PullRequestCreationTracker,canGroupConversation,coordinatedPullRequests,coordinationDescendants,coordinationLinks,coordinationTree,isPullRequestCreate,transcriptPullRequestCreations} from '../src/shared/coordination'
 import {PullRequestOrigins} from '../src/main/pullRequestOrigins'
+import {GroupPullRequestLinks} from '../src/main/groupPullRequestLinks'
 import {Coordination} from '../src/main/coordination'
 import {Store} from '../src/main/store'
 import {BROWSER_TOOLS} from '../src/main/browserMcp'
@@ -112,6 +113,7 @@ describe('Local PR origin index',()=>{
     expect(await origins.refresh()).toBe(true)
     expect(origins.owner(pr(256))).toBe('worker')
     expect(changed).toHaveBeenCalledTimes(1)
+    origins.flush()
     const reloaded=new PullRequestOrigins({dir,transcripts})
     expect(reloaded.owner(pr(256)+'/files')).toBe('worker')
     expect(await reloaded.refresh()).toBe(false)
@@ -132,6 +134,51 @@ describe('Local PR origin index',()=>{
     const origins=new PullRequestOrigins({dir,transcripts:()=>[],changed,now:()=>5})
     origins.observe('cx:codex:thread',[{id:'cmd',kind:'tool',name:'Bash',input:{command:'gh pr create --fill'},result:pr(12),done:true}])
     expect(origins.owner(pr(12))).toBe('cx:codex:thread');expect(changed).toHaveBeenCalledTimes(1)
+  })
+  it('writes pull-request-origins and group-pull-requests atomically without following planted .tmp symlinks',()=>{
+    const dir=mkdtempSync(join(tmpdir(),'apex-pr-atomic-')),canaryA=join(dir,'canary-a.txt'),canaryB=join(dir,'canary-b.txt')
+    writeFileSync(canaryA,'untouched');writeFileSync(canaryB,'untouched')
+    symlinkSync(canaryA,join(dir,'pull-request-origins.json.tmp'))
+    symlinkSync(canaryB,join(dir,'group-pull-requests.json.tmp'))
+    // Cold state: nothing saved yet.
+    const links=new GroupPullRequestLinks(dir)
+    expect(links.get('org')).toEqual([])
+    links.remember('org',pr(99))
+    const origins=new PullRequestOrigins({dir,transcripts:()=>[],now:()=>5})
+    origins.observe('worker',[{id:'cmd',kind:'tool',name:'Bash',input:{command:'gh pr create --fill'},result:pr(99),done:true}])
+    ;(origins as {flush?:()=>void}).flush?.()
+    expect(readFileSync(canaryA,'utf8')).toBe('untouched')
+    expect(readFileSync(canaryB,'utf8')).toBe('untouched')
+    expect(new GroupPullRequestLinks(dir).get('org')).toEqual([pr(99).toLowerCase()])
+    expect(new PullRequestOrigins({dir,transcripts:()=>[]}).owner(pr(99))).toBe('worker')
+  })
+  it('saves pull-request-origins.json at most once per 5 minutes and on quit',async()=>{
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']})
+    try {
+      const dir=mkdtempSync(join(tmpdir(),'apex-origins-debounce-')),path=join(dir,'worker.jsonl'),file=join(dir,'pull-request-origins.json')
+      writeFileSync(path,line({type:'user',message:{content:'Start'}}))
+      const origins=new PullRequestOrigins({dir,transcripts:()=>[{id:'worker',path}],now:()=>10})
+      // Cold state: nothing on disk yet.
+      expect(existsSync(file)).toBe(false)
+      await origins.refresh()
+      // Transcript grew: dirty, but NOT written immediately.
+      expect(existsSync(file)).toBe(false)
+      vi.advanceTimersByTime(5*60_000-1)
+      appendFileSync(path,line(createUse('t1'))+line(createResult('t1',pr(300))))
+      await origins.refresh()
+      expect(existsSync(file)).toBe(false)
+      vi.advanceTimersByTime(1)
+      await (origins as {saveAsync?:()=>Promise<void>}).saveAsync?.()
+      expect(existsSync(file)).toBe(true)
+      expect(new PullRequestOrigins({dir,transcripts:()=>[]}).owner(pr(300))).toBe('worker')
+      // Change after save waits for quit flush.
+      origins.observe('worker',[{id:'c2',kind:'tool',name:'Bash',input:{command:'gh pr create'},result:pr(301),done:true}])
+      expect(new PullRequestOrigins({dir,transcripts:()=>[]}).owner(pr(301))).toBeUndefined()
+      ;(origins as {flush:()=>void}).flush()
+      expect(new PullRequestOrigins({dir,transcripts:()=>[]}).owner(pr(301))).toBe('worker')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

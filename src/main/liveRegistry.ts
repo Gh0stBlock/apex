@@ -28,6 +28,17 @@ function processList(): Promise<Map<number, string>> {
   })
 }
 
+function pidAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // Only ESRCH proves the process is gone; EPERM or any unexpected error stays fail-closed.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
 let cache: { at: number; ownKey: string; value: Map<string, Holder> } | null = null
 
 export async function foreignHolders(ownPids: Set<number>, maxAgeMs = 3000): Promise<Map<string, Holder>> {
@@ -41,11 +52,14 @@ export async function foreignHolders(ownPids: Set<number>, maxAgeMs = 3000): Pro
   } catch (error) {
     if((error as NodeJS.ErrnoException).code!=='ENOENT')throw new Error('Les sessions natives ne peuvent pas être vérifiées. Aucun message envoyé.')
   }
-  if (names.length) {
+  const foreignNames = names.filter((n) => {
+    const pid = Number(n.slice(0, -5))
+    return !ownPids.has(pid) && pidAlive(pid)
+  })
+  if (foreignNames.length) {
     const procs = await processList()
-    for (const n of names) {
+    for (const n of foreignNames) {
       const pid = Number(n.slice(0, -5))
-      if (ownPids.has(pid)) continue
       const comm = procs.get(pid)
       if (!comm || !/claude/i.test(comm)) continue
       try {

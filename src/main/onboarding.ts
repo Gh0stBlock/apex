@@ -1,6 +1,6 @@
 import {execFile} from 'node:child_process'
-import {existsSync,lstatSync,statSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs'
-import {join,isAbsolute} from 'node:path'
+import {existsSync,lstatSync,statSync,mkdirSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {dirname,join,isAbsolute} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {accountSetupIdentity,formatToolName,isInternalMcpServer,setupAccountReady,type AccountLocalTools,type AccountSetupCheck,type CloudSelectionState,type SetupSnapshot} from '../shared/onboarding'
 import {providerOf,PERMISSION_MODES,type Account,type PermissionMode} from '../shared/types'
@@ -11,9 +11,11 @@ import {childEnv,claudeBin,codexBin,HOME,cliGlobalConfigPath,refreshBinaryDiscov
 import type {ManagedRuntimes} from './managedRuntimes'
 import {accountMode} from '../shared/accountModels'
 import {antigravityProfile} from './antigravityProfiles'
+import {writeFileAtomic,writeJsonAtomic} from './atomicFile'
 
 const quote=(value:string)=>`'${value.replace(/'/g,`'\\''`)}'`
 const MAX_MCP_CONFIG_BYTES=512*1024
+const PICKER='choose-cloud.command'
 
 function readSmallText(path:string):string|null {
   try {
@@ -148,18 +150,20 @@ export class Onboarding {
     const identity=accountSetupIdentity(account),bin=this.deps.binaries?(await this.deps.binaries()).claude:await claudeBin()
     if(!bin)throw new Error('Installe le client officiel Claude Code avant de choisir le cloud.')
     const root=join(this.deps.store.dir,'cloud-setup'),view=join(root,id)
-    mkdirSync(view,{recursive:true,mode:0o700})
-    if(lstatSync(view).isSymbolicLink())throw new Error('Dossier du sélecteur invalide.')
+    for(const path of [root,view]) {
+      mkdirSync(path,{recursive:true,mode:0o700})
+      if(lstatSync(path).isSymbolicLink())throw new Error('Dossier du sélecteur invalide.')
+    }
     // .claude.json contains public OAuth account metadata, not the provider's credential store.
     const native=JSON.parse(readFileSync(account.configDir?join(account.configDir,'.claude.json'):cliGlobalConfigPath(),'utf8'))
-    writeFileSync(join(view,'.claude.json'),JSON.stringify({oauthAccount:native.oauthAccount,hasCompletedOnboarding:true}),{mode:0o600})
+    writeJsonAtomic(join(view,'.claude.json'),{oauthAccount:native.oauthAccount,hasCompletedOnboarding:true})
     const env={...await childEnv(account.configDir),CLAUDE_CONFIG_DIR:view,CLAUDE_SECURESTORAGE_CONFIG_DIR:account.configDir ?? ''}
     await this.verifyView(bin,env,account)
     if(this.disposed)throw new Error('La configuration est fermée.')
-    const script=join(view,'choose-cloud.command'),settings=join(view,'settings.json')
+    const script=join(view,PICKER),settings=join(view,'settings.json')
     const done=join(view,`selected-${randomUUID()}.done`)
     const started=Date.now()
-    writeFileSync(script,['#!/bin/zsh','unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDECODE',
+    writeFileAtomic(script,['#!/bin/zsh','unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_CODE_OAUTH_REFRESH_TOKEN CLAUDECODE',
       `export CLAUDE_CONFIG_DIR=${quote(view)}`,`export CLAUDE_SECURESTORAGE_CONFIG_DIR=${quote(account.configDir ?? '')}`,`cd ${quote(view)}`,
       `echo ${quote(`Apex cloud : ${account.email} (${account.orgName ?? account.orgId})`)}`,
       'echo "Choisis un environnement dans le sélecteur officiel. Apex enregistre ce choix automatiquement."',
@@ -197,7 +201,7 @@ export class Onboarding {
     const timer=this.timers.get(id);if(timer)clearInterval(timer);this.timers.delete(id)
     this.selections.set(id,{accountId:id,...result})
     const done=this.doneFiles.get(id)
-    if(done){try {writeFileSync(done,'',{flag:'wx',mode:0o600})}catch { /* The owned picker can still be closed from Terminal. */ };this.doneFiles.delete(id)}
+    if(done){try {writeFileSync(done,'',{flag:'wx',mode:0o600});rmSync(join(dirname(done),PICKER),{force:true})}catch { /* The owned picker can still be closed from Terminal. */ };this.doneFiles.delete(id)}
   }
   cancelCloud(id:string):void {if(this.selections.get(id)?.state==='selecting')this.finish(id,{state:'cancelled'})}
   complete(cwd:string,mode?:PermissionMode,accountId?:string):void {

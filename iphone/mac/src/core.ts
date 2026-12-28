@@ -96,7 +96,7 @@ export interface CoreOptions {
   changed?(): void
   closeNode?(nodeId: string): void
   observer?: RemoteObserver
-  stt?(audio: Buffer, contentType: string, lang: 'fr' | 'en' | 'auto'): Promise<string>
+  stt?(audio: Buffer, contentType: string, lang: 'fr' | 'en' | 'auto', signal?: AbortSignal): Promise<string>
   push?: PushPort
 }
 
@@ -166,12 +166,14 @@ export class RemoteObserver {
     this.hub = new Hub({
       home: apex.home, rule,
       accounts: () => apex.accounts(), prefs: () => apex.prefs(), summaries: () => apex.summaries(),
+      hasConversation: (id) => (apex.listed ? !!apex.listed(id) : undefined),
       presentOn: (d) => this.presence(d),
       wallet: () => apex.wallet?.() ?? null,
       projects: () => apex.projects?.() ?? [],
       defaultFolder: () => apex.defaultFolder?.() ?? null,
       handleFor: (c, itemId) => (this.handleFor ? this.handleFor(c, itemId) : ''),
-      agentChat: () => apex.agentChatState?.() ?? null
+      agentChat: () => apex.agentChatState?.() ?? null,
+      now: () => clock.mono()
     })
     this.approvals = new Approvals({
       mono: () => clock.mono(),
@@ -225,6 +227,7 @@ export class RemoteCore {
   private imagesSeen = new Map<string, true>()
   private logQueue: Promise<void> = Promise.resolve()
   private sttRunning = 0
+  private sttActive = new Map<AbortController, string>()
   private media: ConversationMedia
   private mediaRunning = 0
   private lastSignatureAlert = -Infinity
@@ -283,6 +286,8 @@ export class RemoteCore {
     this.pairing.end()
     this.admissions.clear()
     this.media.clear()
+    for (const ac of this.sttActive.keys()) ac.abort()
+    this.sttActive.clear()
   }
 
   /** The core is being dropped (access off, reset): the observer keeps running without it. */
@@ -306,32 +311,59 @@ export class RemoteCore {
   }
 
   devices() {
-    return this.registry.list().map((d) => ({ id: d.id, name: d.name, nodeId: d.nodeId, pairedAt: d.pairedAt, lastSeenAt: d.lastSeenAt ?? null }))
+    return this.registry.list(true).map((d) => ({ id: d.id, name: d.name, nodeId: d.nodeId, pairedAt: d.pairedAt, lastSeenAt: d.lastSeenAt ?? null }))
   }
 
   revoke(deviceId: string): void {
-    const d = this.registry.get(deviceId)
-    if (!this.registry.revoke(deviceId)) return
-    this.endDevice(deviceId, d?.record.nodeId)
-    this.audit({ device: deviceId, route: 'mac', result: 'revoked', address: '-' })
-    this.o.changed?.()
+    const target = this.registry.get(deviceId)?.record ?? this.registry.unsavedRevocation(deviceId)
+    let saveErr: unknown
+    let revoked = false
+    try {
+      revoked = this.registry.revoke(deviceId)
+    } catch (e) {
+      saveErr = e
+    }
+    if (!revoked && !target) return
+    const pushErr = this.endDevice(deviceId, target?.nodeId)
+    if (!saveErr) {
+      this.audit({ device: deviceId, route: 'mac', result: 'revoked', address: '-' })
+      this.o.changed?.()
+    }
+    if (saveErr) throw saveErr
+    if (pushErr) throw pushErr
   }
 
   revokeAll(): void {
-    const all = this.registry.list()
-    this.registry.revokeAll()
-    for (const d of all) this.endDevice(d.id, d.nodeId)
-    this.audit({ route: 'mac', result: 'revoked-all', address: '-' })
-    this.o.changed?.()
+    const all = this.registry.list(true)
+    let saveErr: unknown
+    try {
+      this.registry.revokeAll()
+    } catch (e) {
+      saveErr = e
+    }
+    let pushErr: unknown
+    for (const d of all) pushErr ??= this.endDevice(d.id, d.nodeId)
+    if (!saveErr) {
+      this.audit({ route: 'mac', result: 'revoked-all', address: '-' })
+      this.o.changed?.()
+    }
+    if (saveErr) throw saveErr
+    if (pushErr) throw pushErr
   }
 
-  private endDevice(deviceId: string, nodeId?: string): void {
+  private endDevice(deviceId: string, nodeId?: string): unknown {
     this.media.endDevice(deviceId)
     this.leases.endDevice(deviceId)
+    for (const [ac, dev] of this.sttActive) if (dev === deviceId) ac.abort()
     for (const [k, v] of this.admissions) if (v.device.record.id === deviceId) this.admissions.delete(k)
     this.hub.closeDevice(deviceId)
-    this.o.push?.unregister(deviceId)
     if (nodeId) this.o.closeNode?.(nodeId)
+    try {
+      this.o.push?.unregister(deviceId)
+      return undefined
+    } catch (e) {
+      return e
+    }
   }
 
   private onEpochRotate(reason: string): void {
@@ -412,7 +444,7 @@ export class RemoteCore {
 
   // ---- requests ----
 
-  async handle(req: WireRequest): Promise<WireResponse> {
+  async handle(req: WireRequest, signal?: AbortSignal): Promise<WireResponse> {
     if (!this.enabled) return err(503, 'off')
     try {
       const pre = this.preChecks(req)
@@ -436,7 +468,7 @@ export class RemoteCore {
       const ctx = this.authorize(req, target)
       if ('status' in ctx) return ctx
       this.registry.touch(ctx.deviceId)
-      const result = await this.route(ctx)
+      const result = await this.route(ctx, signal)
       const shouldAudit = (result.status >= 400 && result.status !== 409) || (req.method === 'POST' && a !== 'diag' && !(a === 'call' && b === 'setActive'))
       if (shouldAudit) this.audit({ device: ctx.deviceId, route: target.segments.slice(0, 2).join('/'), result: String(result.status), address: req.address })
       return result
@@ -480,7 +512,7 @@ export class RemoteCore {
     }
   }
 
-  private async route(ctx: Ctx): Promise<WireResponse> {
+  private async route(ctx: Ctx, signal?: AbortSignal): Promise<WireResponse> {
     const { req, target } = ctx
     const [a, b, c, d, e] = target.segments
     const n = target.segments.length
@@ -511,14 +543,14 @@ export class RemoteCore {
     if (target.query.size && a !== 'stt') return err(400, 'bad_request')
     if (a === 'lease' && n === 1) return this.lease(ctx)
     if (a === 'call' && n === 2) return this.call(ctx, b)
-    if (a === 'stt' && n === 1) return this.stt(ctx)
+    if (a === 'stt' && n === 1) return this.stt(ctx, signal)
     if (a === 'push' && n === 2 && (b === 'register' || b === 'seen')) return this.pushRoute(ctx, b)
     if (a === 'diag' && n === 1) return this.diag(ctx)
     return err(404, 'not_found')
   }
 
   private bootstrapRoute(q: Map<string, string>): WireResponse {
-    const full = () => json(200, { v: PROTOCOL_VERSION, epoch: this.epoch.value, ...this.hub.bootstrap(), capabilities: this.capabilities() })
+    const full = (): WireResponse => ({ status: 200, body: this.hub.bootstrapJson(PROTOCOL_VERSION, this.epoch.value, this.capabilities()) })
     if (!q.size) return full()
     if ([...q.keys()].sort().join(',') !== 'epoch,since') return err(400, 'bad_request')
     const since = parseUInt(q.get('since'), 15), epochText = q.get('epoch') ?? ''
@@ -622,6 +654,7 @@ export class RemoteCore {
   }
 
   private summary(id: string): SessionSummary | undefined {
+    if (this.o.apex.listed) return this.o.apex.listed(id)
     const list = this.o.apex.summaries()
     if (list !== this.summaryCacheRef) {
       this.summaryCacheRef = list
@@ -922,7 +955,7 @@ export class RemoteCore {
 
   // ---- reads ----
 
-  /** Loads of one conversation are shared; `seq` is the hub sequence when the shared load began. */
+  /** Loads of one conversation are shared; `seq` is the hub's when the shared load began. */
   private async snapshot(id: string): Promise<Snapshot & { raw: ConversationSnapshot; seq: number }> {
     const running = this.loading.get(id)
     if (running) return running
@@ -985,7 +1018,7 @@ export class RemoteCore {
       return json(200, { items: this.projectPage(id, snap.items.slice(start, cur.end)), cursor: start > 0 ? this.cursorFor(snap.id, start) : null })
     }
     const approvalsFor = () => this.approvals.snapshot(id, (rid) => this.o.apex.pendingRequest(id, rid)).map(projectApproval)
-    if (ifSeq !== null && ifSeq <= this.hub.seq && ifSeq >= this.hub.convSeqOf(id)) {
+    if (ifSeq !== null && this.hub.isConvUnchanged(id, ifSeq)) {
       return json(200, { unchanged: true, seq: this.hub.seq, status: sum.status, draft: this.hub.draftOf(id), approvals: approvalsFor(), limit: projectLimit(this.hub.limitOf(id), this.hub.redactor) })
     }
     const snap = await this.snapshot(id), raw = snap.raw
@@ -1122,7 +1155,8 @@ export class RemoteCore {
 
   // ---- dictation, push, diagnostics ----
 
-  private async stt(ctx: Ctx): Promise<WireResponse> {
+  private async stt(ctx: Ctx, signal?: AbortSignal): Promise<WireResponse> {
+    if (signal?.aborted) return err(499, 'cancelled')
     const q = ctx.target.query, lang = q.get('lang') ?? 'fr'
     if (q.size > 1 || (q.size === 1 && !q.has('lang')) || !['fr', 'en', 'auto'].includes(lang)) return err(400, 'bad_request')
     const type = singleHeaders(ctx.req.rawHeaders, ['content-type'])?.get('content-type') ?? ''
@@ -1130,9 +1164,20 @@ export class RemoteCore {
     if (!this.o.stt) return err(503, 'unavailable')
     if (this.sttRunning >= 2) return err(429, 'busy')
     this.sttRunning++
-    try { return json(200, { text: await this.o.stt(ctx.req.body, type, lang as 'fr' | 'en' | 'auto') }) }
-    catch (error) { return (error as Error)?.message === 'unavailable' ? err(503, 'unavailable') : err(500, 'stt_failed') }
-    finally { this.sttRunning-- }
+    const ac = new AbortController()
+    const onAbort = () => ac.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    this.sttActive.set(ac, ctx.deviceId)
+    try { return json(200, { text: await this.o.stt(ctx.req.body, type, lang as 'fr' | 'en' | 'auto', ac.signal) }) }
+    catch (error) {
+      if (ac.signal.aborted) return err(499, 'cancelled')
+      return (error as Error)?.message === 'unavailable' ? err(503, 'unavailable') : err(500, 'stt_failed')
+    }
+    finally {
+      signal?.removeEventListener('abort', onAbort)
+      this.sttActive.delete(ac)
+      this.sttRunning--
+    }
   }
 
   private pushRoute(ctx: Ctx, which: 'register' | 'seen'): WireResponse {

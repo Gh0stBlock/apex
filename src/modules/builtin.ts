@@ -9,6 +9,7 @@ const REGISTRY_FIELDS: Record<string, Pick<ApexModuleManifest, 'category' | 'exp
   testWallet: { category: 'developer', slots: ['sidebarTools', 'settingsBody'] },
   jarvis: { category: 'voice', experimental: true, slots: ['topBanner', 'conversationHeader', 'settingsBody'] },
   design: { category: 'experimental', slots: ['conversationHeader', 'globalOverlay', 'windowRoute', 'settingsBody'] },
+  loadManager: { category: 'developer', slots: ['settingsBody'] },
   apexChats: { category: 'developer', slots: ['sidebarHeader', 'settingsBody'] }
 }
 

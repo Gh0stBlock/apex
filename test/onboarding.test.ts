@@ -1,4 +1,4 @@
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,utimesSync,existsSync,statSync} from 'node:fs'
+import {lstatSync,mkdirSync,mkdtempSync,readdirSync,readFileSync,rmSync,symlinkSync,writeFileSync,utimesSync,existsSync,statSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,describe,expect,it,vi} from 'vitest'
@@ -81,6 +81,7 @@ describe('Guided setup',()=>{
     expect(t.accounts.update).toHaveBeenCalledWith(t.account.id,{cloudEnvId:'env_fixtureCloud123'})
     expect((await t.service.snapshot()).selections[0]).toMatchObject({state:'selected',environmentId:'env_fixtureCloud123'})
     expect(readFileSync(join(t.account.configDir!,'.claude.json'),'utf8')).not.toContain('env_fixtureCloud123')
+    expect(existsSync(script)).toBe(false)
     t.service.dispose();t.store.flush()
   })
   it('refuses a selector result if the account identity changes before selection is saved',async()=>{
@@ -108,6 +109,20 @@ describe('Guided setup',()=>{
     await vi.advanceTimersByTimeAsync(2000)
     expect(t.accounts.update).not.toHaveBeenCalled()
     expect((await t.service.snapshot()).selections[0].state).toBe('cancelled')
+    expect(existsSync(t.openTerminal.mock.calls[0][0])).toBe(false)
+    t.service.dispose();t.store.flush()
+  })
+  it('never writes the selector files through a link, and leaves no script when Terminal cannot open',async()=>{
+    const t=setup(),root=join(t.dir,'cloud-setup'),view=join(root,t.account.id),mine=join(t.dir,'mine'),outside=join(t.dir,'outside')
+    mkdirSync(view,{recursive:true});writeFileSync(mine,'my own file')
+    for(const name of ['.claude.json','choose-cloud.command'])symlinkSync(mine,join(view,name))
+    t.openTerminal.mockRejectedValueOnce(Error('no Terminal'))
+    await expect(t.service.selectCloud(t.account.id)).rejects.toThrow('no Terminal')
+    expect(readFileSync(mine,'utf8')).toBe('my own file');expect(lstatSync(join(view,'.claude.json')).isSymbolicLink()).toBe(false)
+    expect(JSON.parse(readFileSync(join(view,'.claude.json'),'utf8')).hasCompletedOnboarding).toBe(true)
+    expect(existsSync(join(view,'choose-cloud.command'))).toBe(false)
+    rmSync(root,{recursive:true});mkdirSync(outside);symlinkSync(outside,root)
+    await expect(t.service.selectCloud(t.account.id)).rejects.toThrow('invalide');expect(readdirSync(outside)).toEqual([])
     t.service.dispose();t.store.flush()
   })
   it('offers a dedicated workspace without creating it until setup finishes, then remembers the chosen account',async()=>{

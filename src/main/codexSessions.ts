@@ -97,6 +97,9 @@ export class CodexSessions {
   /** Per account: when its last listing started and when its last complete one did. */
   private listings = new Map<string, { startedAt: number; fullAt: number }>()
   private runtimes = new Map<string, Runtime>()
+  private threadIndex = new Map<string, string>()
+  private threadById = new Map<string, string>()
+  private threadIndexRev = -1
   /** Token deltas coalesced like Claude's; any other event of the conversation sends the pending draft first. */
   private drafts = new DraftThrottle((id, draft) => this.deps.emit({ type: 'session', sessionId: id, event: draft }))
   private scanning: Promise<boolean> | null = null
@@ -120,6 +123,7 @@ export class CodexSessions {
         this.status(sid, 'idle')
         if (busy && !this.closing) this.items(sid, [{ id: randomUUID(), kind: 'notice', tone: 'error', text: 'Le moteur Codex s’est arrêté. L’historique reste disponible.' }])
       }
+      this.pruneIdleRuntimes()
     }
     for(const [id,record] of Object.entries(deps.store.state.sessions))if(!record.deleted && record.provider==='codex' && record.accountId && deps.store.account(record.accountId) && record.outgoingMessages?.length)this.rt(id)
   }
@@ -131,10 +135,27 @@ export class CodexSessions {
   }
 
   owns(id: string): boolean { return this.deps.store.session(id).provider === 'codex' || this.threads.has(id) }
+  private syncThreadIndex(): void {
+    const rev = this.deps.store.revision
+    if (rev === this.threadIndexRev) return
+    this.threadIndex.clear()
+    this.threadById.clear()
+    for (const [id, rec] of Object.entries(this.deps.store.state.sessions)) {
+      if (rec.provider === 'codex' && rec.threadId) {
+        if (!this.threadById.has(rec.threadId)) this.threadById.set(rec.threadId, id)
+        if (rec.accountId) {
+          const key = `${rec.accountId}\0${rec.threadId}`
+          if (!this.threadIndex.has(key)) this.threadIndex.set(key, id)
+        }
+      }
+    }
+    this.threadIndexRev = rev
+  }
+
   /** The conversation shown for a thread, whatever its account. */
   conversationOf(threadId: string): string | undefined {
-    for (const [id, rec] of Object.entries(this.deps.store.state.sessions)) if (rec.provider === 'codex' && rec.threadId === threadId) return id
-    return undefined
+    this.syncThreadIndex()
+    return this.threadById.get(threadId)
   }
   nativeThreadId(id: string): string | undefined { return this.metadata(id).threadId }
 
@@ -153,8 +174,48 @@ export class CodexSessions {
       this.runtimes.set(id, r)
       const recovered=this.deps.store.session(id).outgoingMessages ?? []
       if(recovered.length){r.items=recovered.map(item=>({...item,delivery:'unconfirmed'}));r.index=buildIndex(r.items)}
+    } else {
+      // Refresh LRU position on active access.
+      this.runtimes.delete(id)
+      this.runtimes.set(id, r)
     }
     return r
+  }
+
+  private canEvictRuntime(id: string, r: Runtime): boolean {
+    if (
+      r.status !== 'idle'
+      || r.sending
+      || r.turnId
+      || r.pending.size
+      || r.draft
+      || r.thinking
+      || this.drafts.has(id)
+      || r.limit
+      || r.historyLoading
+      || r.idleWaiters?.size
+    ) return false
+    const rec = this.deps.store.session(id)
+    if (rec.outgoingMessages?.length) return false
+    if (r.items.some(item => item.kind === 'user' && (item.delivery === 'unconfirmed' || item.delivery === 'queued'))) return false
+    if (r.items.length > 0 && !(rec.threadId ?? this.threads.get(id)?.thread?.id)) return false
+    return true
+  }
+
+  /** Drops finished idle runtimes beyond `maxIdle` (oldest first); reopening re-reads native history. */
+  private pruneIdleRuntimes(maxIdle = 12): void {
+    const idle: [string, Runtime][] = []
+    for (const [id, r] of this.runtimes) if (this.canEvictRuntime(id, r)) idle.push([id, r])
+    const excess = idle.length - maxIdle
+    for (let i = 0; i < excess; i++) {
+      const [id, r] = idle[i]
+      r.items = []
+      r.index.clear()
+      r.hydrated = false
+      r.visiblePrompts.clear()
+      r.itemVersions?.clear()
+      this.runtimes.delete(id)
+    }
   }
 
   private ev(id: string, event: SessionEvent): void { this.drafts.flush(id);this.deps.emit({ type: 'session', sessionId: id, event }) }
@@ -183,7 +244,9 @@ export class CodexSessions {
   }
 
   private idFor(accountId: string, threadId: string): string | undefined {
-    for (const [id, rec] of Object.entries(this.deps.store.state.sessions)) if (rec.provider === 'codex' && rec.accountId === accountId && rec.threadId === threadId) return id
+    this.syncThreadIndex()
+    const mapped = this.threadIndex.get(`${accountId}\0${threadId}`)
+    if (mapped) return mapped
     const id = `cx:${accountId}:${threadId}`
     return this.threads.has(id) ? id : undefined
   }
@@ -377,7 +440,9 @@ export class CodexSessions {
       return plan?[item,plan]:[item]
     })
     const hiddenBefore=Math.max(0,items.length-limit)
-    return { id, items: items.slice(-limit), hiddenBefore,status:r.status,draft:r.draft,thinking:r.thinking,eventSequence:this.deps.eventSequence?.(id),history:{limit,hasMore:(hiddenBefore>0 && limit<MAX_HISTORY_ITEMS) || (!!r.historyCursor && r.items.length<MAX_HISTORY_ITEMS),cursor:r.historyCursor ?? undefined,limited:!!r.historyTruncated || (items.length>=MAX_HISTORY_ITEMS && limit>=MAX_HISTORY_ITEMS)}, pending: [...r.pending.values()].map((p) => p.card), limit: r.limit }
+    const snap: ConversationSnapshot = { id, items: items.slice(-limit), hiddenBefore,status:r.status,draft:r.draft,thinking:r.thinking,eventSequence:this.deps.eventSequence?.(id),history:{limit,hasMore:(hiddenBefore>0 && limit<MAX_HISTORY_ITEMS) || (!!r.historyCursor && r.items.length<MAX_HISTORY_ITEMS),cursor:r.historyCursor ?? undefined,limited:!!r.historyTruncated || (items.length>=MAX_HISTORY_ITEMS && limit>=MAX_HISTORY_ITEMS)}, pending: [...r.pending.values()].map((p) => p.card), limit: r.limit }
+    this.pruneIdleRuntimes()
+    return snap
   }
 
   async startSession(input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],valid?:()=>boolean,messageId?:string): Promise<string> {
@@ -424,7 +489,7 @@ export class CodexSessions {
     if((r.status==='running' || r.status==='waiting') && r.turnId && !r.manuallyInterrupted && !r.cancelStart)return this.steer(id,r,text,images,valid,files,messageId)
     if (r.sending || r.status === 'starting' || r.status === 'running' || r.status === 'waiting') throw new Error('Attends la fin de la réponse Codex, ou arrête-la avant d’envoyer un nouveau message.')
     r.sending = true
-    const task=this.startTurn(id,r,text,images,valid,files,messageId).finally(()=>{r.sending=false})
+    const task=this.startTurn(id,r,text,images,valid,files,messageId).finally(()=>{r.sending=false;this.pruneIdleRuntimes()})
     r.sendTask=task
     return task
   }
@@ -687,6 +752,7 @@ export class CodexSessions {
           : doneText(reply)
         this.deps.notify(id, this.summary(id)?.title ?? 'Codex', body, 'result')
       }
+      this.pruneIdleRuntimes()
     } else if (method === 'serverRequest/resolved') {
       const key = String(p.requestId)
       if (r.pending.delete(key)) this.ev(id, { type: 'permission-cleared', requestId: key })
@@ -801,7 +867,7 @@ export class CodexSessions {
    *  can then resume on the replacement without the old server's exit resetting its starting state. */
   releaseIdleAccount(accountId:string):boolean {
     const runtimes=[...this.runtimes.values()].filter(runtime=>runtime.accountId===accountId)
-    if(runtimes.some(runtime=>runtime.status!=='idle' || runtime.sending))return false
+    if(runtimes.some(runtime=>runtime.status!=='idle' || runtime.sending || runtime.historyLoading))return false
     for(const runtime of runtimes){runtime.loadedOn=null;runtime.latestTokenUsage=undefined}
     return true
   }

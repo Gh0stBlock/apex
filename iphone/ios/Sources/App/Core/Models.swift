@@ -379,7 +379,31 @@ struct ChatItem: Codable, Hashable, Identifiable, Sendable {
     var steps: [PlanStep]?
     var attachments: [ImageRef]?
     var hasMedia: Bool?
+    var delivery: String? = nil
     var h: String?
+
+    enum DeliveryNotice: Equatable, Sendable {
+        case queued
+        case unconfirmed
+
+        var text: String {
+            switch self {
+            case .queued: return L("En attente", "Waiting")
+            case .unconfirmed: return L("Envoi non confirmé : vérifier le fil avant de renvoyer.", "Send unconfirmed: check the thread before resending.")
+            }
+        }
+
+        var allowsCheck: Bool { self == .unconfirmed }
+    }
+
+    var deliveryNotice: DeliveryNotice? {
+        guard kind == "user" else { return nil }
+        switch delivery {
+        case "queued": return .queued
+        case "unconfirmed": return .unconfirmed
+        default: return nil
+        }
+    }
 
     mutating func merge(_ p: ChatItem) {
         kind = p.kind ?? kind; text = p.text ?? text; images = p.images ?? images
@@ -391,7 +415,9 @@ struct ChatItem: Codable, Hashable, Identifiable, Sendable {
             usage = (kind == "usage" && p.wholeTurn != true) ? usage.map { $0.maxed(with: v) } ?? v : v
         }
         wholeTurn = p.wholeTurn ?? wholeTurn; steps = p.steps ?? steps; attachments = p.attachments ?? attachments
-        hasMedia = p.hasMedia ?? hasMedia; tokenUsage = p.tokenUsage ?? tokenUsage; h = p.h ?? h
+        hasMedia = p.hasMedia ?? hasMedia; tokenUsage = p.tokenUsage ?? tokenUsage
+        if let d = p.delivery, delivery != "sent" || d == "sent" { delivery = d }
+        h = p.h ?? h
     }
 }
 
@@ -492,6 +518,9 @@ struct AgentChatAttachment: Codable, Hashable, Identifiable, Sendable {
 struct AgentChatComment: Codable, Hashable, Identifiable, Sendable {
     var id: Int; var author, body: String; var createdAt: Double; var origin: String
     var senderLabel: String?; var unread, ack: Bool?; var attachments: [AgentChatAttachment]?
+
+    var isHuman: Bool { origin == "self-human" || origin == "peer-human" }
+    var isOwnAgent: Bool { origin == "self-agent" }
 }
 struct AgentChatAttention: Codable, Hashable, Identifiable, Sendable {
     var id, topic, summary: String; var sourceSessionId: String?; var createdAt: Double
@@ -536,4 +565,54 @@ enum Modes {
 enum Efforts {
     static var labels: [String: String] { ["low": L("Faible", "Low"), "medium": L("Moyen", "Medium"), "high": L("Élevé", "High"), "xhigh": L("Très élevé", "Very high"), "max": "Max"] }
     static func label(_ v: String?) -> String { labels[v ?? ""] ?? (v ?? "") }
+}
+
+/// Centralizes which remote actions require a biometric (`X-Apex-Sig-Sens`) signature on the Mac.
+enum RemoteCommandPolicy {
+    static func sensitiveReason(method: String, action: String? = nil) -> String? {
+        switch (method, action) {
+        case ("delete", _):
+            return L("Supprimer la conversation", "Delete conversation")
+        case ("agentChat", "askAgent"):
+            return L("Envoyer une consigne à l’agent", "Send an instruction to the agent")
+        case ("agentChat", "reply"):
+            return L("Poster dans Agent Chat", "Post in Agent Chat")
+        default:
+            return nil
+        }
+    }
+}
+
+/// Offline reconnect backoff and connection-pool reset cadence (NWPathMonitor / foreground still wake immediately).
+enum ReconnectBackoff {
+    /// A Mac that wakes up sends the phone nothing, so an open app may not wait much longer than this to see it again.
+    static let maxDelaySeconds: UInt64 = 15
+
+    static func nextDelay(after current: UInt64) -> UInt64 {
+        min(max(1, current) * 2, maxDelaySeconds)
+    }
+
+    static func shouldResetConnections(consecutiveFailures: Int) -> Bool {
+        consecutiveFailures == 1 || (consecutiveFailures > 1 && consecutiveFailures % 4 == 0)
+    }
+}
+
+/// Whether every event of one conversation since its page has reached this iPhone. The Mac leaves the messages of a
+/// conversation nobody watches out of the stream, but not its status: without a page read while the Mac knew it was on
+/// screen, on this very connection, a later status must never pass for proof that the messages before it are here.
+struct LiveCoverage {
+    private var id: String?
+    private var connection: UUID?
+
+    mutating func begin(_ id: String, connection: UUID?) { self.id = connection == nil ? nil : id; self.connection = connection }
+    mutating func end() { id = nil; connection = nil }
+    func covers(_ id: String, connection: UUID?) -> Bool { connection != nil && self.id == id && self.connection == connection }
+}
+
+/// Polling interval for per-conversation funding approvals; nil stops idle polling when SSE events cover it.
+enum FundingPolling {
+    static func nextIntervalNanoseconds(supportsEvents: Bool, hasPending: Bool, isWorking: Bool) -> UInt64? {
+        if supportsEvents { return hasPending ? 20_000_000_000 : nil }
+        return (isWorking || hasPending) ? 4_000_000_000 : 25_000_000_000
+    }
 }

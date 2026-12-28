@@ -1,6 +1,7 @@
 import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
-import {resolve} from 'node:path'
+import {tmpdir} from 'node:os'
+import {join,resolve} from 'node:path'
 import {expect,it} from 'vitest'
 import {ClaudeProcess} from '../src/main/claudeProcess'
 import {childEnv,claudeBin} from '../src/main/env'
@@ -9,7 +10,7 @@ import type {Account} from '../src/shared/types'
 it.skipIf(process.env.APEX_READ_CLAUDE_QUOTAS!=='1')('reads current subscription quota windows through the official native client without a model turn',async()=>{
   const bin=await claudeBin();if(!bin)throw Error('Official Claude client unavailable.')
   const data=JSON.parse(readFileSync(resolve('data/state.json'),'utf8')),accounts=(data.accounts as Account[]).filter(account=>(!account.provider || account.provider==='claude') && account.loggedIn)
-  const root=mkdtempSync(`${process.env.TMPDIR ?? '/tmp/'}apex-quota-read-`),results:any[]=[]
+  const root=mkdtempSync(join(tmpdir(),'apex-quota-read-')),results:any[]=[]
   try{for(const account of accounts){
     const proc=new ClaudeProcess({bin,cwd:root,env:{...await childEnv(account.configDir),BROWSER:'/usr/bin/true'},sessionId:randomUUID(),resume:false,noPersist:true,mode:'plan',settings:{disableAllHooks:true,fastMode:false}})
     try{

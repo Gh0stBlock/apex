@@ -13,7 +13,7 @@ import { Engines } from '../src/main/engines'
 import { Orchestration } from '../src/main/orchestration'
 import { InterruptedWork } from '../src/main/recovery'
 import { RESUME_INTERRUPTED_PROMPT } from '../src/shared/recovery'
-import { ConversationMailbox } from '../src/main/conversationMailbox'
+import { ConversationMailbox, HeldMail } from '../src/main/conversationMailbox'
 import { ConversationJournal } from '../src/main/journal'
 import { Store } from '../src/main/store'
 import { ANTIGRAVITY_ACCOUNT_ID } from '../src/shared/antigravity'
@@ -72,7 +72,7 @@ function fixture(extra: Partial<Pick<ConstructorParameters<typeof Antigravity>[0
       close() { closes++; callbacks.close?.() }
     }
   })
-  const mailbox=new ConversationMailbox(new ConversationJournal(join(root,'mailbox')))
+  const mailbox=new ConversationMailbox(new ConversationJournal(join(root,'mailbox')),journal)
   const deps = { ...extra, store, journal, mailbox, connect, confirmHooks, readUsage, version:'0.5.70', emit:(event:RelaisEvent)=>events.push(event), changed:()=>{},accountsChanged:()=>{} }
   const provider = new Antigravity(deps)
   activeProviders.push(provider)
@@ -539,13 +539,13 @@ describe('Google Antigravity ACP', () => {
     expect(retried.text).toBe(offer.text)
     retried.sent()
     expect(f.provider.toolInboxNotice(id)).toBeUndefined()
-    expect(f.provider.inbox(id).result).toMatchObject({total:1,messages:[{source:'origin',text:'Please check PR 12.'}]})
+    expect(f.mailbox.inbox(id).result).toMatchObject({total:1,messages:[{source:'origin',text:'Please check PR 12.'}]})
     const turns=conversationTurns((await f.provider.snapshot(id)).items,true)
     expect(turns[0].messages).toContainEqual(expect.objectContaining({text:'Please check PR 12.'}))
     await f.finish(id)
     await f.provider.send(id,'Review the messages.',[],[])
     expect(f.requests.at(-1)?.[1].prompt[0].text).toBe('Review the messages.')
-    expect(f.journal.read(id).find(item=>item.id==='inbox:one')).toMatchObject({includedInPrompt:true})
+    expect(f.mailbox.records(id).find(item=>item.id==='inbox:one')).toMatchObject({includedInPrompt:true})
     await f.finish(id)
     await f.provider.send(id,'Continue.',[],[])
     expect(f.requests.at(-1)?.[1].prompt[0].text).toBe('Continue.')
@@ -560,11 +560,10 @@ describe('Google Antigravity ACP', () => {
     for(const state of ['dispatching','submitted','unconfirmed'] as const){
       const key='mail-'+state
       f.provider.receiveMessage(id,key,'origin','Retained note '+state)
-      f.mailbox.deliver(id,key,'origin','Retained note '+state)
       f.mailbox.relay(id,[key],state)
     }
     expect(f.provider.toolInboxNotice(id)).toBeUndefined()
-    expect(f.provider.inbox(id).result.total).toBe(3)
+    expect(f.mailbox.inbox(id).result.total).toBe(3)
     await f.finish(id)
     await f.provider.send(id,'Continue.',[],[])
     expect(f.requests.at(-1)?.[1].prompt[0].text).toBe('Continue.')
@@ -572,19 +571,24 @@ describe('Google Antigravity ACP', () => {
     f.store.flush()
   })
 
-  it('retains idle and interrupted mail without starting a second Google turn',async()=>{
+  it('never repeats a message given in a tool answer after the turn is cancelled, and keeps the one that came later',async()=>{
     const f=fixture()
     await f.provider.login(f.account.id)
     const id=await f.provider.startSession(f.input,'Start',[],[])
     f.provider.receiveMessage(id,'inbox:active','source','Interrupted note')
+    const sent=vi.fn(async(_id:string,_text:string)=>{}),held=new HeldMail({store:f.store,mailbox:f.mailbox,summary:key=>f.provider.summary(key),ready:()=>true,send:sent,failed:()=>{}})
+    held.record(id,'inbox:active')
     f.provider.toolInboxNotice(id)!.sent()
     await f.provider.interrupt(id)
+    await vi.waitFor(()=>expect(f.provider.summary(id)?.status).toBe('idle'))
+    await held.flush(id)
+    expect(sent).not.toHaveBeenCalled();expect(held.has(id)).toBe(false)
     f.provider.receiveMessage(id,'inbox:idle','source','Idle note')
     expect(f.provider.toolInboxNotice(id)).toBeUndefined()
     expect(f.replies).toHaveLength(1)
-    await f.provider.send(id,'Read both.',[],[])
+    await f.provider.send(id,'Read what is new.',[],[])
     const wire=f.requests.at(-1)?.[1].prompt[0].text
-    expect(wire).toContain('Interrupted note')
+    expect(wire).not.toContain('Interrupted note')
     expect(wire).toContain('Idle note')
     await f.finish(id)
     await f.provider.send(id,'Continue.',[],[])
@@ -601,7 +605,7 @@ describe('Google Antigravity ACP', () => {
     f.provider.receiveMessage(id,'inbox:cold','source','Cold note')
     // Evicted from memory: only the file holds the timeline now.
     const cold=new ConversationJournal(join(f.root,'journal'))
-    f.deps.journal=cold
+    f.deps.journal=cold;f.deps.mailbox=new ConversationMailbox(new ConversationJournal(join(f.root,'mailbox')),cold)
     const read=vi.spyOn(cold,'read'),readAsync=vi.spyOn(cold,'readAsync')
     await f.provider.send(id,'Read it.',[],[])
     expect(f.requests.at(-1)?.[1].prompt[0].text).toContain('Cold note')
@@ -616,7 +620,7 @@ describe('Google Antigravity ACP', () => {
     await f.provider.login(f.account.id)
     const id=await f.provider.startSession(f.input,'Read updates',[],[])
     for(let n=1;n<=6;n++)f.provider.receiveMessage(id,'mail-'+n,'origin','Note '+n)
-    const first=f.provider.inbox(id,0)
+    const first=f.mailbox.inbox(id,0)
     expect(first.result.next_offset).toBe(4)
     first.received()
     const next=f.provider.toolInboxNotice(id)!
@@ -624,8 +628,8 @@ describe('Google Antigravity ACP', () => {
     expect(next.text).not.toContain('Note 4')
     next.lost()
     await f.finish(id)
-    expect(f.provider.includedMessage(id,'mail-4')).toBe(true)
-    expect(f.provider.includedMessage(id,'mail-5')).toBe(false)
+    expect(f.mailbox.given(id,'mail-4')).toBe(true)
+    expect(f.mailbox.given(id,'mail-5')).toBe(false)
     await f.provider.send(id,'Review what remains',[],[])
     expect(f.requests.at(-1)?.[1].prompt[0].text).toContain('Note 6')
     expect(f.requests.at(-1)?.[1].prompt[0].text).not.toContain('Note 3')
@@ -655,6 +659,26 @@ describe('Google Antigravity ACP', () => {
     await f.finish(copy)
     expect(f.store.session(copy).handoffContext).toBeUndefined()
     expect((await f.provider.snapshot(id)).items).toHaveLength(2)
+    f.store.flush()
+  })
+
+  it('gives a copied conversation its received messages as context, not again as new mail', async () => {
+    const f = fixture()
+    await f.provider.login(f.account.id)
+    const id = await f.provider.startSession(f.input, 'Original request', [], [])
+    f.provider.receiveMessage(id, 'mail-given', 'origin', 'Given note');f.provider.toolInboxNotice(id)!.sent()
+    f.provider.receiveMessage(id, 'mail-new', 'origin', 'New note')
+    await f.finish(id)
+    const copy = await f.provider.fork(id)
+    await f.provider.send(copy, 'Explore another option', [], [])
+    const wire = f.requests.at(-1)?.[1].prompt[0].text
+    expect(wire.split('Given note')).toHaveLength(2);expect(wire.split('New note')).toHaveLength(2)
+    expect(wire).not.toContain('Quoted incoming Apex messages')
+    await f.finish(copy)
+    // The original still has its new message to read.
+    await f.provider.send(id, 'Continue', [], [])
+    expect(f.requests.at(-1)?.[1].prompt[0].text).toContain('New note')
+    await f.finish(id)
     f.store.flush()
   })
 
@@ -1424,6 +1448,86 @@ describe('Google Antigravity ACP', () => {
     ])
   })
 
+  it('reuses incremental Antigravity background state on appends and matches full analysis across random edits and truncations', () => {
+    // Cold empty list
+    expect(analyzeAntigravityBackground([], 0, 0)).toEqual({ tasks: [], reactiveRunning: false })
+
+    // Incremental reuse: appending steps should not re-parse earlier manage_task(list) JSON steps.
+    const listStep: TranscriptStep = {
+      step_index: 1,
+      type: 'GENERIC',
+      status: 'DONE',
+      content: 'You have 1 background task(s) currently running:\n[{"taskId":"cur/t1","toolName":"run_command","toolSummary":"build","description":"build"}]'
+    }
+    const growing: TranscriptStep[] = [
+      { step_index: 0, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'manage_task', args: { Action: '"list"' } }] },
+      listStep
+    ]
+    const parseSpy = vi.spyOn(JSON, 'parse')
+    try {
+      const first = analyzeAntigravityBackground(growing, 0, 0)
+      expect(first.tasks).toEqual([{ id: 'cur/t1', label: 'build', kind: 'task' }])
+      const parsesAfterFirst = parseSpy.mock.calls.length
+      for (let i = 2; i < 22; i++) {
+        growing.push({ step_index: i, type: 'PLANNER_RESPONSE', status: 'DONE', content: `Step ${i}` })
+        const res = analyzeAntigravityBackground(growing.slice(), 0, 0)
+        expect(res.tasks).toEqual([{ id: 'cur/t1', label: 'build', kind: 'task' }])
+      }
+      expect(parseSpy.mock.calls.length).toBe(parsesAfterFirst)
+    } finally {
+      parseSpy.mockRestore()
+    }
+
+    // Randomized equivalence test: append, truncate (shorter list), in-place mutation, replacement, workerStartStep & readFullStep changes.
+    let seed = 0x51a7c0de
+    const rand = (max: number): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return seed % max
+    }
+    const makeStep = (idx: number): TranscriptStep => {
+      const pick = rand(9)
+      if (pick === 0) return { step_index: idx, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: `2026-12-28T10:00:${String(idx % 60).padStart(2, '0')}Z`, tool_calls: [{ name: 'run_command', args: { CommandLine: `"cmd-${idx}"`, toolSummary: `"sum-${idx}"` } }] }
+      if (pick === 1) return { step_index: idx, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: `2026-12-28T10:00:${String(idx % 60).padStart(2, '0')}Z`, tool_calls: [{ name: 'schedule', args: { DurationSeconds: '60', Prompt: `"p-${idx}"`, TimerCondition: rand(2) ? '"any"' : '"never"', ...(rand(2) ? { CronExpression: '"*/5 * * * *"' } : {}) } }] }
+      if (pick === 2) return { step_index: idx, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'invoke_subagent', args: { Role: `"Worker ${idx}"` } }] }
+      if (pick === 3) return { step_index: idx, type: 'GENERIC', status: 'RUNNING', content: `Tool is running as a background task with task id: cur/t${rand(4)}\nTask Description: ${rand(2) ? 'Timer: 1m' : 'Cmd'} ${idx}` }
+      if (pick === 4) return { step_index: idx, type: 'GENERIC', status: 'DONE', content: `Created the following subagent: {"conversationId":"sub-${rand(3)}"}` }
+      if (pick === 5) return { step_index: idx, type: 'GENERIC', status: 'DONE', content: `Task "cur/t${rand(4)}" cancelled.` }
+      if (pick === 6) return { step_index: idx, type: 'USER_INPUT', status: 'DONE', content: '<USER_REQUEST>\nping\n</USER_REQUEST>' }
+      if (pick === 7) return { step_index: idx, type: 'SYSTEM_MESSAGE', status: 'DONE', content: rand(5) === 0 ? 'All your subagents and background tasks have been stopped' : `sender=cur/t${rand(4)} finished with result: ok` }
+      return { step_index: idx, type: 'PLANNER_RESPONSE', status: rand(3) === 0 ? 'RUNNING' : 'DONE', content: `Reply ${idx}` }
+    }
+
+    const steps: TranscriptStep[] = []
+    for (let i = 0; i < 12; i++) steps.push(makeStep(i))
+    for (let iter = 0; iter < 80; iter++) {
+      const op = rand(5)
+      if (op === 0 || op === 1 || steps.length < 3) {
+        steps.push(makeStep(steps.length ? steps[steps.length - 1].step_index + 1 : 0))
+      } else if (op === 2) {
+        // Shorter list while keeping steps[0]
+        steps.length = Math.max(1, rand(steps.length))
+      } else if (op === 3) {
+        // Replace a step object at an existing index
+        const at = rand(steps.length)
+        steps[at] = makeStep(steps[at].step_index)
+      } else {
+        // Append a manage_task(list) with truncated_fields
+        const nextIdx = steps.length ? steps[steps.length - 1].step_index + 1 : 0
+        steps.push({ step_index: nextIdx, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: [{ name: 'manage_task', args: { Action: '"list"' } }] })
+        steps.push({ step_index: nextIdx + 1, type: 'GENERIC', status: 'DONE', truncated_fields: ['content'], content: 'You have 1 background task(s) currently running:\n[{"taskId":"cur/t0"' })
+      }
+      const wStart = rand(4)
+      const fgEnd = rand(steps.length + 2)
+      const fullVariant = iter % 2 === 0
+        ? 'You have 1 background task(s) currently running:\n[{"taskId":"cur/t0","toolName":"run_command","description":"full-a"}]'
+        : 'No background tasks are currently running'
+      const readFull = (idx: number): TranscriptStep | undefined => ({ step_index: idx, type: 'GENERIC', status: 'DONE', content: fullVariant })
+      const actual = analyzeAntigravityBackground(steps.slice(), wStart, fgEnd, readFull)
+      const fresh = analyzeAntigravityBackground(structuredClone(steps), wStart, fgEnd, readFull)
+      expect(actual).toEqual(fresh)
+    }
+  })
+
   it('prompts for guarded connector tools even in bypassPermissions and reaps stale background workers past TTL', async () => {
     const releaseTools = vi.fn()
     const f = fixture({ releaseTools, idleStopMs: 40, staleBackgroundStopMs: 120 })
@@ -1871,6 +1975,39 @@ describe('Antigravity transcript reader', () => {
     const fullId = await engines.start({ ...f.input, accountRouting: 'auto' }, 'Start at 100%', [])
     expect(pauses.map(pause => [pause.id, pause.reason])).toEqual([[pausedId, 'limit'], [fullId, 'limit']])
     expect(f.requests.filter(([m]) => m === 'session/prompt')).toHaveLength(sentAtLimit)
+    f.store.flush()
+  })
+
+  it('keeps following the global automatic switch after Apex moves a Google conversation to another account', async () => {
+    const f = fixture(), second = f.provider.add({ label: 'Google 2', letter: 'H', color: '#4285F4' }).id, future = Math.ceil(Date.now() / 1000) + 3600
+    await f.provider.login(f.account.id)
+    await f.provider.login(second)
+    const usage = (utilization: number) => ({ status: 'observed' as const, updatedAt: Date.now(), fiveHour: { utilization, resetsAt: future } })
+    const engines = new Engines({
+      store: f.store, journal: f.journal, antigravity: f.provider,
+      accounts: { get: (accountId: string) => f.store.account(accountId), list: () => f.store.state.accounts } as never,
+      codex: { owns: () => false, workingIds: () => [], busyIds: () => [] } as never,
+      claude: { workingIds: () => [], busyIds: () => [] } as never,
+      catalog: {} as never, onReservePause: () => {}, changed: () => {}, emit: () => {}
+    })
+    f.store.patchPrefs({ autoSwitch: true })
+    const id = await engines.start(f.input, 'Start', [])
+    await f.finish(id)
+    expect(f.store.session(id).accountRouting).toBeUndefined()
+    f.store.patchAccount(f.account.id, { usage: usage(.93) })
+    f.store.patchAccount(second, { usage: usage(.1) })
+    await engines.send(id, 'Moves to the second account', [])
+    await f.finish(id)
+    expect(f.store.session(id).accountId).toBe(second)
+    expect(f.store.session(id).accountRouting).toBeUndefined()
+    // It moves back by itself the same way, while an account the user picks stays the one used.
+    f.store.patchAccount(f.account.id, { usage: usage(.1) })
+    f.store.patchAccount(second, { usage: usage(.93) })
+    await engines.send(id, 'Moves back', [])
+    await f.finish(id)
+    expect(f.store.session(id).accountId).toBe(f.account.id)
+    await engines.update(id, { accountId: second }, false, undefined, true)
+    expect(f.store.session(id)).toMatchObject({ accountId: second, accountRouting: 'manual' })
     f.store.flush()
   })
 

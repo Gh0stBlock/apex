@@ -15,16 +15,28 @@ class Gate {
 }
 const gate=new Gate()
 const githubGate=new Gate()
-export async function readDeliveryGit(cwd:string,args:string[]):Promise<string> {
-  return gate.run(async()=>new Promise((resolve,reject)=>execFile('/usr/bin/git',['--no-pager','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','-c','core.attributesFile=/dev/null','-c','diff.external=','-C',cwd,...args],{env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME,LC_ALL:'C',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0'},timeout:12000,maxBuffer:4*1024*1024},(error,stdout)=>error?reject(Error('Lecture Git locale indisponible')):resolve(stdout))))
+/**
+ * The only way Apex reads a folder with git: nothing the folder's own settings name may run (hooks, monitor, pager,
+ * signature check, filters, fetch of a missing object), in the folder or in its submodules.
+ */
+export async function readDeliveryGit(cwd:string,args:string[],timeout=12000):Promise<string> {
+  const checkout=args[0]==='worktree' && args[1]==='add',status=args[0]==='status'
+  const git=(args:string[])=>new Promise<string>((resolve,reject)=>execFile('/usr/bin/git',['--no-pager','-c','core.fsmonitor=false','-c','core.hooksPath=/dev/null','-c','core.attributesFile=/dev/null','-c','diff.external=','-c','log.showSignature=false','-C',cwd,...args],{env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:process.env.HOME,LC_ALL:'C',GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',...(checkout?{}:{GIT_NO_LAZY_FETCH:'1'})},timeout,maxBuffer:4*1024*1024},(error,stdout)=>error?reject(Error('Lecture Git locale indisponible',{cause:error})):resolve(stdout)))
+  return gate.run(async()=>{
+    // These two run clean, smudge or process filters: refuse those a repository defines for itself.
+    if((status || checkout) && repositoryFilters(await git(['config','--show-scope','--get-regexp','^filter\\.']).catch(error=>{if(error.cause?.code===1)return '';throw error})))throw Error('This repository names its own Git filter program. Apex does not run it.')
+    return git(status?['status','--ignore-submodules=dirty',...args.slice(1)]:args)
+  })
 }
-export async function readDeliveryGh(args:string[]):Promise<unknown> {
+/** The only way Apex runs `gh`: on github.com, without a prompt, a terminal or a trace of the token. */
+export async function runGh(args:string[],timeout=25000):Promise<string> {
+  const env=await childEnv(null);env.GH_PROMPT_DISABLED='1';env.GIT_TERMINAL_PROMPT='0';env.GH_HOST='github.com';delete env.GH_DEBUG;delete env.GH_FORCE_TTY
+  return new Promise((resolve,reject)=>execFile('gh',args,{env,timeout,maxBuffer:8*1024*1024},(error,stdout)=>error?reject(Error('Lecture GitHub indisponible')):resolve(stdout)))
+}
+export async function readDeliveryGh(args:string[],timeout?:number):Promise<unknown> {
   return githubGate.run(async()=>{
-    const env=await childEnv(null);env.GH_PROMPT_DISABLED='1';env.GH_HOST='github.com';delete env.GH_DEBUG
-    return new Promise((resolve,reject)=>execFile('gh',args,{env,timeout:25000,maxBuffer:8*1024*1024},(error,stdout)=>{
-      if(error){reject(Error('Lecture GitHub indisponible'));return}
-      try{resolve(JSON.parse(stdout))}catch{reject(Error('Réponse GitHub non confirmée'))}
-    }))
+    const stdout=await runGh(args,timeout)
+    try{return JSON.parse(stdout)}catch{throw Error('Réponse GitHub non confirmée')}
   })
 }
 export function deliveryWorktrees(text:string):{path:string;head:string;branch:string}[] {
@@ -91,8 +103,6 @@ export class DeliveryGitCatalog {
     const worker=async()=>{while(cursor<selected.length){const {shared,...tree}=selected[cursor++];try {
       // A listed path must really be a worktree of this repository, never another repo it points to.
       if(resolve(tree.path,(await this.git(tree.path,['rev-parse','--git-common-dir'])).trim())!==shared)throw Error('Foreign worktree')
-      // git status may run clean/process filters: refuse filters a repository defines for itself.
-      if(repositoryFilters(await this.git(tree.path,['config','--show-scope','--get-regexp','^filter\\.']).catch(()=>'')))throw Error('Repository filter')
       const [status,ahead,date]=await Promise.all([this.git(tree.path,['status','--porcelain=v1','-z','--untracked-files=normal']),this.git(tree.path,['rev-list','--left-right','--count','HEAD...@{upstream}']).catch(()=>''),this.git(tree.path,['show','-s','--format=%ct','HEAD'])])
       const dirty=deliveryDirty(status),count=/^\s*(\d+)\s+\d+\s*$/.exec(ahead)
       items.push({...tree,...dirty,ahead:count?Number(count[1]):undefined,at:Math.max(Number(date.trim())*1000 || 0,recency.get(tree.path) ?? 0)})

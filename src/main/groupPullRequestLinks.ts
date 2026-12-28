@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pullRequestRef } from '../shared/pullRequests'
+import { readJsonFile, writeJsonAtomic } from './atomicFile'
 
 /** Keep verified conversation-to-PR identities when a merged worktree is retired. */
 export class GroupPullRequestLinks {
@@ -9,16 +9,13 @@ export class GroupPullRequestLinks {
   private path: string
   constructor(dir:string) {
     this.path=join(dir,'group-pull-requests.json')
-    if(!existsSync(this.path)) return
-    try {
-      const saved=JSON.parse(readFileSync(this.path,'utf8'))
-      if(saved?.version!==1)return
-      for(const [map,source] of [[this.links,saved.links],[this.excluded,saved.excluded]] as const) {
-        for(const [id,urls] of Object.entries(source ?? {})) {
-          if(Array.isArray(urls)) map.set(id,[...new Set(urls.flatMap(url=>typeof url==='string' && pullRequestRef(url)?[url.toLowerCase()]:[]))])
-        }
+    const saved=readJsonFile(this.path) as {version?:unknown;links?:Record<string,unknown>;excluded?:Record<string,unknown>}|undefined
+    if(saved?.version!==1)return
+    for(const [map,source] of [[this.links,saved.links],[this.excluded,saved.excluded]] as const) {
+      for(const [id,urls] of Object.entries(source ?? {})) {
+        if(Array.isArray(urls)) map.set(id,[...new Set(urls.flatMap(url=>typeof url==='string' && pullRequestRef(url)?[url.toLowerCase()]:[]))])
       }
-    } catch { /* An optional cache must not prevent Apex from starting. */ }
+    }
   }
   get(id:string):readonly string[] {return this.links.get(id) ?? []}
   excludedFrom(id:string):readonly string[] {return this.excluded.get(id) ?? []}
@@ -29,8 +26,7 @@ export class GroupPullRequestLinks {
     if(old.includes(key))return
     this.links.set(id,[...old,key])
     try {
-      writeFileSync(this.path+'.tmp',JSON.stringify({version:1,links:Object.fromEntries(this.links),excluded:Object.fromEntries(this.excluded)}),{mode:0o600})
-      renameSync(this.path+'.tmp',this.path)
+      writeJsonAtomic(this.path,{version:1,links:Object.fromEntries(this.links),excluded:Object.fromEntries(this.excluded)})
     } catch { /* Keep the verified link in memory when the optional index cannot be written. */ }
   }
 }

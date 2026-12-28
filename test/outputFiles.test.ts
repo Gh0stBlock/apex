@@ -56,7 +56,7 @@ it('judges the real file name: "?"/"#" suffixes never disguise a .terminal file 
   expect(outputFileKind('/tmp/report.pdf#run.terminal')).toBeUndefined()
   expect(outputFileKind('/tmp/app.ts#L12')).toBe('document')
 })
-it('opens active formats as text, reveals archives and never runs them natively (P2-11)',async()=>{
+it('opens active formats as text, reveals archives and never runs them natively',async()=>{
   const t=setup(),reveal=vi.fn()
   const service=new OutputFiles({...t.deps,reveal})
   for(const name of ['page.html','image.svg','data.json']){const file=join(t.dir,name);writeFileSync(file,'x');await service.action(file,'open');expect(t.deps.open).toHaveBeenLastCalledWith(realpathSync(file),true)}

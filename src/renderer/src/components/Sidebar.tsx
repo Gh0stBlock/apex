@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { ACTIVITY_LABELS, activityCounts, conversationActivity } from '../../../shared/activity'
-import { categoryAttention } from '../../../shared/attention'
-import { categoryGroups, conversationFolder, conversationFolderLabel, conversationFolders, isCustomFolderId, type ConversationFolder, type ConversationFolderId } from '../../../shared/categories'
+import { ACTIVITY_LABELS } from '../../../shared/activity'
+import { conversationFolder, conversationFolderLabel, conversationFolders, isCustomFolderId, type ConversationFolder, type ConversationFolderId } from '../../../shared/categories'
 import { activeFirstConversations, conversationOrderKey, folderPinnedFirst, orderedConversations, sameConversationFolder } from '../../../shared/conversationOrder'
 import { conversationSearchText, matchesConversationSearch } from '../../../shared/conversationSearch'
-import { canGroupConversation, coordinationDescendants, coordinationTree, organizerIsExpanded } from '../../../shared/coordination'
+import { canGroupConversation, organizerIsExpanded } from '../../../shared/coordination'
 import { isModuleEnabled } from '../../../shared/modules'
 import { RECENT_CONVERSATIONS_SHOWN } from '../../../shared/recentConversations'
 import { conversationShortcut, MAX_CONVERSATION_SHORTCUTS, toggledConversationShortcut } from '../../../shared/sidebarShortcuts'
 import type { SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
+import { activities, current, folderAttention, groupTree, liveGroups, places, restingGroups, workingConversations, type Activities, type Placed, type Places } from '../sidebarModel'
 import { api, forkSession, newProjectConversation, newSession, openAccounts, openActivity, openConversations, openProjects, openSearchResult, placeConversation, placeInFolder, revealConversation, select, setCategoryCollapsed, setOrganizerExpanded, setPinnedCollapsed, setSearch, toast, toggleArchived, updateSession, useApp } from '../store'
 import { groupSessions } from '../util'
 import { AgentActivity } from './AgentActivity'
@@ -80,8 +80,11 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
 
   const folderDefinitions = useMemo(() => conversationFolders(customFolders), [customFolders])
   const folderLabel = (id: ConversationFolderId) => { const label = conversationFolderLabel(id, customFolders); return isCustomFolderId(id) ? label : t(label) }
-  const activityById = useMemo(() => new Map(sessions.map(s => [s.id, conversationActivity(s, { status: statuses[s.id], background: backgrounds[s.id], error: attentionErrors[s.id] })])), [sessions, statuses, backgrounds, attentionErrors])
-  const activity = useMemo(() => activityCounts([...activityById.values()]), [activityById])
+  // `where.list` changes only when a conversation is placed differently: everything about folders, groups and order hangs on it.
+  const placesRef = useRef<Places>(undefined), where = placesRef.current = places(placesRef.current, sessions)
+  const activitiesRef = useRef<Activities>(undefined), live = activitiesRef.current = activities(activitiesRef.current, sessions, { statuses, backgrounds, errors: attentionErrors })
+  const sessionOf = (id: string): SessionSummary | undefined => sessions[where.index.get(id) ?? -1], activityOf = (id: string) => live.all[where.index.get(id) ?? -1]
+  const activity = live.counts
   const attentionTotal = activity.waiting + activity.review + (recovery?.conversations?.length ?? 0)
 
   const [currentFolder, setCurrentFolder] = useState<ConversationFolderId>()
@@ -153,48 +156,37 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
   }, [activeId])
 
   const byId = useMemo(() => new Map(accounts.map(a => [a.id, a])), [accounts])
-  const sessionsById = useMemo(() => new Map(sessions.map(s => [s.id, s])), [sessions])
-  const parents = useMemo(() => new Map(sessions.flatMap(s => s.coordinatorId ? [[s.id, s.coordinatorId] as const] : [])), [sessions])
+  const parents = useMemo(() => new Map(where.list.flatMap(s => s.coordinatorId ? [[s.id, s.coordinatorId] as const] : [])), [where.list])
   const query = conversationSearchText(search)
   const contentSearch = useConversationSearch(query, showArchived, searchRevision)
   const aiSearch = useAiConversationSearch(search, showArchived, language)
-  const visible = useMemo(() => sessions.filter(s => s.archived === showArchived), [sessions, showArchived])
+  const grouping = useMemo(() => groupTree(where.list, showArchived), [where.list, showArchived]), { visible, tree, descendants } = grouping
   const searchResults = useMemo(() => query ? visible.filter(s => matchesConversationSearch(s, query) || contentSearch.hits.has(s.id)).sort((a, b) => b.lastActivityAt - a.lastActivityAt || a.id.localeCompare(b.id)) : [], [visible, query, contentSearch.hits])
-  const aiMatched = useMemo(() => aiSearch.hits.flatMap(hit => { const s = sessionsById.get(hit.sessionId); return s ? [{ session: s, hit }] : [] }), [aiSearch.hits, sessionsById])
+  const aiMatched = useMemo(() => aiSearch.hits.flatMap(hit => { const s = sessionOf(hit.sessionId); return s ? [{ session: s, hit }] : [] }), [aiSearch.hits, sessions])
   const aiMatchedIds = useMemo(() => new Set(aiMatched.map(i => i.session.id)), [aiMatched])
   const classicResults = useMemo(() => aiMatchedIds.size ? searchResults.filter(s => !aiMatchedIds.has(s.id)) : searchResults, [searchResults, aiMatchedIds])
   const totalSearchCount = aiMatched.length + classicResults.length
   const searchKey = `search:${showArchived}:${query}`, searchLimit = shownByCategory[searchKey] ?? SEARCH_PAGE
 
-  // Conversations grouped under an organizer take its place, category and pin in navigation.
-  const tree = useMemo(() => coordinationTree(visible), [visible])
-  const descendants = useMemo(() => new Map([...tree.children.keys()].map(id => [id, coordinationDescendants(tree.children, id)])), [tree])
-  const prevWorkingIds = useRef<Set<string>>(new Set())
+  const prevWorkingIds = useRef<ReadonlySet<string>>(new Set())
   const workingIds = useMemo(() => {
-    const ids = new Set<string>()
-    for (const [id, entry] of activityById) if (entry.running) ids.add(id)
-    for (const [id, members] of descendants) if (members.some(m => ids.has(m.id))) ids.add(id)
+    const ids = workingConversations(live.running, descendants), prev = prevWorkingIds.current
     // Keep the previous Set identity when the exact set of working IDs is unchanged so groups do not re-sort 2,500+ sessions.
-    const prev = prevWorkingIds.current
     if (ids.size === prev.size && [...ids].every(id => prev.has(id))) return prev
     prevWorkingIds.current = ids
     return ids
-  }, [activityById, descendants])
+  }, [live.running, descendants])
 
-  const matchesSelf = (s: SessionSummary) => !query || matchesConversationSearch(s, query)
-  const placed = useMemo(() => {
-    const ids = new Map(visible.map(s => [s.id, s]))
-    return sessions.map(s => { if (!tree.nested.has(s.id)) return s; const root = ids.get(tree.root(s.id))!; return { ...s, categoryOverride: conversationFolder(root, customFolders), pinned: root.pinned } })
-  }, [sessions, visible, tree, customFolders])
-  const attentionSeen = (s: SessionSummary) => { const cur = activityById.get(s.id); return !!cur?.attention && seenAttention[s.id] === attentionSignature(s, cur.kind) }
-  const attention = useMemo(() => Object.fromEntries(Object.entries(categoryAttention(placed, statuses, attentionErrors, showArchived, customFolders)).map(([id, items]) => [id, items.filter(item => { const s = sessionsById.get(item.id); return !s || !attentionSeen(s) })])) as ReturnType<typeof categoryAttention>, [placed, statuses, attentionErrors, showArchived, customFolders, seenAttention, activityById, sessionsById])
-  const hasUnseen = useMemo(() => sessions.some(s => unread[s.id] || (activityById.get(s.id)?.attention && !attentionSeen(s))), [sessions, unread, activityById, seenAttention])
+  const attentionSeen = (s: SessionSummary) => { const cur = activityOf(s.id); return !!cur?.attention && seenAttention[s.id] === attentionSignature(s, cur.kind) }
+  const attention = useMemo(() => Object.fromEntries(Object.entries(folderAttention(live, where, grouping, { archived: showArchived, folders: customFolders })).map(([id, items]) => [id, items.filter(item => { const s = sessionOf(item.id); return !s || !attentionSeen(s) })])) as ReturnType<typeof folderAttention>, [live.flagged, statuses, backgrounds, attentionErrors, grouping, showArchived, customFolders, seenAttention])
+  const anyUnread = useMemo(() => where.list.some(s => unread[s.id]), [where.list, unread])
+  const hasUnseen = useMemo(() => anyUnread || live.flagged.some(s => activityOf(s.id).attention && !attentionSeen(s)), [anyUnread, live.flagged, statuses, backgrounds, attentionErrors, seenAttention])
 
   const markAllSeen = async () => {
     if (markingSeen) return
     setMarkingSeen(true)
     const next: Record<string, string> = {}
-    for (const s of sessions) { const cur = activityById.get(s.id); if (cur?.attention) next[s.id] = attentionSignature(s, cur.kind) }
+    for (const s of live.flagged) { const cur = activityOf(s.id); if (cur.attention) next[s.id] = attentionSignature(s, cur.kind) }
     setSeenAttention(next)
     try { localStorage.setItem(SEEN_ATTENTION_KEY, JSON.stringify(next)) } catch { /* Keep the acknowledgement for this window. */ }
     const results = await Promise.allSettled(sessions.filter(s => unread[s.id]).map(s => api.setUnread(s.id, false)))
@@ -202,27 +194,15 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
     setMarkingSeen(false)
   }
 
-  const archivedCount = useMemo(() => sessions.filter(s => s.archived).length, [sessions])
-  const groups = useMemo(() => {
-    const matches = (s: SessionSummary) => matchesSelf(s) || (descendants.get(s.id) ?? []).some(matchesSelf)
-    // A group moves as a unit; live work wins even when the folder has a saved manual order.
-    const roots = visible.filter(s => !tree.nested.has(s.id)).map(s => descendants.has(s.id) ? { ...s, lastActivityAt: Math.max(s.lastActivityAt, ...descendants.get(s.id)!.map(c => c.lastActivityAt)) } : s)
-    const working = (s: SessionSummary) => workingIds.has(s.id), grouped = categoryGroups(roots, customFolders)
-    return {
-      totals: new Map(grouped.categories.map(c => [c.id, c.sessions.length])),
-      pinned: activeFirstConversations(orderedConversations(grouped.pinned, orders?.[conversationOrderKey('pinned', showArchived)]), working).filter(matches),
-      categories: grouped.categories.filter(c => !organizerPrefs.hideEmptySystemFolders || isCustomFolderId(c.id) || c.sessions.length > 0).map(c => {
-        const order = orders?.[conversationOrderKey(c.id, showArchived)], members = new Set(c.sessions.map(s => s.id))
-        return { ...c, working: c.sessions.some(working), manual: order?.some(id => members.has(id)) ?? false, sessions: folderPinnedFirst(activeFirstConversations(orderedConversations(c.sessions, order), working)).filter(matches) }
-      })
-    }
-  }, [visible, query, showArchived, language, orders, workingIds, tree, descendants, customFolders, organizerPrefs.hideEmptySystemFolders])
+  const archivedCount = useMemo(() => where.list.filter(s => s.archived).length, [where.list])
+  const settled = useMemo(() => restingGroups(grouping, { archived: showArchived, folders: customFolders, orders, hideEmpty: organizerPrefs.hideEmptySystemFolders }), [grouping, showArchived, customFolders, orders, organizerPrefs.hideEmptySystemFolders])
+  const groups = useMemo(() => liveGroups(settled, workingIds), [settled, workingIds])
 
   const pinnedFolded = organizerPrefs.pinnedCollapsed === true
-  const pinnedMembers = pinnedFolded ? groups.pinned.flatMap(s => [s, ...(descendants.get(s.id) ?? [])]) : []
+  const pinnedMembers = pinnedFolded ? groups.pinned.flatMap(s => [s, ...(descendants.get(s.id) ?? [])]).map(s => current(where, s)) : []
   const pinnedSignals = {
     working: groups.pinned.some(s => workingIds.has(s.id)),
-    attention: pinnedMembers.some(s => activityById.get(s.id)?.attention && !attentionSeen(s)),
+    attention: pinnedMembers.some(s => activityOf(s.id)?.attention && !attentionSeen(s)),
     unread: pinnedMembers.some(s => unread[s.id])
   }
 
@@ -262,13 +242,13 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
   }, [])
 
   const recentItems = useMemo<RecentConversationItem[]>(() => recentIds.flatMap(id => {
-    const s = sessionsById.get(id)
+    const s = sessionOf(id)
     if (!s) return []
     let root = s
-    for (let hops = 0; root.coordinatorId && hops < 16; hops++) { const parent = sessionsById.get(root.coordinatorId); if (!parent) break; root = parent }
+    for (let hops = 0; root.coordinatorId && hops < 16; hops++) { const parent = sessionOf(root.coordinatorId); if (!parent) break; root = parent }
     const project = projects.find(p => p.id === s.projectId)
     return [{ id, title: s.title, context: [folderLabel(conversationFolder(root, customFolders)), project?.name, s.archived ? t('Archivée', 'Archived') : undefined].filter(Boolean).join(' · ') }]
-  }).slice(0, RECENT_CONVERSATIONS_SHOWN), [recentIds, sessionsById, projects, customFolders, language]) // eslint-disable-line react-hooks/exhaustive-deps -- t follows language
+  }).slice(0, RECENT_CONVERSATIONS_SHOWN), [recentIds, where.list, projects, customFolders, language]) // eslint-disable-line react-hooks/exhaustive-deps -- t follows language
 
   const openRecent = (id: string) => void revealConversation(id, false).then(() => requestAnimationFrame(() => {
     [...sessionListRef.current?.querySelectorAll<HTMLElement>('.row[data-session-id]') ?? []].find(n => n.dataset.sessionId === id)?.scrollIntoView?.({ block: 'center' })
@@ -277,20 +257,20 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
   const organizerOpen = (id: string) => organizerIsExpanded(id, organizerPrefs, { searching: !!query, activeInside: (descendants.get(id) ?? []).some(m => m.id === activeId) })
 
   const buildGroup = (s: SessionSummary, expanded: boolean, onToggle: () => void): RowProps['group'] => {
-    const members = descendants.get(s.id) ?? []
+    const members = (descendants.get(s.id) ?? []).map(m => current(where, m))
     if (!members.length) return undefined
-    return { count: members.length, expanded, working: members.some(m => activityById.get(m.id)?.running), attention: members.some(m => activityById.get(m.id)?.attention && !attentionSeen(m)), unread: members.some(m => unread[m.id]), members, statusPinned: statusFor === s.id, onStatusClose: closeStatus, onToggle }
+    return { count: members.length, expanded, working: members.some(m => activityOf(m.id)?.running), attention: members.some(m => activityOf(m.id)?.attention && !attentionSeen(m)), unread: members.some(m => unread[m.id]), members, statusPinned: statusFor === s.id, onStatusClose: closeStatus, onToggle }
   }
 
   const quickAccess = organizerPrefs.sidebarShortcuts ?? []
   const quickConversation = (id: string): QuickConversation | undefined => {
-    const s = sessionsById.get(id), current = activityById.get(id)
-    if (!s || !current) return undefined
-    const signal = current.attention && !attentionSeen(s) ? 'attention' : current.running ? 'running' : unread[id] ? 'unread' : undefined
-    return { title: s.title, active: id === activeId, signal, state: signal === 'unread' ? t('Nouvelle réponse', 'New reply') : signal && t(...ACTIVITY_LABELS[current.kind]) }
+    const s = sessionOf(id), now = activityOf(id)
+    if (!s || !now) return undefined
+    const signal = now.attention && !attentionSeen(s) ? 'attention' : now.running ? 'running' : unread[id] ? 'unread' : undefined
+    return { title: s.title, active: id === activeId, signal, state: signal === 'unread' ? t('Nouvelle réponse', 'New reply') : signal && t(...ACTIVITY_LABELS[now.kind]) }
   }
   const toggleQuickAccess = (id: string) => {
-    const next = toggledConversationShortcut(quickAccess, id, target => sessionsById.has(target))
+    const next = toggledConversationShortcut(quickAccess, id, target => where.index.has(target))
     if (next) void api.setPrefs({ sidebarShortcuts: next }).catch(e => toast(errorText(e)))
     else toast(t(`L’accès rapide garde ${MAX_CONVERSATION_SHORTCUTS} conversations au plus. Retires-en une d’abord.`, `Quick access holds ${MAX_CONVERSATION_SHORTCUTS} conversations at most. Remove one first.`))
   }
@@ -341,11 +321,11 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
   const onDragging = useCallback((id: string | null) => { dragging.current = id }, [])
   const canDropSession = (id?: string) => !!dragging.current && (!id || id === dragging.current) && sessions.some(s => s.id === dragging.current)
 
-  const row = (s: SessionSummary, peers: SessionSummary[] | undefined, group: RowProps['group']) => {
+  const row = (s: SessionSummary, peers: Placed[] | undefined, group: RowProps['group']) => {
     renderedRows.set(s.id, {
       onRenamed: title => { setRenaming(null); if (title !== null && title.trim() && title !== s.title) void updateSession(s.id, { title }) },
       onMenu: (x, y) => { setFolderMenu(null); setMenu({ x, y, session: s }) },
-      canGroup: id => !!dragging.current && (!id || id === dragging.current) && canGroupConversation(sessionsById.get(dragging.current), s, parents),
+      canGroup: id => !!dragging.current && (!id || id === dragging.current) && canGroupConversation(sessionOf(dragging.current), s, parents),
       onGroup: id => { dragging.current = null; void placeConversation(id, s.id) },
       canReorder: peers ? id => !!dragging.current && (!id || id === dragging.current) && !tree.nested.has(dragging.current) && workingIds.has(dragging.current) === workingIds.has(s.id) && sameConversationFolder(sessions.find(src => src.id === dragging.current), s, customFolders) : undefined,
       onReorder: peers ? (id, placement) => { dragging.current = null; void api.moveConversation(id, s.id, placement).catch(e => toast(errorText(e))) } : undefined,
@@ -358,15 +338,16 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
     return <ConversationRow key={s.id} s={s} account={s.accountId ? byId.get(s.accountId) : undefined} active={s.id === activeId} status={statuses[s.id] ?? s.status} unread={!!unread[s.id]} error={attentionErrors[s.id]} background={backgrounds[s.id]} group={stable.group} attentionSeen={attentionSeen(s)} renaming={renaming === s.id} clock={rowClock} onRenamed={h.onRenamed} onMenu={h.onMenu} onDragging={onDragging} canGroup={h.canGroup} onGroup={h.onGroup} canReorder={peers ? h.canReorder : undefined} onReorder={peers ? h.onReorder : undefined} onNudge={peers ? h.onNudge : undefined} />
   }
 
-  const rows = (list: SessionSummary[], peers?: SessionSummary[]): ReactElement[] => list.flatMap(s => {
+  const rows = (list: Placed[], peers?: Placed[]): ReactElement[] => list.flatMap(placed => {
+    const s = current(where, placed)
     const membersInOrder = tree.children.get(s.id) ?? [], groupOrder = orders?.[conversationOrderKey(`group:${s.id}`, showArchived)]
-    const children = folderPinnedFirst(groupOrder ? orderedConversations(membersInOrder, groupOrder) : membersInOrder).filter(child => !query || matchesSelf(s) || [child, ...(descendants.get(child.id) ?? [])].some(matchesSelf))
+    const children = folderPinnedFirst(groupOrder ? orderedConversations(membersInOrder, groupOrder) : membersInOrder)
     const open = !!children.length && organizerOpen(s.id)
     return [row(s, peers, buildGroup(s, open, () => void setOrganizerExpanded(s.id, !open))), ...(open ? [<div key={`group:${s.id}`} id={`organizer-group-${s.id}`} className="organizer-children" role="group" aria-label={`${t('Conversations rangées sous', 'Conversations grouped under')} ${s.title}`}>{rows(children)}</div>] : [])]
   })
 
-  const renderSearchResult = (s: SessionSummary, aiReason?: string) => {
-    const parent = s.coordinatorId ? sessionsById.get(s.coordinatorId) : undefined, project = projects.find(p => p.id === s.projectId)
+  const renderSearchResult = (placed: Placed, aiReason?: string) => {
+    const s = current(where, placed), parent = s.coordinatorId ? sessionOf(s.coordinatorId) : undefined, project = projects.find(p => p.id === s.projectId)
     const context = [project?.name, parent ? t(`Sous ${parent.title}`, `Under ${parent.title}`) : undefined, aiReason !== undefined && s.archived && !showArchived ? t('Archivée', 'Archived') : undefined].filter(Boolean).join(' · ')
     const group = buildGroup(s, false, () => { openConversations(); setSearch(''); void setOrganizerExpanded(s.id, true) })
     const hit = contentSearch.hits.get(s.id)
@@ -400,7 +381,7 @@ export function Sidebar({ onRecurrences }: { onRecurrences: () => void }) {
           {search ? <button type="button" className="sidebar-search-clear" aria-label={t('Effacer la recherche', 'Clear search')} onClick={() => { aiSearch.cancel(); setSearch(''); searchRef.current?.focus() }}><IconX width={12} height={12} aria-hidden="true" /></button> : <kbd aria-hidden="true">⌘K</kbd>}
         </div>
         <button type="button" className="new-session" onClick={() => newSession()} aria-keyshortcuts="Meta+N" aria-label={t('Nouvelle conversation')} title={`${t('Nouvelle conversation')} (⌘N)`}><IconPlus aria-hidden="true" /></button>
-        <SidebarTools onSchedule={onRecurrences} conversation={quickConversation} onConversationMenu={(id, x, y) => { const s = sessionsById.get(id); if (s) { setFolderMenu(null); setMenu({ x, y, session: s }) } }}>{close => <>
+        <SidebarTools onSchedule={onRecurrences} conversation={quickConversation} onConversationMenu={(id, x, y) => { const s = sessionOf(id); if (s) { setFolderMenu(null); setMenu({ x, y, session: s }) } }}>{close => <>
           <button type="button" className="sidebar-tool new-folder" onClick={() => { close(); setFolderEditor({}) }}><IconFolder aria-hidden="true" /><span>{t('Nouveau dossier', 'New folder')}</span></button>
           <button type="button" className="sidebar-tool" data-jarvis-action="mark-all-seen" disabled={markingSeen || !hasUnseen} onClick={() => { close(); void markAllSeen() }}><IconCheck aria-hidden="true" /><span>{markingSeen ? t('Mise à jour…', 'Updating…') : t('Tout marquer comme vu', 'Mark all as seen')}</span></button>
         </>}</SidebarTools>

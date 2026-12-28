@@ -139,6 +139,30 @@ final class ConversationModel: Identifiable {
         if changed { revision &+= 1 }
     }
 
+    private static let pageCoveredEvents: Set<String> = ["items", "status", "permission", "permission-cleared", "limit", "turn-done"]
+
+    /// True when a sequenced event for page-covered state is already included in `syncedSeq` for the same epoch.
+    func isStaleEvent(_ ev: EventLine, epoch: String?) -> Bool {
+        guard Self.pageCoveredEvents.contains(ev.t), let seq = ev.seq,
+              let syncedSeq, let syncedEpoch, let epoch, !epoch.isEmpty, syncedEpoch == epoch else { return false }
+        return seq <= syncedSeq
+    }
+
+    /// Applies a live stream event unless it is a stale replay already covered by `syncedSeq` in the same epoch.
+    /// When `watching` is true for a loaded conversation in the same epoch, advances `syncedSeq` so subsequent
+    /// conditional fetches (`ifSeq`) avoid redundant full reloads.
+    @discardableResult
+    func applyLiveEvent(_ ev: EventLine, epoch: String?, watching: Bool = false) -> Bool {
+        guard !isStaleEvent(ev, epoch: epoch) else { return false }
+        applyEvent(ev)
+        if watching, loaded, Self.pageCoveredEvents.contains(ev.t),
+           let seq = ev.seq, let synced = syncedSeq, let syncedEpoch,
+           let epoch, !epoch.isEmpty, syncedEpoch == epoch {
+            syncedSeq = max(synced, seq)
+        }
+        return true
+    }
+
     func applyEvent(_ ev: EventLine) {
         switch ev.t {
         case "items": apply(ev.items ?? [])
@@ -176,7 +200,7 @@ final class ConversationModel: Identifiable {
         if let seq = page.seq { syncedSeq = seq; syncedEpoch = epoch }
         loaded = true
         if page.unchanged == true {
-            if let d = page.draft { draft = d.text; thinking = d.thinking }
+            draft = page.draft?.text; thinking = page.draft?.thinking ?? false
             if let a = page.approvals { approvals = a }
             return
         }

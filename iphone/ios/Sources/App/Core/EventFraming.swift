@@ -7,15 +7,6 @@ struct EventFraming {
 
     init(maximumLineBytes: Int = 2 * 1024 * 1024) { self.maximumLineBytes = maximumLineBytes }
 
-    mutating func append(_ byte: UInt8) throws -> Data? {
-        if byte == 10 {
-            return takeLine()
-        }
-        guard pending.count < maximumLineBytes else { throw ApexError.invalidResponse }
-        pending.append(byte)
-        return nil
-    }
-
     /// Scans a network chunk for LF-delimited JSON lines without byte-by-byte async iteration.
     mutating func append(contentsOf chunk: Data) throws -> [Data] {
         var lines: [Data] = []

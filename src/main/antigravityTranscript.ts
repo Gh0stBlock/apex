@@ -435,6 +435,18 @@ function consumeMatchingToolCall(pending: TranscriptToolCall[], content: string)
 
 type InternalBackgroundTask = AntigravityBackgroundTask & { cancelOn?: string }
 
+interface BackgroundCheckpoint {
+  workerStartStep: number
+  steps: TranscriptStep[]
+  fullContentChecks: { stepIndex: number; content: string | undefined }[]
+  tasks: Map<string, InternalBackgroundTask>
+  knownSubagentLabels: Map<string, string>
+  pendingToolCalls: TranscriptToolCall[]
+  activeToolBatch?: { plannerStepIndex: number; lastStepIndex: number; createdAtMs?: number }
+}
+
+const bgCheckpoints = new WeakMap<TranscriptStep, BackgroundCheckpoint>()
+
 /**
  * Analyzes Antigravity's native transcript from `workerStartStep` onward to track
  * live background commands, timers, crons, subagents, and whether a reactive
@@ -446,10 +458,38 @@ export function analyzeAntigravityBackground(
   foregroundEndStep: number,
   readFullStep?: (stepIndex: number) => TranscriptStep | undefined
 ): AntigravityBackgroundAnalysis {
-  const tasks = new Map<string, InternalBackgroundTask>()
-  const knownSubagentLabels = new Map<string, string>()
-  let pendingToolCalls: TranscriptToolCall[] = []
-  let activeToolBatch: { plannerStepIndex: number; lastStepIndex: number; createdAtMs?: number } | undefined
+  const firstStep = steps[0]
+  const cached = firstStep ? bgCheckpoints.get(firstStep) : undefined
+  let canResume = !!cached && cached.workerStartStep === workerStartStep && steps.length >= cached.steps.length
+  if (canResume && cached) {
+    for (let i = 0; i < cached.steps.length; i++) {
+      if (steps[i] !== cached.steps[i]) {
+        canResume = false
+        break
+      }
+    }
+  }
+  if (canResume && cached) {
+    for (const check of cached.fullContentChecks) {
+      const full = readFullStep ? readFullStep(check.stepIndex) : undefined
+      const content = typeof full?.content === 'string' ? full.content : undefined
+      if (content !== check.content) {
+        canResume = false
+        break
+      }
+    }
+  }
+
+  const startIndex = canResume && cached ? cached.steps.length : 0
+  const fullContentChecks = canResume && cached ? cached.fullContentChecks.slice() : []
+  const tasks = canResume && cached
+    ? new Map([...cached.tasks].map(([k, v]) => [k, { ...v }]))
+    : new Map<string, InternalBackgroundTask>()
+  const knownSubagentLabels = canResume && cached ? new Map(cached.knownSubagentLabels) : new Map<string, string>()
+  let pendingToolCalls: TranscriptToolCall[] = canResume && cached ? cached.pendingToolCalls.slice() : []
+  let activeToolBatch: { plannerStepIndex: number; lastStepIndex: number; createdAtMs?: number } | undefined = canResume && cached && cached.activeToolBatch
+    ? { ...cached.activeToolBatch }
+    : undefined
 
   const setTask = (id: string, label: string, timer: boolean, recurring: boolean, cancelOn?: string): void => {
     tasks.set(id, { id, label, kind: timer ? 'timer' : 'task', ...(recurring ? { recurring: true } : {}), ...(cancelOn ? { cancelOn } : {}) })
@@ -483,14 +523,17 @@ export function analyzeAntigravityBackground(
   const stepTime = (step: TranscriptStep): number => typeof step.created_at === 'string' ? Date.parse(step.created_at) : Number.NaN
 
   const fullContentOf = (step: TranscriptStep, fallback: string): string => {
-    if (!readFullStep || !Array.isArray(step.truncated_fields) || !step.truncated_fields.includes('content')) {
+    if (!Array.isArray(step.truncated_fields) || !step.truncated_fields.includes('content')) {
       return fallback
     }
-    const full = readFullStep(step.step_index)
-    return typeof full?.content === 'string' ? full.content : fallback
+    const full = readFullStep ? readFullStep(step.step_index) : undefined
+    const resolved = typeof full?.content === 'string' ? full.content : undefined
+    fullContentChecks.push({ stepIndex: step.step_index, content: resolved })
+    return resolved ?? fallback
   }
 
-  for (const step of steps) {
+  for (let idx = startIndex; idx < steps.length; idx++) {
+    const step = steps[idx]
     if (step.step_index < workerStartStep) continue
     const content = typeof step.content === 'string' ? step.content : ''
 
@@ -650,6 +693,18 @@ export function analyzeAntigravityBackground(
         }
       }
     }
+  }
+
+  if (firstStep && steps.length > 0) {
+    bgCheckpoints.set(firstStep, {
+      workerStartStep,
+      steps: steps.slice(),
+      fullContentChecks,
+      tasks: new Map([...tasks].map(([k, v]) => [k, { ...v }])),
+      knownSubagentLabels: new Map(knownSubagentLabels),
+      pendingToolCalls: pendingToolCalls.slice(),
+      activeToolBatch: activeToolBatch ? { ...activeToolBatch } : undefined
+    })
   }
 
   // Determine whether a reactive continuation beyond foregroundEndStep is currently executing.

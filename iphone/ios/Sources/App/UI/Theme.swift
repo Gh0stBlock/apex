@@ -229,30 +229,6 @@ enum Tools {
         }
         return ""
     }
-
-    /// "3 commandes, 2 fichiers lus" for a run of steps.
-    static func summary(_ items: [ChatItem]) -> String {
-        var counts = (cmd: 0, read: 0, edit: 0, search: 0, other: 0, thought: 0)
-        for i in items {
-            if i.kind == "thinking" { counts.thought += 1; continue }
-            switch i.name ?? "" {
-            case "Bash": counts.cmd += 1
-            case "Read": counts.read += 1
-            case "Write", "Edit", "MultiEdit": counts.edit += 1
-            case "Grep", "Glob", "WebSearch", "WebFetch": counts.search += 1
-            default: counts.other += 1
-            }
-        }
-        let entries: [(Int, String, String)] = [
-            (counts.cmd, L("commande", "command"), L("commandes", "commands")),
-            (counts.read, L("fichier lu", "file read"), L("fichiers lus", "files read")),
-            (counts.edit, L("modification", "edit"), L("modifications", "edits")),
-            (counts.search, L("recherche", "search"), L("recherches", "searches")),
-            (counts.other, "action", "actions")
-        ]
-        let parts = entries.compactMap { $0.0 > 0 ? "\($0.0) \($0.0 > 1 ? $0.2 : $0.1)" : nil }
-        return parts.isEmpty ? (counts.thought > 0 ? L("Réflexion", "Reasoning") : L("Étapes", "Steps")) : parts.joined(separator: ", ")
-    }
 }
 
 extension Date {

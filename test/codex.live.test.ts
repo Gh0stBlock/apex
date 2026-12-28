@@ -1,6 +1,7 @@
 // Explicit opt-in only: uses the user's existing official logins for a short end-to-end relay.
 // No login token is read or copied. Tests use an isolated Relais state and archive their Codex threads.
 import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { Accounts } from '../src/main/accounts'
@@ -15,7 +16,7 @@ import { usageLimited, type RelaisEvent } from '../src/shared/types'
 
 describe.skipIf(process.env.RELAIS_LIVE_SMOKE !== '1')('Official Codex / Claude live smoke', () => {
   it('uses the official ChatGPT login, reads models and changes OpenAI model in one conversation', async () => {
-    const dir = mkdtempSync(join((process.env.TMPDIR ?? '/tmp'), 'relais-codex-live-'))
+    const dir = mkdtempSync(join(tmpdir(), 'relais-codex-live-'))
     const store = new Store(dir)
     const accounts = new CodexAccounts({ store, changed: () => undefined, openLogin: async () => undefined })
     const events: RelaisEvent[] = []
@@ -61,7 +62,7 @@ describe.skipIf(process.env.RELAIS_LIVE_SMOKE !== '1')('Official Codex / Claude 
   }, 180000)
 
   it.skipIf(process.env.RELAIS_LIVE_RELAY !== '1')('relays Codex → Claude → Codex (requires a Claude account with available quota)', async (context) => {
-    const parent = (process.env.TMPDIR ?? '/tmp')
+    const parent = tmpdir()
     const dir = mkdtempSync(join(parent, 'relais-live-'))
     process.env.RELAIS_DATA_DIR = dir
     const store = new Store(dir)

@@ -229,15 +229,17 @@ export function AccountsPanel() {
   const [setupSnap, setSetupSnap] = useState<SetupSnapshot | null>(null)
   const [publicUpdate, setPublicUpdate] = useState<PublicUpdateStatus | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
-  const vaultRevision = useApp(s => s.vaultRevision) ?? 0
-  const [vaultCount, setVaultCount] = useState<number | undefined>(undefined)
+  // Every change of the vault brings its new count; it is asked for only before the first one.
+  const changedVaultCount = useApp(s => s.vaultRevision ? s.vaultCount : undefined)
+  const [firstVaultCount, setFirstVaultCount] = useState<number | undefined>(undefined)
+  const vaultCount = changedVaultCount ?? firstVaultCount
 
   useEffect(() => {
-    if (typeof api.vaultStatus !== 'function') return
+    if (changedVaultCount !== undefined || typeof api.vaultStatus !== 'function') return
     let live = true
-    void api.vaultStatus().then(s => { if (live && s) setVaultCount(s.count) }).catch(() => undefined)
+    void api.vaultStatus().then(s => { if (live && s) setFirstVaultCount(s.count) }).catch(() => undefined)
     return () => { live = false }
-  }, [vaultRevision])
+  }, [])
 
   useEffect(() => { setActiveTab(storeTab) }, [storeTab])
   useEffect(() => {

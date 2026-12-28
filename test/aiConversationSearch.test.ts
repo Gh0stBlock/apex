@@ -1,4 +1,4 @@
-import { symlinkSync, writeFileSync } from 'node:fs'
+import { readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { useTempDirs } from './fixtures'
@@ -237,6 +237,27 @@ describe('AiConversationSearch', () => {
     expect(seenPayloads[0]).toContain('Montre la map avec mes avions')
     expect(seenPayloads[0]).not.toContain('secret-thinking-never-indexed')
     expect(seenPayloads[0]).not.toContain('secret-tool')
+  })
+
+  it('starts the Google fallback with every kind of tool denied: it reads untrusted excerpts', async () => {
+    const dir = makeTempDir(), seen = join(dir, 'args'), bin = join(dir, 'google')
+    writeFileSync(bin, `#!/bin/sh
+for arg; do printf '%s\\0' "$arg" >> '${seen}'; done
+printf '{"status":"SUCCESS","response":"{\\\\"matches\\\\":[{\\\\"i\\\\":1,\\\\"reason\\\\":\\\\"ok\\\\"}]}"}'
+`, { mode: 0o755 })
+    const search = new AiConversationSearch({
+      summaries: () => [summary('one', { title: 'Flights' })],
+      accounts: () => [account('g1', { provider: 'antigravity', models: [{ value: 'gemini-4-hydrogen', label: 'Hydrogen' }] })],
+      meta: () => ({}),
+      claudeBin: async () => null,
+      codexBin: async () => null,
+      antigravityBin: () => bin,
+      antigravityProfile: () => ({ profileDir: dir, saved: true })
+    })
+    expect(await search.search('flights', { language: 'en' })).toMatchObject({ provider: 'antigravity', hits: [{ sessionId: 'one' }] })
+    const args = readFileSync(seen, 'utf8').split('\0'), settings = JSON.parse(args[args.indexOf('--settings') + 1])
+    expect(settings.permissions).toEqual({ allow: [], ask: [], deny: ['command(*)', 'read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)'] })
+    expect(args).not.toContain('--dangerously-skip-permissions')
   })
 
   it('rejects when no subscription account is available and aborts cleanly via AbortSignal', async () => {

@@ -9,7 +9,7 @@ import { conversationActivity, type ConversationActivity } from '../../../src/sh
 import { isModuleEnabled } from '../../../src/shared/modules'
 import type { GitHubBridgeEntry, GitHubBridgeSnapshot } from '../../../src/shared/githubBridge'
 import { basename } from 'node:path'
-import type { Account, AccountUsage, Item, ItemPatch, LimitInfo, Prefs, SessionSummary } from '../../../src/shared/types'
+import { MODEL_SCOPED_LIMITS, type Account, type AccountUsage, type Item, type ItemPatch, type LimitInfo, type Prefs, type SessionSummary } from '../../../src/shared/types'
 import { MODEL_ID_RE, UUID_RE, compact } from './protocol'
 import { checkFolder, toWireFolder, type FolderRule } from './validate'
 
@@ -76,8 +76,12 @@ export interface RemoteAccount {
 function usage(u: AccountUsage | undefined): RemoteAccount['usage'] {
   if (!u) return undefined
   const w = (x?: { utilization: number; resetsAt: number }) => (x ? { utilization: x.utilization, resetsAt: x.resetsAt } : undefined)
+  // A model-scoped Claude cap (Opus/Sonnet/Fable) leaves the account usable for other models;
+  // installed iPhones treat status === 'rejected' as whole-account limited, so project 'allowed'
+  // and let `scoped` carry the per-model bar.
+  const modelOnly = u.status === 'rejected' && MODEL_SCOPED_LIMITS.has(u.rateLimitType ?? '')
   return compact({
-    status: u.status, updatedAt: u.updatedAt, resetsAt: u.resetsAt,
+    status: modelOnly ? 'allowed' : u.status, updatedAt: u.updatedAt, resetsAt: modelOnly ? undefined : u.resetsAt,
     fiveHour: w(u.fiveHour), sevenDay: w(u.sevenDay), isUsingOverage: u.isUsingOverage,
     windows: u.windows?.map((x) => ({ label: String(x.label).slice(0, 40), utilization: x.utilization, resetsAt: x.resetsAt })),
     scoped: u.scoped?.length ? u.scoped.slice(0, 8).map((x) => compact({
@@ -247,7 +251,8 @@ export function projectItem(item: Item | ItemPatch, redactor: Redactor, kindOf: 
         images: typeof src.images === 'number' ? src.images : undefined,
         tokenUsage: projectTokens(src.tokenUsage) ?? undefined,
         attachments: atts.length ? atts : undefined,
-        hasMedia: Array.isArray(src.files) && src.files.length ? true : undefined
+        hasMedia: Array.isArray(src.files) && src.files.length ? true : undefined,
+        delivery: src.delivery === 'queued' || src.delivery === 'sent' || src.delivery === 'unconfirmed' ? src.delivery : undefined
       })
     }
     case 'plan': {
@@ -312,7 +317,7 @@ export interface RemoteAgentChatRoom {
 }
 export interface RemoteAgentChat { room?: RemoteAgentChatRoom; totalUnread: number; attentionCount: number; activeCount: number; hasAuthError?: boolean }
 
-function projectAgentChatEntry(e: GitHubBridgeEntry, redactor: Redactor, validConversations: ReadonlySet<string>): RemoteAgentChatRoom {
+function projectAgentChatEntry(e: GitHubBridgeEntry, redactor: Redactor, validConversations: { has(id: string): boolean }): RemoteAgentChatRoom {
   return compact({
     id: e.id.slice(0, 64), repository: e.ref.repository.slice(0, 200), number: e.ref.number,
     url: /^https:\/\/github\.com\//.test(e.ref.url) ? e.ref.url.slice(0, 400) : '',
@@ -338,7 +343,7 @@ function projectAgentChatEntry(e: GitHubBridgeEntry, redactor: Redactor, validCo
   })
 }
 
-export function projectAgentChat(s: GitHubBridgeSnapshot | null | undefined, redactor: Redactor, validConversations: ReadonlySet<string>): RemoteAgentChat | null {
+export function projectAgentChat(s: GitHubBridgeSnapshot | null | undefined, redactor: Redactor, validConversations: { has(id: string): boolean }): RemoteAgentChat | null {
   if (!s) return null
   return compact({
     room: s.room ? projectAgentChatEntry(s.room, redactor, validConversations) : undefined,

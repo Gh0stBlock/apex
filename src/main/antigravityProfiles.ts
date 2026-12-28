@@ -1,6 +1,7 @@
 import { chmodSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ANTIGRAVITY_ACCOUNT_ID } from '../shared/antigravity'
+import { readJsonFile, writeJsonAtomic } from './atomicFile'
 
 /**
  * The first Google account keeps the CLI's native Mac sign-in (login keychain, shared with the terminal CLI).
@@ -105,11 +106,8 @@ const ONBOARDING = ['antigravity-cli', 'cache', 'onboarding.json']
  */
 export function syncNativeOnboarding(profileDir: string, realHome: string): boolean {
   const read = (path: string): Record<string, unknown> | undefined => {
-    if (!entry(path)?.isFile()) return undefined
-    try {
-      const value = JSON.parse(readFileSync(path, 'utf8')) as unknown
-      return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-    } catch { return undefined }
+    const value = readJsonFile(path, { regularFile: true })
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
   }
   const done = read(join(realHome, PROFILE, ...ONBOARDING))
   if (done?.onboardingComplete !== true) return false
@@ -124,7 +122,7 @@ export function syncNativeOnboarding(profileDir: string, realHome: string): bool
     if (folder && !folder.isDirectory()) return false
   }
   mkdirSync(cache, { recursive: true, mode: 0o700 })
-  writeFileSync(target, JSON.stringify({ ...current, ...done }, null, 2), { mode: 0o600 })
+  writeJsonAtomic(target, { ...current, ...done })
   return true
 }
 

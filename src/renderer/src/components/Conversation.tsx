@@ -1,5 +1,6 @@
 import {WorkActions,type WorkRequest} from './WorkActions'
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { flushSync } from 'react-dom'
 import { ABLITERATION_CONSOLE } from '../../../shared/abliteration'
 import { ACTIVITY_LABELS, conversationActivity } from '../../../shared/activity'
 import { EXPERIENTIAL_CONSOLE } from '../../../shared/experiential'
@@ -10,6 +11,8 @@ import { conversationTurns, deferredUserTurn, stabilizeTurns, type ConversationT
 import { accountReserveState, isFullQuotaActive, supportsAutoRouting } from '../../../shared/quota'
 import { isApiAccount, providerOf, PROVIDER_NAMES, type Account, type LimitInfo, type SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
+import type { ConversationView } from '../conversationState'
+import { memberIds, sessionById } from '../sessionIndex'
 import { api, cancelLimitPause, continueOn, dismissActionError, dismissSearchJump, forkSession, loadEarlier, openAccounts, overrideReserve, refreshConversation, updateSession, useApp } from '../store'
 import { clockTime, isLimited, limitResetsAt, shortPath } from '../util'
 import { BackgroundActivity } from './BackgroundActivity'
@@ -33,10 +36,15 @@ import { ReleaseProgress } from './ReleaseProgress'
 import { ResumeInterrupted } from './ResumeInterrupted'
 import { SignInBanner } from './SignInBanner'
 import { useTraffic } from './Traffic'
-import { useConversationScroll } from './useConversationScroll'
+import { savedAnchor, useConversationScroll } from './useConversationScroll'
+import { behindLayer } from './ui'
+import { DRAW_WHOLE_THREAD, useTurnWindow } from './useTurnWindow'
 import './design.css'
 import './github-bridge.css'
 import './jarvis.css'
+
+// Both follow the store by themselves: what is written in the thread redraws neither.
+const ThreadComposer = memo(Composer), ThreadCloudActivity = memo(CloudActivity)
 
 function LimitBanner({ sessionId, limit, accounts }: { sessionId: string; limit: LimitInfo; accounts: Account[] }) {
   const { t } = useI18n()
@@ -135,13 +143,35 @@ const Header = memo(function Header({ s, account, findOpen, onToggleFind, onWork
   )
 })
 
+/** What changes with each piece of the reply being written. `TurnProcess` alone reads it. */
+const LIVE_FIELDS = ['draft', 'thinking', 'loadedAt'] as const satisfies readonly (keyof ConversationView)[]
+type Thread = Omit<ConversationView, (typeof LIVE_FIELDS)[number]>
+function sameThread(a: ConversationView, b: ConversationView): boolean {
+  return a === b || ([...Object.keys(a), ...Object.keys(b)] as (keyof ConversationView)[]).every(key => a[key] === b[key] || LIVE_FIELDS.some(field => field === key))
+}
+/** The conversation as one object that stays the same while only the reply being written changes. */
+function useThread(sessionId: string): Thread | undefined {
+  const kept = useRef<ConversationView>(undefined)
+  return useApp(s => {
+    const next = s.convs[sessionId]
+    return next && kept.current && sameThread(kept.current, next) ? kept.current : kept.current = next
+  })
+}
+
+/** The work of one turn. The turn being answered follows its own live text, so a piece of it redraws nothing else. */
+const TurnProcess = memo(function TurnProcess({ sessionId, onLiveText, ...process }: Omit<ComponentProps<typeof Process>, 'draft' | 'thinking'> & { sessionId: string; onLiveText: () => void }) {
+  const draft = useApp(s => process.active ? s.convs[sessionId]?.draft : undefined), thinking = useApp(s => process.active ? s.convs[sessionId]?.thinking : undefined)
+  useLayoutEffect(() => { if (draft) onLiveText() }, [draft])
+  return <Process {...process} draft={draft} thinking={thinking} />
+})
+
 export function Conversation({ sessionId, compact = false }: { sessionId: string; compact?: boolean }) {
   const { t } = useI18n()
-  const conv = useApp(s => s.convs[sessionId])
+  const conv = useThread(sessionId)
   const sendingItems = useApp(s => s.sendingItems?.[sessionId])
   // Targeted selectors avoid rerendering the active conversation when unrelated catalog entries update.
-  const summary = useApp(s => s.sessions.find(item => item.id === sessionId))
-  const memberSignature = useApp(s => s.sessions.filter(m => m.coordinatorId === sessionId).map(m => m.id).join(','))
+  const summary = useApp(s => sessionById(s.sessions, sessionId))
+  const memberSignature = useApp(s => memberIds(s.sessions, sessionId))
   const accounts = useApp(s => s.accounts)
   const status = useApp(s => s.statuses[sessionId] ?? 'idle')
   const background = useApp(s => s.backgrounds[sessionId])
@@ -153,33 +183,55 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
   const [findOpen, setFindOpen] = useState(false)
   const [findFocusTick, setFindFocusTick] = useState(0)
   const [findMessageId, setFindMessageId] = useState<string | undefined>()
-  const toggleFind = useCallback(() => setFindOpen(prev => { if (!prev) setFindFocusTick(n => n + 1); return !prev }), [])
-  const closeFind = useCallback(() => setFindOpen(false), [])
-
-  useEffect(() => {
-    if (compact) return
-    const onFind = (e: Event) => { e.preventDefault(); setFindOpen(true); setFindFocusTick(n => n + 1) }
-    window.addEventListener(OPEN_CONVERSATION_FIND, onFind)
-    return () => window.removeEventListener(OPEN_CONVERSATION_FIND, onFind)
-  }, [compact])
-
-  const lastItem = conv?.items.at(-1)
-  const findContentKey = `${conv?.items.length ?? 0}:${lastItem?.id ?? ''}:${lastItem?.kind === 'text' ? lastItem.text.length : 0}:${conv?.hiddenBefore ?? 0}`
   const activeHighlightId = findMessageId ?? jump?.resolvedId
   const prevTurns = useRef<ConversationTurn[]>([])
   const working = status === 'running' || status === 'starting' || status === 'waiting'
   const turns = useMemo(() => (prevTurns.current = stabilizeTurns(prevTurns.current, conversationTurns(conv?.items ?? [], working))), [conv?.items, working])
   const fullQuota = useApp(st => isFullQuotaActive(st.prefs))
   const account = resolveDisplayAccount(accounts, summary, working || !!background?.count, undefined, fullQuota)
-  const loadEarlierPage = useCallback(() => loadEarlier(sessionId), [sessionId])
-  const scroll = useConversationScroll(sessionId, !!conv && (conv.loaded || conv.items.length > 0), [conv?.items, conv?.draft, conv?.pending, conv?.limit, status, sendingItems], {
-    hasMore: !!conv?.history.hasMore, loading: !!conv?.loading, auto: !conv?.loadError && !jump?.pending, load: loadEarlierPage
+  const { start, drawn, drawMore, drawTo } = useTurnWindow(turns, !!conv?.loaded, savedAnchor(sessionId))
+  const loadEarlierPage = useCallback(async () => { if (!flushSync(() => drawMore())) await loadEarlier(sessionId) }, [sessionId])
+  const scroll = useConversationScroll(sessionId, !!conv && (conv.loaded || conv.items.length > 0), [conv?.items, start, conv?.pending, conv?.limit, status, sendingItems], {
+    hasMore: start > 0 || !!conv?.history.hasMore, loading: !start && !!conv?.loading, auto: start > 0 || !conv?.loadError && !jump?.pending, load: loadEarlierPage
   }, !!conv?.loaded)
+  const { hold } = scroll
+  const drawWhole = useCallback(() => { flushSync(() => drawMore(Infinity, hold)) }, [])
+  useEffect(() => {
+    // Select all and going to the top reach every message, drawn or not, unless they are meant for something else.
+    const own = () => scroll.scroller.current?.closest('.conversation')
+    const onSelectAll = (e: Event) => { if (e.target === document.body && !behindLayer(own())) drawWhole() }
+    const onTop = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.key !== 'Home' && !(e.key === 'ArrowUp' && e.metaKey) || behindLayer(own())) return
+      const target = e.target as Element
+      if ((target === document.body || own()?.contains(target)) && !target.closest('input, textarea, select, [contenteditable]')) drawWhole()
+    }
+    document.addEventListener('selectstart', onSelectAll)
+    window.addEventListener('keydown', onTop)
+    window.addEventListener(DRAW_WHOLE_THREAD, drawWhole)
+    return () => { document.removeEventListener('selectstart', onSelectAll); window.removeEventListener('keydown', onTop); window.removeEventListener(DRAW_WHOLE_THREAD, drawWhole) }
+  }, [])
+  useLayoutEffect(() => {
+    // Turns folded into one line can leave nothing to scroll: twice as many are drawn until there is.
+    const element = scroll.scroller.current
+    if (start && element?.clientHeight && element.scrollHeight <= element.clientHeight) drawMore(turns.length - start, hold)
+  }, [start, turns])
+
+  const toggleFind = useCallback(() => { drawWhole(); setFindOpen(prev => { if (!prev) setFindFocusTick(n => n + 1); return !prev }) }, [])
+  const closeFind = useCallback(() => setFindOpen(false), [])
+  useEffect(() => {
+    if (compact) return
+    const onFind = (e: Event) => { e.preventDefault(); drawWhole(); setFindOpen(true); setFindFocusTick(n => n + 1) }
+    window.addEventListener(OPEN_CONVERSATION_FIND, onFind)
+    return () => window.removeEventListener(OPEN_CONVERSATION_FIND, onFind)
+  }, [compact])
+  const lastItem = conv?.items.at(-1)
+  const findContentKey = `${start}:${conv?.items.length ?? 0}:${lastItem?.id ?? ''}:${lastItem?.kind === 'text' ? lastItem.text.length : 0}:${conv?.hiddenBefore ?? 0}`
   const foregroundTurn = useMemo(() => turns.findLast(turn => !deferredUserTurn(turn.user))?.id, [turns])
   const releaseTurn = useMemo(() => turns.find(turn => turn.id === foregroundTurn), [turns, foregroundTurn])
   const { pauseFollow } = scroll
   const backgroundTurn = background?.count && !background.unconfirmed ? foregroundTurn : undefined
-  const traffic = useTraffic(turns, backgroundTurn, activeHighlightId, pauseFollow)
+  const revealRun = useCallback((first: string) => { flushSync(() => drawTo(first)) }, [])
+  const traffic = useTraffic(turns, backgroundTurn, activeHighlightId, pauseFollow, revealRun, drawn[0]?.id)
   const engine: ReceiptEngine = status === 'waiting' ? 'waiting' : working ? 'working' : 'idle'
   const checkDelivery = useCallback(() => refreshConversation(sessionId), [sessionId])
   // Media paths the agent actually used, so a reply naming only `shot.png` previews the right file.
@@ -193,8 +245,10 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
     scroll.pauseFollow()
     if (!jump.resolvedId) return
     let frame = 0, attempts = 0
+    const target = () => [...(scroll.scroller.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [])].find(n => n.dataset.messageId === jump.resolvedId)
     const reveal = () => {
-      const node = [...(scroll.scroller.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? [])].find(n => n.dataset.messageId === jump.resolvedId)
+      if (!target()) drawWhole()
+      const node = target()
       if (node) { node.scrollIntoView?.({ block: 'center' }); node.focus({ preventScroll: true }) }
       else if (++attempts < 10) frame = requestAnimationFrame(reveal)
     }
@@ -209,6 +263,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
   } as SessionSummary)
   const activity = conversationActivity(s, { status, background, error })
   const reading = !!conv?.loading && !scroll.loadingEarlier
+  const older = (conv?.hiddenBefore ?? 0) + turns.slice(0, start).reduce((sum, turn) => sum + (turn.user ? 1 : 0) + turn.process.length + turn.messages.length, 0)
   // The turn at work and the background tasks already say this in the thread and above the composer.
   const saidBelow = !reading && !activity.queued && !activity.unconfirmed && ['starting', 'running', 'background'].includes(activity.kind)
 
@@ -241,9 +296,9 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
               {compact && conv?.loaded && !conv.items.length && <div className="apex-chat-empty"><strong>{t('Que veux-tu changer ?', 'What would you like to change?')}</strong><span>{t('Cette conversation reste ici pour la prochaine fois.', 'This conversation stays here for next time.')}</span></div>}
               {!conv && <div className="loading" role="status">{t('Chargement…')}</div>}
               {conv?.loadError && <div className="history-error" role="alert"><span>{t('Historique non actualisé', 'History not refreshed')} : {conv.loadError}</span><button type="button" className="btn small" disabled={conv.loading} onClick={() => void scroll.preserve(() => refreshConversation(sessionId))}>{t('Réessayer la lecture', 'Retry loading')}</button></div>}
-              {conv?.history.hasMore && <div className="history-toolbar"><button type="button" className="btn small" disabled={conv.loading} onClick={scroll.loadEarlier}>{conv.loading ? t('Lecture…', 'Reading…') : t('Charger les messages précédents', 'Load earlier messages')}</button>{conv.hiddenBefore > 0 && <span className="small muted">{conv.hiddenBefore} {t('éléments plus anciens', 'older items')}</span>}</div>}
+              {conv && (start > 0 || conv.history.hasMore) && <div className="history-toolbar"><button type="button" className="btn small" disabled={!start && conv.loading} onClick={scroll.loadEarlier}>{!start && conv.loading ? t('Lecture…', 'Reading…') : t('Charger les messages précédents', 'Load earlier messages')}</button>{older > 0 && <span className="small muted">{older} {t('éléments plus anciens', 'older items')}</span>}</div>}
               {conv?.history.limited && <div className="notice info">{t('Affichage borné pour les très longs historiques. L’historique natif est conservé.', 'Display is bounded for very long histories. Native history is retained.')}</div>}
-              {turns.map(turn => {
+              {drawn.map(turn => {
                 const user = turn.user?.kind === 'user' ? turn.user : undefined
                 const turnProvider = user?.provider ?? s.provider
                 const currentModel = account?.models?.find(m => m.value === s.model)?.resolvedModel ?? s.model
@@ -254,7 +309,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
                 <div className={`conversation-turn${quiet ? ' quiet-turn' : ''}`} key={turn.id} data-turn-id={turn.id} hidden={empty}>
                   {traffic.runLine(turn.id)}
                   {user && <div data-message-id={user.id} tabIndex={-1} hidden={folded} className={traffic.className(user.id)}><ItemView item={user} searchHighlight={activeHighlightId === user.id} work={showProcess ? undefined : turn} engine={user.delivery && user.delivery !== 'sent' ? engine : undefined} onInspect={pauseFollow} onOpenChange={markOpen} onCheckDelivery={checkDelivery} /></div>}
-                  {showProcess && <Process quiet={quiet} openKey={processKey} startedAt={user?.timestamp} acknowledged={user?.delivery === 'sent'} provider={turnProvider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} draft={turn.active ? conv?.draft : undefined} thinking={conv?.thinking} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={simulationModel} backgroundActive={turn.id === backgroundTurn} onInspect={pauseFollow} onOpenChange={markOpen} />}
+                  {showProcess && <TurnProcess sessionId={sessionId} onLiveText={scroll.settle} quiet={quiet} openKey={processKey} startedAt={user?.timestamp} acknowledged={user?.delivery === 'sent'} provider={turnProvider} starting={turn.active && status === 'starting'} searchItemId={activeHighlightId} items={turn.process} active={turn.active} completed={turn.completed} waiting={turn.active && status === 'waiting'} usage={turn.usage} models={turn.models} hasResponse={turn.messages.some(item => item.kind === 'text')} simulationModel={simulationModel} backgroundActive={turn.id === backgroundTurn} onInspect={pauseFollow} onOpenChange={markOpen} />}
                   {turn.messages.map(item => <Fragment key={item.id}>{traffic.runLine(item.id)}<div data-message-id={item.id} tabIndex={-1} hidden={traffic.folded(item.id)} className={traffic.className(item.id)}><ItemView item={item} searchHighlight={activeHighlightId === item.id} onInspect={pauseFollow} onOpenChange={traffic.markOpen} />{!compact && item.kind==='text' && item.text.trim() && <button className="work-reply" type="button" title={t('Vérifier tout ou partie de cette réponse','Check this reply or the selected passage')} onMouseDown={e=>e.preventDefault()} onClick={e=>{
                     const selection=window.getSelection(), host=e.currentTarget.parentElement
                     const selected=selection && !selection.isCollapsed && host?.contains(selection.anchorNode) && host.contains(selection.focusNode) ? selection.toString().trim() : ''
@@ -274,7 +329,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
           <ReleaseProgress key={`${sessionId}:${foregroundTurn ?? 'none'}`} turn={releaseTurn} activity={activity} updates={updates ?? undefined} />
           {conv?.actionError && <div className="history-error" role="alert"><span>{conv.actionError}</span><button type="button" className="icon-button" aria-label={t('Masquer cette erreur', 'Dismiss this error')} onClick={() => dismissActionError(sessionId)}><IconX width={12} height={12} /></button></div>}
           <BackgroundActivity state={background} sessionId={sessionId} canStop={activity.canStopLocal} />
-          <CloudActivity sessionId={sessionId} />
+          <ThreadCloudActivity sessionId={sessionId} />
           {conv?.limit && <LimitBanner sessionId={sessionId} limit={conv.limit} accounts={accounts} />}
           {!conv?.limit && <SignInBanner sessionId={sessionId} account={account} accounts={accounts} items={conv?.items} working={working} />}
           {summary?.heldElsewhere && status === 'idle' && (
@@ -288,7 +343,7 @@ export function Conversation({ sessionId, compact = false }: { sessionId: string
               </div>
             </div>
           )}
-          <Composer sessionId={sessionId} />
+          <ThreadComposer sessionId={sessionId} />
         </div>
       </div>
     </KnownFilesContext.Provider></LocalFileContext.Provider></CodeSessionContext.Provider>

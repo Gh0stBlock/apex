@@ -5,11 +5,17 @@ import {conversationTurns} from './process'
 import {pullRequestUrls} from './pullRequests'
 import {isTypedPrompt} from './transcript'
 import {queuedCommandUserEntry} from './pendingMessages'
-import type {ConversationSnapshot,Effort,SessionSummary} from './types'
+import {PERMISSION_MODES,type ConversationSnapshot,type Effort,type PermissionMode,type SessionSummary} from './types'
 import {conversationLink} from './conversationLinks'
 
+/** At work, or holding a message its engine has not read yet: a prompt sent now joins that work instead of starting a turn. */
+export const conversationBusy=(s:Pick<SessionSummary,'status'|'background'|'pendingMessages'>):boolean=>s.status==='running' || s.status==='starting' || s.status==='waiting' || !!s.background?.count || !!s.pendingMessages?.queued
+
 /** A validated launch waiting for a free worker slot. It leaves the receipt before dispatch, so it can never run twice. */
-export interface WorkerMission {title:string;prompt:string;cwd:string;accountId:string;model:string;effort:Effort}
+export interface WorkerMission {title:string;prompt:string;cwd:string;accountId:string;model:string;effort:Effort
+  /** What the organizer was allowed when it asked. Absent in older saves. */
+  permissionMode?:PermissionMode
+}
 export interface WorkerStartReceipt {childId:string;payloadHash:string;state:'queued'|'starting'|'prepared'|'started'|'unconfirmed'|'cancelled';createdAt:number;error?:string;mission?:WorkerMission}
 export const MAX_WORKER_STARTS=64
 export interface ConversationMessageReceipt {targetId:string;payloadHash:string;state:'dispatching'|'delivered'|'submitted'|'unconfirmed';createdAt:number;error?:string}
@@ -20,6 +26,8 @@ export interface ConversationConfigReceipt {targetId:string;payloadHash:string;s
 }
 export const MAX_CONVERSATION_CONFIGS=1024
 const HASH=/^[a-f0-9]{64}$/
+/** What an agent chooses and keeps to ask for the same thing again without repeating it. */
+export const REQUEST_ID=/^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/
 const validTarget=(id:unknown)=>typeof id==='string' && !!id && id.length<=256
 /** A persisted receipt map (at most `max` rows under sha-256 keys): `read` checks and normalizes the row-specific fields. */
 function savedReceipts<T extends {payloadHash:string;state:string;createdAt:number;error?:string},R>(value:unknown,max:number,states:readonly T['state'][],read:(item:T)=>R|undefined):Record<string,R & Pick<T,'createdAt'|'error'>> {
@@ -38,7 +46,7 @@ export function savedConversationConfigs(value:unknown):Record<string,Conversati
   return savedReceipts(value,MAX_CONVERSATION_CONFIGS,['scheduled','applying','applied','unconfirmed'],(item:ConversationConfigReceipt)=>{
     if(!validTarget(item.targetId))return
     const route=item.scheduled
-    const scheduled=item.state==='scheduled' && route && typeof route.requestId==='string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{2,79}$/.test(route.requestId)
+    const scheduled=item.state==='scheduled' && route && typeof route.requestId==='string' && REQUEST_ID.test(route.requestId)
       && validTarget(route.accountId) && HASH.test(route.expected) ? route : undefined
     return {targetId:item.targetId,payloadHash:item.payloadHash,...(scheduled?{scheduled}:{}),state:item.state==='applying' || (item.state==='scheduled' && !scheduled)?'unconfirmed' as const:item.state}
   })
@@ -50,7 +58,8 @@ export function savedConversationMessages(value:unknown):Record<string,Conversat
 function savedMission(value:unknown):WorkerMission|undefined {
   const item=value as WorkerMission|undefined
   if(!item || typeof item!=='object' || ![item.title,item.prompt,item.cwd,item.accountId,item.model,item.effort].every(text=>typeof text==='string' && !!text && text.length<=32000))return
-  return {title:item.title,prompt:item.prompt,cwd:item.cwd,accountId:item.accountId,model:item.model,effort:item.effort}
+  return {title:item.title,prompt:item.prompt,cwd:item.cwd,accountId:item.accountId,model:item.model,effort:item.effort,
+    ...(PERMISSION_MODES.some(option=>option.value===item.permissionMode)?{permissionMode:item.permissionMode}:{})}
 }
 export function savedWorkerStarts(value:unknown):Record<string,WorkerStartReceipt> {
   return savedReceipts(value,MAX_WORKER_STARTS,['queued','starting','prepared','started','unconfirmed','cancelled'],(item:WorkerStartReceipt)=>{

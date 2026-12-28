@@ -1,5 +1,6 @@
 import { providerOf, usageLimited, type Account, type ModelOption, type SessionSummary } from '../../shared/types'
 import { getState } from './store'
+import { dateLocale, hourMinute, timeAgo } from './time'
 import { translate } from './i18n'
 
 export function folderName(cwd: string): string {
@@ -14,28 +15,11 @@ export function shortPath(cwd: string): string {
 export function clockTime(epochSeconds: number): string {
   const d = new Date(epochSeconds * 1000)
   const sameDay = d.toDateString() === new Date().toDateString()
-  const locale = getState().prefs.language === 'en' ? 'en-GB' : 'fr-FR'
-  const hm = d.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-  return sameDay ? hm : `${d.toLocaleDateString(locale, { weekday: 'short', day: 'numeric' })} ${hm}`
+  const { language } = getState().prefs, hm = hourMinute(d.getTime(), language)
+  return sameDay ? hm : `${d.toLocaleDateString(dateLocale(language), { weekday: 'short', day: 'numeric' })} ${hm}`
 }
 
-export function relative(ms: number): string {
-  const diff = Date.now() - ms
-  const min = Math.round(diff / 60000)
-  if (getState().prefs.language === 'en') {
-    if (min < 1) return 'just now'
-    if (min < 60) return `${min} min ago`
-    const hours = Math.round(min / 60)
-    return hours < 24 ? `${hours} h ago` : `${Math.round(hours / 24)} d ago`
-  }
-  if (min < 1) return 'à l’instant'
-  if (min < 60) return `il y a ${min} min`
-  const h = Math.round(min / 60)
-  if (h < 24) return `il y a ${h} h`
-  const d = Math.round(h / 24)
-  if (d < 30) return `il y a ${d} j`
-  return new Date(ms).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })
-}
+export const relative = (ms: number): string => timeAgo(ms, getState().prefs.language)
 
 export function percent(u: number | undefined): string {
   return u === undefined ? '–' : `${Math.round(u * 100)} %`
@@ -63,18 +47,18 @@ export const EFFORT_LABELS: Record<string, string> = {
   ultra: 'Ultra'
 }
 
-export interface Group {
+export interface Group<T> {
   key: string
   label: string
-  sessions: SessionSummary[]
+  sessions: T[]
 }
 
-export function groupSessions(list: SessionSummary[]): Group[] {
+export function groupSessions<T extends Pick<SessionSummary, 'pinned' | 'lastActivityAt'>>(list: T[]): Group<T>[] {
   const startOfToday = new Date()
   startOfToday.setHours(0, 0, 0, 0)
   const t0 = startOfToday.getTime()
   const day = 86400000
-  const groups: Group[] = [
+  const groups: Group<T>[] = [
     { key: 'pinned', label: 'Épinglées', sessions: [] },
     { key: 'today', label: 'Aujourd’hui', sessions: [] },
     { key: 'yesterday', label: 'Hier', sessions: [] },

@@ -27,6 +27,7 @@ class Server extends EventEmitter {
   autoComplete = true
   startFailure = false
   turnCounter=0
+  waiting=0
   activeTurn?:string
   /** Mirrors the observed official behavior: the steered input echoes with its client id. */
   steerEcho:'before'|'after'|'none'='before'
@@ -685,7 +686,7 @@ describe('Same conversation across engines', () => {
     t.store.patchAccount('claude-a',{usage:{status:'allowed',updatedAt:Date.now(),fiveHour:{utilization:.93,resetsAt:future},sevenDay:{utilization:.2,resetsAt:future+86400}}})
     t.store.patchAccount('claude-b',{usage:{status:'allowed',updatedAt:Date.now(),fiveHour:{utilization:.25,resetsAt:future+1800},sevenDay:{utilization:.2,resetsAt:future+86400}}})
     await t.router.start({cwd:t.dir,accountId:'claude-a',accountRouting:'auto',model:'claude-opus-5-5',effort:'xhigh',permissionMode:'bypassPermissions'},'Hello',[])
-    expect(t.claude.startSession).toHaveBeenCalledWith(expect.objectContaining({accountId:'claude-b',accountRouting:'auto'}),'Hello',[],[],undefined,undefined)
+    expect(t.claude.startSession).toHaveBeenCalledWith(expect.objectContaining({accountId:'claude-b',accountRouting:'auto'}),'Hello',[],[],undefined,undefined,'typed')
     await t.router.update('stable',{accountId:t.a.id,accountRouting:'manual'},false,undefined,true)
     expect(t.store.session('stable')).toMatchObject({provider:'codex',accountId:t.a.id})
     expect(t.store.session('stable').accountRouting).toBeUndefined()
@@ -981,5 +982,274 @@ describe('Messages sent during a ChatGPT response', () => {
       expect(kinds().slice(end-start)).toContain('turn-done');expect(kinds().slice(end-start).indexOf('draft:null:false')).toBeLessThan(kinds().slice(end-start).indexOf('turn-done'))
       await vi.advanceTimersByTimeAsync(200);expect(kinds().at(-1)).not.toMatch(/^draft:Tail/)
     }finally{vi.useRealTimers()}
+  })
+  it('indexes Codex threads instead of scanning all sessions on every notification',async()=>{
+    const t=setup();await t.accounts.refresh(t.a.id);t.server.autoComplete=false
+    // Cold state: no Codex sessions mapped yet.
+    expect(t.codex.conversationOf('missing-thread')).toBeUndefined()
+    for(let i=0;i<200;i++)t.store.patchSession(`other-${i}`,{provider:i%2?'codex':'claude',accountId:t.a.id,threadId:`thread-${i}`})
+    const id=await t.codex.startSession({cwd:t.dir,accountId:t.a.id,model:'gpt-test',effort:'xhigh',permissionMode:'plan'},'Index me',[])
+    const entriesSpy=vi.spyOn(Object,'entries')
+    try{
+      const sessionScans=()=>entriesSpy.mock.calls.filter(([target])=>target===t.store.state.sessions).length
+      for(let i=0;i<50;i++)t.server.notice('item/agentMessage/delta',{threadId:'native-thread',turnId:'turn-1',itemId:'a',delta:'x'})
+      for(let i=0;i<10;i++)expect(t.codex.conversationOf('native-thread')).toBe(id)
+      expect(sessionScans()).toBeLessThanOrEqual(1)
+      // Store mutation invalidates the index and picks up the new mapping.
+      t.store.patchSession('added-codex',{provider:'codex',accountId:t.a.id,threadId:'thread-added'})
+      expect(t.codex.conversationOf('thread-added')).toBe('added-codex')
+      expect(sessionScans()).toBeLessThanOrEqual(2)
+    }finally{entriesSpy.mockRestore()}
+  })
+  it('evicts finished Codex runtimes beyond the cap only when safe, and preserves reopen and send',async()=>{
+    const t=setup();await t.accounts.refresh(t.a.id)
+    const turnsByThread=new Map<string,any[]>()
+    let threadSeq=0
+    const origCall=t.server.call.bind(t.server)
+    t.server.call=async(method,params={})=>{
+      if(method==='thread/start'){
+        t.server.calls.push({method,params})
+        const threadId=`thr-${++threadSeq}`
+        turnsByThread.set(threadId,[])
+        return {thread:{id:threadId}}
+      }
+      if(method==='thread/resume'){
+        t.server.calls.push({method,params})
+        return {thread:{id:params.threadId}}
+      }
+      if(method==='thread/turns/list'){
+        t.server.calls.push({method,params})
+        return {data:turnsByThread.get(params.threadId) ?? [],nextCursor:null}
+      }
+      if(method==='turn/start'){
+        t.server.calls.push({method,params})
+        const num=++t.server.turnCounter,turnId=`turn-${num}`,replyId=`reply-${num}`
+        const userText=params.input?.find((x:any)=>x.type==='text')?.text ?? ''
+        const turnItems=[
+          {id:`user-${num}`,clientId:params.clientUserMessageId,type:'userMessage',content:[{type:'text',text:userText}]},
+          {id:replyId,type:'agentMessage',text:`Answer ${num}`}
+        ]
+        if(t.server.autoComplete){
+          turnsByThread.set(params.threadId,[...(turnsByThread.get(params.threadId) ?? []),{id:turnId,items:turnItems}])
+        }
+        t.server.notice('turn/started',{threadId:params.threadId,turn:{id:turnId}})
+        t.server.notice('item/completed',{threadId:params.threadId,turnId,item:turnItems[0]})
+        if(t.server.autoComplete){
+          t.server.notice('item/completed',{threadId:params.threadId,turnId,item:turnItems[1]})
+          t.server.notice('turn/completed',{threadId:params.threadId,turn:{id:turnId,status:'completed',error:null}})
+        }else t.server.activeTurn=turnId
+        return {turn:{id:turnId,status:'inProgress'}}
+      }
+      return origCall(method,params)
+    }
+
+    const startFinished=async(prompt:string)=>t.codex.startSession({cwd:t.dir,accountId:t.a.id,model:'gpt-test',effort:'xhigh',permissionMode:'plan'},prompt,[])
+    const runtimes=(t.codex as any).runtimes as Map<string,any>
+
+    // Protected runtimes created first (oldest in LRU): must never be evicted.
+    t.server.autoComplete=false
+    const keepRunning=await startFinished('Running')
+    t.server.autoComplete=true
+
+    const keepPending=await startFinished('Pending')
+    runtimes.get(keepPending).pending.set('req-1',{request:{id:1},card:{requestId:'req-1',provider:'codex',toolName:'Bash',input:{}},server:t.server})
+
+    const keepUnconfirmed=await startFinished('Unconfirmed')
+    t.store.stageOutgoingMessage(keepUnconfirmed,{id:'out-1',kind:'user',text:'Pending outbox',delivery:'unconfirmed'})
+
+    const keepLimited=await startFinished('Limited')
+    runtimes.get(keepLimited).limit={accountId:t.a.id,message:'limit'}
+
+    const keepDrafted=await startFinished('Drafted')
+    runtimes.get(keepDrafted).draft='streaming...'
+
+    // 16 clean finished threads: oldest 4 should be evicted.
+    const finished:string[]=[]
+    for(let i=0;i<16;i++)finished.push(await startFinished(`Clean ${i}`))
+
+    const liveBefore=[...t.codex.liveIds()]
+    for(const keep of [keepRunning,keepPending,keepUnconfirmed,keepLimited,keepDrafted]){
+      expect(liveBefore,`should keep ${keep}`).toContain(keep)
+    }
+    expect(liveBefore).not.toContain(finished[0])
+    expect(liveBefore).not.toContain(finished[1])
+    expect(liveBefore).not.toContain(finished[2])
+    expect(liveBefore).not.toContain(finished[3])
+    expect(liveBefore).toContain(finished[15])
+
+    // Opening finished[0] again after eviction restores the same user + assistant items from thread/turns/list.
+    const reopened=await t.codex.snapshot(finished[0])
+    expect(reopened.items.filter(item=>item.kind==='user').map(item=>item.text)).toContain('Clean 0')
+    expect(reopened.items.some(item=>item.kind==='text' && item.text.startsWith('Answer '))).toBe(true)
+
+    // Sending to finished[1] (still evicted) resumes the thread and sends cleanly.
+    expect([...t.codex.liveIds()]).not.toContain(finished[1])
+    const resumeBefore=t.server.calls.filter(c=>c.method==='thread/resume').length
+    await t.codex.send(finished[1],'Follow up after eviction')
+    expect(t.server.calls.filter(c=>c.method==='thread/resume').length).toBe(resumeBefore+1)
+    expect((await t.codex.snapshot(finished[1])).items.filter(item=>item.kind==='user').map(item=>item.text)).toContain('Follow up after eviction')
+  })
+
+  it('stops an idle codex app-server 30 minutes after a turn and preserves threads, logins, approvals and limits',async()=>{
+    vi.useFakeTimers()
+    try{
+      const dir=mkdtempSync(join(tmpdir(),'relais-codex-reap-'))
+      const store=new Store(dir)
+      const servers:Server[]=[]
+      let codex!:CodexSessions
+      const accounts=new CodexAccounts({
+        store,
+        changed:()=>undefined,
+        openLogin:async()=>undefined,
+        spawn:async()=>{const s=new Server();s.turnCounter=servers.length*100;servers.push(s);return s},
+        releaseIdle:id=>codex.releaseIdleAccount(id)
+      })
+      const a=accounts.create({label:'ChatGPT',color:'#000',letter:'C'})
+      const events:RelaisEvent[]=[]
+      codex=new CodexSessions({store,accounts,changed:()=>undefined,emit:e=>events.push(e),notify:()=>undefined})
+      cleanups.push(async()=>{await codex.shutdown();store.flush()})
+
+      // Cold server that never ran a turn (only refresh + scan) is never stopped even after 60 minutes.
+      await accounts.refresh(a.id)
+      await codex.scan()
+      expect(servers).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(60*60*1000)
+      expect(servers[0].alive).toBe(true)
+
+      // After running a turn, server stays alive for 29 min even across periodic scans, then stops at 30 min.
+      const id=await codex.startSession({cwd:dir,accountId:a.id,model:'gpt-test',effort:'xhigh',permissionMode:'plan'},'First turn',[])
+      await vi.advanceTimersByTimeAsync(29*60*1000)
+      await codex.scan()
+      expect(servers[0].alive).toBe(true)
+      const noticesBefore=events.filter(e=>e.type==='session' && e.event.type==='items' && e.event.patches.some(p=>p.kind==='notice')).length
+      await vi.advanceTimersByTimeAsync(2*60*1000)
+      expect(servers[0].alive).toBe(false)
+      const noticesAfter=events.filter(e=>e.type==='session' && e.event.type==='items' && e.event.patches.some(p=>p.kind==='notice')).length
+      expect(noticesAfter).toBe(noticesBefore)
+
+      // Next send starts a fresh app-server, resumes the thread and completes.
+      await codex.send(id,'Second turn on fresh server')
+      expect(servers).toHaveLength(2)
+      expect(servers[1].alive).toBe(true)
+      expect(servers[1].calls.some(c=>c.method==='thread/resume' && c.params.threadId==='native-thread')).toBe(true)
+
+      // A command left running by a finished turn (a dev server) dies with the server: it stays until the command ends.
+      servers[1].notice('item/started',{threadId:'native-thread',turnId:'old',item:{type:'commandExecution',id:'dev',command:'npm run dev',status:'inProgress'}})
+      await vi.advanceTimersByTimeAsync(90*60*1000)
+      expect(servers[1].alive).toBe(true)
+      servers[1].notice('item/completed',{threadId:'native-thread',turnId:'old',item:{type:'commandExecution',id:'dev',command:'npm run dev',status:'completed'}})
+      await vi.advanceTimersByTimeAsync(29*60*1000)
+      expect(servers[1].alive).toBe(true)
+
+      // Nor does it stop while the history of a conversation is being read.
+      store.patchSession('reading',{provider:'codex',accountId:a.id,threadId:'reading-thread',cwd:dir})
+      const call=servers[1].call.bind(servers[1])
+      let answer!:(page:any)=>void,asked!:()=>void
+      const page=new Promise<any>(resolve=>{answer=resolve}),started=new Promise<void>(resolve=>{asked=resolve})
+      servers[1].call=async(method:string,params:any)=>{if(method!=='thread/turns/list' || params?.threadId!=='reading-thread')return call(method,params);asked();return page}
+      const reading=codex.snapshot('reading');await started
+      await vi.advanceTimersByTimeAsync(5*60*1000)
+      expect(servers[1].alive).toBe(true)
+      answer({data:[]});await reading;servers[1].call=call
+
+      // Nor while any other answer is expected: a copy, a list.
+      servers[1].waiting=1
+      await vi.advanceTimersByTimeAsync(5*60*1000)
+      expect(servers[1].alive).toBe(true)
+      servers[1].waiting=0
+      servers[1].notice('item/completed',{threadId:'native-thread',turnId:'old',item:{type:'commandExecution',id:'last',command:'true',status:'completed'}})
+
+      // Active turn + pending approval lasting >30 min must NOT stop the server.
+      servers[1].autoComplete=false
+      await codex.send(id,'Long running turn')
+      servers[1].emit('request',{id:77,method:'item/commandExecution/requestApproval',params:{threadId:'native-thread',command:'echo hi'}})
+      await vi.advanceTimersByTimeAsync(45*60*1000)
+      expect(servers[1].alive).toBe(true)
+      codex.respond(id,'77',{behavior:'allow'})
+      servers[1].notice('turn/completed',{threadId:'native-thread',turn:{id:servers[1].activeTurn!,status:'failed',error:{message:'Quota limit',codexErrorInfo:'rateLimitExceeded'}}})
+      // Server stays alive for 29 min after turn completion, and preserves r.limit + account.usage across stop.
+      await vi.advanceTimersByTimeAsync(29*60*1000)
+      expect(servers[1].alive).toBe(true)
+
+      // Login in progress prevents stopping the server at 30 min.
+      await accounts.login(a.id)
+      await vi.advanceTimersByTimeAsync(5*60*1000)
+      expect(servers[1].alive).toBe(true)
+      await accounts.cancelLogin(a.id)
+
+      // Once login is cancelled and idle >=30 min, server stops while keeping limit & account usage intact.
+      await vi.advanceTimersByTimeAsync(2*60*1000)
+      expect(servers[1].alive).toBe(false)
+      expect((await codex.snapshot(id)).limit).toMatchObject({accountId:a.id,message:'Quota limit'})
+      expect(store.account(a.id)?.usage?.windows?.length).toBeGreaterThan(0)
+    }finally{vi.useRealTimers()}
+  })
+
+  it('does not let an older refresh clear a newer in-flight refresh entry from CodexAccounts',async()=>{
+    const t=setup()
+    let finishFirst!:()=>void
+    const firstGate=new Promise<void>(resolve=>{finishFirst=resolve})
+    let calls=0
+    const origCall=t.server.call.bind(t.server)
+    t.server.call=async(method,params={})=>{
+      if(method==='account/read' && ++calls===1)await firstGate
+      return origCall(method,params)
+    }
+    const first=t.accounts.refresh(t.a.id)
+    const refreshes=(t.accounts as any).refreshes as Map<string,Promise<void>>
+    const replacement=new Promise<void>(()=>undefined)
+    refreshes.set(t.a.id,replacement)
+    finishFirst()
+    await first
+    expect(refreshes.get(t.a.id)).toBe(replacement)
+  })
+
+  it('passes -c analytics.enabled=false to codex app-server only when silenceEngineTelemetry is on',async()=>{
+    const dir=mkdtempSync(join(tmpdir(),'relais-codex-tel-'))
+    const argvLog=join(dir,'argv.jsonl')
+    const script=join(dir,'fake-codex.mjs')
+    writeFileSync(script,`
+      import { appendFileSync } from 'node:fs'
+      appendFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)) + '\\n')
+      let buf=''
+      process.stdin.setEncoding('utf8')
+      process.stdin.on('data',c=>{
+        buf+=c
+        let i
+        while((i=buf.indexOf('\\n'))>=0){
+          const line=buf.slice(0,i);buf=buf.slice(i+1)
+          const msg=JSON.parse(line)
+          if(msg.method==='initialize')process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:msg.id,result:{}}) + '\\n')
+        }
+      })
+    `)
+    const bin=join(dir,'codex')
+    writeFileSync(bin,`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`,{mode:0o755})
+    const store=new Store(dir)
+    let silenced=false
+    const accounts=new CodexAccounts({
+      store,
+      changed:()=>undefined,
+      openLogin:async()=>undefined,
+      resolveBin:async()=>bin,
+      silenceTelemetry:()=>silenced
+    })
+    const a=accounts.create({label:'ChatGPT',color:'#000',letter:'C'})
+    try{
+      // Default / switch off: analytics.enabled=false is NOT passed.
+      await accounts.server(a.id)
+      await accounts.close(a.id)
+      // Switch on: -c analytics.enabled=false IS passed alongside the other -c options.
+      silenced=true
+      await accounts.server(a.id)
+      await accounts.close(a.id)
+      const calls=readFileSync(argvLog,'utf8').trim().split('\n').map(line=>JSON.parse(line) as string[])
+      expect(calls).toHaveLength(2)
+      expect(calls[0]).toContain('app-server')
+      expect(calls[0]).not.toContain('analytics.enabled=false')
+      const idx=calls[1].indexOf('analytics.enabled=false')
+      expect(idx).toBeGreaterThan(0)
+      expect(calls[1][idx-1]).toBe('-c')
+    }finally{await accounts.shutdown();store.flush()}
   })
 })

@@ -8,6 +8,12 @@ export function ipcErrorText(err: unknown): string {
   return errorText(err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }
 
+/** True for what is gone, or covered by an open dialog or panel it is not part of: gestures there are not meant for it. */
+export function behindLayer(element: Element | null | undefined): boolean {
+  if (!element?.isConnected || element.closest('.apex-chats:not([data-state="open"])')) return true
+  return [...document.querySelectorAll('dialog[open], .modal-backdrop, .apex-chats[data-state="open"]')].some(layer => !layer.contains(element))
+}
+
 export function reducedMotion(): boolean {
   try { return matchMedia('(prefers-reduced-motion: reduce)').matches } catch { return false }
 }

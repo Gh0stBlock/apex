@@ -1,5 +1,5 @@
 import {usableResetCredits} from './resetCredits'
-import {isApiAccount,MODEL_SCOPED_LIMITS,providerOf,type Account,type Provider,type SessionStatus,type SessionSummary,type UsageWindow} from './types'
+import {isApiAccount,MODEL_SCOPED_LIMITS,providerOf,type Account,type AccountRouting,type Provider,type SessionStatus,type SessionSummary,type UsageWindow} from './types'
 
 type QuotaStatus='blocked'|'available'|'unknown'|'signed_out'
 export const FIVE_HOUR_RESERVE_PERCENT=90
@@ -319,11 +319,6 @@ function candidateLoadScore(account:Account,model:string,tier:AccountRouteTier,a
   return Number.isFinite(worst)?worst:null
 }
 
-/** True while the Load Manager optional module is enabled in prefs. */
-export function loadManagerEnabled(prefs:{modules?:Partial<Record<string,boolean>>}|undefined):boolean {
-  return prefs?.modules?.loadManager===true
-}
-
 /** Conversations currently answering, counted by account id (mirrors Engines.activeByAccount on renderer state). */
 export function activeAccountCounts(
   sessions:readonly Pick<SessionSummary,'id'|'accountId'|'status'>[],
@@ -475,4 +470,36 @@ export function providerReserveStatus(
     refreshAccountIds:ranked.map(entry=>entry.account.id),
     reserveWindow
   }
+}
+
+/** A window reopened since this reading was taken. */
+export function quotaResetPassed(usage:Account['usage'],now=Date.now()):boolean {
+  if(!usage)return false
+  const times=[usage.fiveHour?.resetsAt,usage.sevenDay?.resetsAt,...(usage.scoped?.map(window=>window.resetsAt) ?? []),usage.resetsAt]
+  return times.some(time=>validTime(time) && time*1000<=now && time*1000>usage.updatedAt)
+}
+
+/** Before a prompt leaves: from this account, from another one, or once quota reopens. */
+export type SendPlan={action:'send'}|{action:'switch';account:Account}|{action:'wait';reason:'limit'|'reserve';window?:AccountReserveWindow;dueAt:number|null}
+/**
+ * The one decision every engine and every check uses. A manual account is never moved nor held back.
+ * `accounts` and `active` are only called when the answer needs them: counting active conversations reads them all.
+ */
+export function planSend(
+  accounts:()=>readonly Account[],
+  account:Account,
+  model:string,
+  routing:AccountRouting|undefined,
+  prefs:{autoSwitch?:boolean;fullQuotaUntil?:unknown},
+  options?:{active?:()=>ReadonlyMap<string,number>|undefined;stayOnPreferred?:boolean;now?:number}
+):SendPlan {
+  const provider=providerOf(account),now=options?.now ?? Date.now()
+  if(!supportsAutoRouting(provider) || routing==='manual' || (routing!=='auto' && !prefs.autoSwitch))return {action:'send'}
+  const fullQuota=isFullQuotaActive(prefs,now),state=accountReserveState(account,model,now),{tier}=state
+  if(routing!=='auto' && tier!=='reserve' && tier!=='blocked' && !(fullQuota && tier==='overage'))return {action:'send'}
+  const pool=providerReserveStatus(accounts(),provider,model,{now,preferredId:account.id,active:options?.active?.(),stayOnPreferred:options?.stayOnPreferred,fullQuota})
+  if(pool.available)return pool.available.account.id===account.id?{action:'send'}:{action:'switch',account:pool.available.account}
+  // Paid extra usage already under way is only held back under Use full quota.
+  if(!pool.allConstrained || (!fullQuota && tier==='overage'))return {action:'send'}
+  return {action:'wait',reason:fullQuota?'limit':'reserve',window:pool.reserveWindow ?? state.reserveWindow,dueAt:pool.nextResetAtMs ?? state.earliestResetMs}
 }

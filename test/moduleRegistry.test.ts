@@ -3,6 +3,7 @@ import { CORE_CONFIG, resolveCoreConfig } from '../src/core/config'
 import { BUILTIN_MODULES } from '../src/modules/builtin'
 import { MainModuleRegistry, RendererModuleRegistry } from '../src/modules/registry'
 import type { ApexModuleBundle } from '../src/modules/types'
+import { APEX_MODULES } from '../src/shared/modules'
 
 describe('CORE_CONFIG & fork overrides', () => {
   it('defaults to safe open-source settings with officialBuild=false and showDeliveryAutofix=false', () => {
@@ -29,10 +30,11 @@ describe('CORE_CONFIG & fork overrides', () => {
 })
 
 describe('MainModuleRegistry lifecycle and zero-footprint guarantees', () => {
-  it('enforces defaultEnabled=false across all builtin modules', () => {
+  it('enforces defaultEnabled=false across all builtin modules and matches APEX_MODULES', () => {
     for (const bundle of BUILTIN_MODULES) {
       expect(bundle.manifest.defaultEnabled).toBe(false)
     }
+    expect(BUILTIN_MODULES.map(b => b.manifest.id).sort()).toEqual(APEX_MODULES.map(m => m.id).sort())
   })
 
   it('never imports or activates OFF modules and rejects IPC calls to inactive modules', async () => {

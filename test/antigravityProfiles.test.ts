@@ -162,9 +162,11 @@ describe('Google account profiles', () => {
     expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual(done)
     expect(lstatSync(target).mode & 0o777).toBe(0o600)
     expect(syncNativeOnboarding(profile, home)).toBe(false)
-    // The engine's own incomplete record is completed, keeping fields it added.
+    // The engine's own incomplete record is completed, keeping fields it added, via atomic replacement (new inode).
     writeFileSync(target, JSON.stringify({ consumerOnboardingComplete: false, onboardingComplete: false, extra: 1 }))
+    const beforeIno = lstatSync(target).ino
     expect(syncNativeOnboarding(profile, home)).toBe(true)
+    expect(lstatSync(target).ino).not.toBe(beforeIno)
     expect(JSON.parse(readFileSync(target, 'utf8'))).toEqual({ ...done, extra: 1 })
     // Never writes through a link.
     rmSync(target)

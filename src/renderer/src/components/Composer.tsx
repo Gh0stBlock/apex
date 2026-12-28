@@ -1,28 +1,25 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { accountMode, defaultAccountMode, permissionModesFor } from '../../../shared/accountModels'
 import { conversationActivity } from '../../../shared/activity'
 import { ANTIGRAVITY_REMOTE } from '../../../shared/antigravity'
 import { fileSizeLabel, MAX_MESSAGE_FILES, type MessageFile } from '../../../shared/fileAttachments'
-import { activeAccountCountsKey, isFullQuotaActive, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
-import {
-  EFFORTS, isApiAccount, PERMISSION_MODES, providerOf,
-  type AccountRouting, type Effort, type ImageAttachment, type PermissionMode
-} from '../../../shared/types'
+import { supportsAutoRouting } from '../../../shared/quota'
+import { providerOf, type AccountRouting, type Effort, type ImageAttachment, type PermissionMode } from '../../../shared/types'
 import { textDrafts } from '../composerDrafts'
 import { FileDrafts } from '../fileDrafts'
 import { translate, useI18n } from '../i18n'
 import { ImageDraftLimit, ImageDrafts, splitDroppedFiles, type ImageDraftError } from '../imageDrafts'
 import { prepareImage } from '../prepareImage'
 import { rememberImageDimensions } from '../sentImagePreviews'
+import { activeAccountsKey, sessionById } from '../sessionIndex'
 import { api, interrupt, pickFolder, sendMessage, setConversationFastMode, setNewDraft, toast, updateSession, useApp } from '../store'
-import { EFFORT_LABELS, folderName, modelLabel, shortPath } from '../util'
+import { EFFORT_LABELS, folderName, shortPath } from '../util'
 import { Badge } from './Badge'
 import { FastModeToggle } from './FastModeToggle'
-import { IconArrowUp, IconDocument, IconFolder, IconGauge, IconImage, IconPen, IconShield, IconShieldOff, IconStop, IconX } from './icons'
+import { IconArrowUp, IconDocument, IconFolder, IconGauge, IconImage, IconStop, IconX } from './icons'
 import { Picker } from './Menu'
-import { buildAccountPickerData, buildModelOptions, pickerValueFor } from './pickerOptions'
-import { errorText } from './ui'
+import { pickerValueFor, useAgentPickers } from './pickerOptions'
+import { behindLayer, errorText } from './ui'
 
 const imageDrafts = new ImageDrafts<File>(prepareImage)
 const fileDrafts = new FileDrafts<File>(async file => {
@@ -78,14 +75,13 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   const { t, language } = useI18n()
   const accounts = useApp(s => s.accounts)
   // Subscribe only to this conversation's summary so unrelated catalog updates never rerender the composer.
-  const summary = useApp(s => (sessionId ? s.sessions.find(item => item.id === sessionId) : undefined))
+  const summary = useApp(s => (sessionId ? sessionById(s.sessions, sessionId) : undefined))
   const newDraft = useApp(s => s.newDraft)
   const prefs = useApp(s => s.prefs)
   const status = useApp(s => (sessionId ? s.statuses[sessionId] ?? 'idle' : 'idle'))
   const background = useApp(s => sessionId ? s.backgrounds[sessionId] : undefined)
   const stopping = useApp(s => sessionId ? s.stopping[sessionId] : undefined)
-  const activeKey = useApp(s => activeAccountCountsKey(s.sessions, s.statuses, sessionId))
-  const activeAccounts = useMemo(() => parseActiveAccountCounts(activeKey), [activeKey])
+  const activeKey = useApp(s => activeAccountsKey(s.sessions, s.statuses, sessionId))
   const key = sessionId ?? 'new'
   const mission = useApp(s => sessionId ? s.convs?.[sessionId]?.preparedMission : undefined)
 
@@ -128,18 +124,14 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   // chooses Stop local work, but they still prevent an account change until stopped or finished.
   const busy = status === 'running' || status === 'waiting' || status === 'starting'
   const localWork = !!summary && conversationActivity(summary, { status, background }).canStopLocal
-  const fullQuota = isFullQuotaActive(prefs)
-  const activeRoute = accountRouting === 'auto' && supportsAutoRouting(rawProvider)
-    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active: activeAccounts, stayOnPreferred: !!sessionId, fullQuota })
-    : undefined
-  const account = accountRouting === 'auto' && (!sessionId || (!busy && !localWork)) ? activeRoute?.account ?? rawAccount : rawAccount
-  const pendingAutoAccount = sessionId && accountRouting === 'auto' && (busy || localWork) && activeRoute && activeRoute.tier !== 'blocked' && activeRoute.account.id !== rawAccountId
-    ? activeRoute.account
-    : undefined
-  const accountId = account?.id ?? rawAccountId
-  const google = (sessionId ? (summary?.provider ?? account?.provider) : account?.provider) === 'antigravity'
   const effort = (sessionId ? summary?.effort : newDraft.effort) ?? prefs.defaultEffort
-  const mode = accountMode(account, (sessionId ? summary?.permissionMode : newDraft.permissionMode) ?? defaultAccountMode(account, prefs))
+  const { route, account, accountId, google, accountDisplayName, accountOptions, anyAccountEnabled, resolveAccountPick, modelPicker, modelPatch, efforts, mode, modes, modeLabel, ModeIcon } = useAgentPickers({
+    accounts, prefs, activeKey, rawAccountId, rawAccount, rawProvider, accountRouting, model, effort, permissionMode: sessionId ? summary?.permissionMode : newDraft.permissionMode,
+    hasSession: !!sessionId, busy, held: busy || localWork, detailed: true, badgeSize: 16, currentHint: t('modèle actuel de la conversation', 'current conversation model')
+  })
+  const pendingAutoAccount = sessionId && accountRouting === 'auto' && (busy || localWork) && route && route.tier !== 'blocked' && route.account.id !== rawAccountId
+    ? route.account
+    : undefined
   const fastMode = (sessionId ? summary?.fastMode : newDraft.fastMode) === true
   const fastPending = fastChanging === key
   const imagesPending = images.some(i => i.status === 'loading'), imagesFailed = images.some(i => i.status === 'error')
@@ -178,11 +170,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
   useEffect(() => {
     dragDepth.current = 0
     // A popup composer listens only while its panel is open; any open layer above blocks the others.
-    const blocked = () => {
-      const self = container.current
-      if (!self?.isConnected || self.closest('.apex-chats:not([data-state="open"])')) return true
-      return [...document.querySelectorAll('dialog[open], .modal-backdrop, .apex-chats[data-state="open"]')].some(layer => !layer.contains(self))
-    }
+    const blocked = () => behindLayer(container.current)
     const reset = () => { dragDepth.current = 0; setDraggingFiles(false) }
     const handlers: [string, EventListener][] = [
       ['dragover', (e => { const ev = e as globalThis.DragEvent; if (ev.dataTransfer?.types.includes('Files') && !blocked()) { ev.preventDefault(); setDraggingFiles(true) } }) as EventListener],
@@ -207,20 +195,6 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
       ? t('Image trop lourde (40 Mo max, 5 Mo pour un GIF).', 'Image too large (40 MB max, 5 MB for a GIF).')
       : t('Image illisible, remplace-la avant l’envoi.', 'Unreadable image. Replace it before sending.')
 
-  const modelOptions = useMemo(
-    () => buildModelOptions(account, model, prefs.defaultModel, t, t('modèle actuel de la conversation', 'current conversation model')),
-    [account, model, language, prefs.defaultModel]
-  )
-  const isCodex = providerOf(account) === 'codex', apiAccount = isApiAccount(account)
-  const efforts = isCodex || google || apiAccount ? account?.models?.find(m => m.value === model)?.efforts ?? [] : EFFORTS
-  const modes = permissionModesFor(providerOf(account))
-  const modeLabel = t(PERMISSION_MODES.find(o => o.value === mode)?.label ?? mode)
-  const ModeIcon = mode === 'plan' ? IconPen : mode === 'bypassPermissions' ? IconShieldOff : IconShield
-
-  const { accountDisplayName, accountOptions, anyAccountEnabled, resolveAccountPick } = useMemo(
-    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs.defaultModel, hasSession: !!sessionId, busy, google, accountRouting, detailed: true, badgeSize: 16, active: activeAccounts, fullQuota, t }),
-    [accounts, rawProvider, rawAccountId, model, prefs.defaultModel, sessionId, busy, google, accountRouting, activeAccounts, fullQuota, language]
-  )
   const cloudAction = '__google_remote__'
   const openGoogleCloud = async () => {
     try {
@@ -355,20 +329,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
                 : accountOptions}
               onChange={v => { if (v === cloudAction) { void openGoogleCloud(); return } const next = resolveAccountPick(v); if (next) change(next) }}
             />
-            <Picker
-              className="composer-model"
-              value={model}
-              title={google ? t('Modèles Gemini', 'Gemini models') : apiAccount ? (account?.provider === 'experiential' ? t('Modèles Experiential', 'Experiential models') : t('Modèles Abliteration', 'Abliteration models')) : t(isCodex ? 'Modèles OpenAI' : 'Modèles Claude')}
-              valueLabel={modelLabel(model, account)}
-              width={340}
-              align="right"
-              trigger={<span className="trigger-content"><span className="composer-picker-label">{modelLabel(model, account)}</span></span>}
-              options={modelOptions}
-              onChange={v => {
-                const option = account?.models?.find(m => m.value === v)
-                change({ model: v, ...(option?.efforts?.length && !option.efforts.includes(effort) ? { effort: option.defaultEffort ?? option.efforts[0] } : {}) })
-              }}
-            />
+            <Picker {...modelPicker} width={340} align="right" onChange={v => change(modelPatch(v))} />
             <Picker
               className="composer-effort"
               value={effort}
@@ -376,7 +337,7 @@ export function Composer({ sessionId }: { sessionId: string | null }) {
               valueLabel={t(EFFORT_LABELS[effort] ?? effort)}
               width={200}
               align="right"
-              disabled={(isCodex || google || apiAccount) && !efforts.length}
+              disabled={!efforts.length}
               trigger={<span className="trigger-content"><IconGauge className="composer-effort-icon" width={14} height={14} aria-hidden="true" /><span className="composer-picker-label composer-effort-label">{t(EFFORT_LABELS[effort] ?? effort)}</span></span>}
               options={efforts.map(e => ({ value: e, label: t(EFFORT_LABELS[e] ?? e) }))}
               onChange={v => change({ effort: v as Effort })}

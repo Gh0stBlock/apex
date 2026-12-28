@@ -1,8 +1,8 @@
-import {lstatSync,readFileSync,writeFileSync,renameSync} from 'node:fs'
 import {open,realpath,stat} from 'node:fs/promises'
 import {join} from 'node:path'
 import {localServerPorts,type LocalServer,type LocalServerSnapshot} from '../shared/localServers'
 import {transcriptReferenceTexts} from '../shared/pullRequests'
+import {readJsonFile,writeJsonAtomic} from './atomicFile'
 import {completeLines} from './transcripts'
 import {readLocalServerSystem,serverProcessOwner,type LocalServerSystem} from './localServerSystem'
 
@@ -24,21 +24,17 @@ export class LocalServers {
   private file:string
   constructor(private deps:Deps) {
     this.now=deps.now ?? Date.now;this.file=join(deps.dir,'local-server-observations.v1.json')
-    try {
-      const info=lstatSync(this.file)
-      if(!info.isFile() || info.isSymbolicLink() || info.size>1024*1024)return
-      const saved=JSON.parse(readFileSync(this.file,'utf8'))
-      if(saved?.version!==1 || !Array.isArray(saved.entries))return
-      for(const [id,records] of saved.entries.slice(-MAX_SESSIONS)) {
-        if(typeof id!=='string' || id.length>256 || !Array.isArray(records))continue
-        const valid:Known[]=records.filter((entry:any)=>entry && Number.isInteger(entry.port) && entry.port>0 && entry.port<=65535 && Number.isInteger(entry.pid) && entry.pid>0 && typeof entry.started==='string' && entry.started.length<=64 && typeof entry.command==='string' && entry.command.length<=80 && typeof entry.cwd==='string' && entry.cwd.startsWith('/') && entry.cwd.length<=4096 && ['process','reference'].includes(entry.association) && Number.isFinite(entry.lastSeenAt)).slice(-MAX_SERVERS).map((entry:Known)=>({port:entry.port,pid:entry.pid,started:entry.started,command:entry.command,cwd:entry.cwd,association:entry.association,lastSeenAt:entry.lastSeenAt}))
-        if(valid.length)this.known.set(id,valid)
-      }
-    }catch { /* Absent or malformed diagnostic cache is not a conversation failure. */ }
+    const saved=readJsonFile(this.file,{regularFile:true,maxBytes:1024*1024}) as {version?:unknown;entries?:unknown}|undefined
+    if(saved?.version!==1 || !Array.isArray(saved.entries))return
+    for(const [id,records] of saved.entries.slice(-MAX_SESSIONS)) {
+      if(typeof id!=='string' || id.length>256 || !Array.isArray(records))continue
+      const valid:Known[]=records.filter((entry:any)=>entry && Number.isInteger(entry.port) && entry.port>0 && entry.port<=65535 && Number.isInteger(entry.pid) && entry.pid>0 && typeof entry.started==='string' && entry.started.length<=64 && typeof entry.command==='string' && entry.command.length<=80 && typeof entry.cwd==='string' && entry.cwd.startsWith('/') && entry.cwd.length<=4096 && ['process','reference'].includes(entry.association) && Number.isFinite(entry.lastSeenAt)).slice(-MAX_SERVERS).map((entry:Known)=>({port:entry.port,pid:entry.pid,started:entry.started,command:entry.command,cwd:entry.cwd,association:entry.association,lastSeenAt:entry.lastSeenAt}))
+      if(valid.length)this.known.set(id,valid)
+    }
   }
   private bounded<K,V>(map:Map<K,V>,key:K,value:V):void {map.delete(key);map.set(key,value);while(map.size>MAX_SESSIONS)map.delete(map.keys().next().value!)}
   private persist():void {
-    try {const temp=this.file+'.tmp';writeFileSync(temp,JSON.stringify({version:1,entries:[...this.known]}),{mode:0o600});renameSync(temp,this.file)}catch { /* Observation persistence is optional. */ }
+    try {writeJsonAtomic(this.file,{version:1,entries:[...this.known]})}catch { /* Observation persistence is optional. */ }
   }
   observe(id:string,texts:string[]):void {
     const ports=[...new Set([...(this.observed.get(id) ?? []),...texts.flatMap(localServerPorts)])].slice(-MAX_SERVERS)

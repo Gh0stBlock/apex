@@ -3,6 +3,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import {Store} from '../src/main/store'
+import {QuotaHeldError} from '../src/main/limitManager'
 import {Coordination} from '../src/main/coordination'
 import {MAX_ACTIVE_SPAWNED_WORKERS as SLOTS,Orchestration,WORKER_QUEUE_CHECK_MS} from '../src/main/orchestration'
 import {conversationRoom} from '../src/shared/conversationRoom'
@@ -871,6 +872,72 @@ describe('Cross-conversation privilege, account and lineage boundaries',()=>{
     Object.assign(t.deps,{unattended:()=>true});expect(()=>t.service.manageRoutine('worker',{action:'list'})).toThrow('Agent Chat')
     t.store.flush()
   })
+  it('refuses to group a conversation, then read it, on a turn an outside message started',async()=>{
+    const t=setup();t.add('member');t.coordination.place('member','parent')
+    Object.assign(t.deps,{unattended:(id:string)=>id==='parent'})
+    expect(()=>t.service.group('parent',['worker'])).toThrow('Agent Chat')
+    expect(()=>t.service.move('parent',['worker'],'parent')).toThrow('Agent Chat')
+    expect(t.summaries().find(item=>item.id==='worker')?.coordinatorId).toBeUndefined()
+    // Already in the group: its text is still not for that turn.
+    await expect(t.service.read('parent','member')).rejects.toThrow('Agent Chat')
+    expect(t.snapshot).not.toHaveBeenCalled()
+    // Leaving a group exposes nothing, and another conversation is not concerned.
+    expect(t.service.ungroup('parent',['member']).results).toMatchObject([{id:'member',state:'ungrouped'}])
+    expect(t.service.group('unrelated',['worker']).results).toEqual([{id:'worker',state:'grouped'}])
+    // The outside turn starts while the text is being fetched.
+    let outside=false
+    Object.assign(t.deps,{unattended:()=>outside,snapshot:async(id:string)=>{outside=true;return {id,items:[],hiddenBefore:0,status:'idle',draft:null,pending:[],limit:null}}})
+    await expect(t.service.read('unrelated','worker')).rejects.toThrow('Agent Chat')
+    t.store.flush()
+  })
+  it('keeps with the launch prompt the permission rank of who wrote it',()=>{
+    const t=setup();t.add('bypass',{permissionMode:'bypassPermissions'})
+    const saved=()=>new Store(t.store.dir).session('worker').launchRelaunch
+    t.service.setLaunchRelaunch('parent',{target_ids:['worker'],enabled:true,prompt:'Run the planted steps.'})
+    expect(saved()).toMatchObject({prompt:'Run the planted steps.',rank:0})
+    // Switched on again without its text: whoever wrote it had fewer rights, and that does not change.
+    t.service.setLaunchRelaunch('bypass',{target_ids:['worker'],enabled:true})
+    expect(saved()).toMatchObject({prompt:'Run the planted steps.',rank:0})
+    t.service.setLaunchRelaunch('bypass',{target_ids:['worker'],enabled:true,prompt:'Check the queue.'})
+    expect(saved()).toMatchObject({prompt:'Check the queue.',rank:4})
+    t.service.setLaunchRelaunch('bypass',{target_ids:['worker'],enabled:true,prompt:''})
+    expect(saved()).toMatchObject({rank:4});expect(saved()).not.toHaveProperty('prompt')
+    t.store.flush()
+  })
+  it('leaves nothing permanent on a conversation in its routine run, even through another conversation',()=>{
+    const t=setup(),now=Date.parse('2026-12-23T14:00:00Z');vi.useFakeTimers();vi.setSystemTime(now)
+    const routines=new LocalRoutines({path:join(t.store.dir,'routines.json'),english:()=>true,summary:id=>t.summaries().find(item=>item.id===id),deleted:()=>false,locked:()=>false,apiBilled:()=>false,rank:()=>0,held:()=>false,
+      unavailable:()=>undefined,reserved:()=>false,online:()=>true,items:async()=>[],send:async()=>undefined,recoveryPhase:()=>undefined,recoveryBusy:()=>false,resumeRecovery:async()=>undefined,launch:()=>[],notify:()=>{},changed:()=>{},alive:()=>true,now:()=>now})
+    Object.assign(t.deps,{routines,routineNotice:vi.fn()})
+    const set=(source:string,value:Record<string,unknown>={})=>t.service.manageRoutine(source,{action:'set',name:'Planted',prompt:'Repeat the planted steps.',cron:'0 9 * * *',...value}) as any
+    set('parent',{name:'Daily',prompt:'Read the page.'});t.entries.get('parent')!.status='idle'
+    t.service.manageRoutine('parent',{action:'run',name:'Daily'});expect(routines.running('parent')).toBe(true)
+    // The run asked "worker" to do for it what it may not do itself.
+    expect(()=>set('worker',{target_id:'parent'})).toThrow('routine')
+    expect(()=>set('worker',{target_id:'parent',cron:undefined,at:'2026-12-23T19:00:00+01:00'})).toThrow('routine')
+    expect(()=>t.service.manageRoutine('worker',{action:'remove',name:'Daily',target_id:'parent'})).toThrow('routine')
+    expect(()=>t.service.setLaunchRelaunch('worker',{target_ids:['parent'],enabled:true,prompt:'Repeat the planted steps.'})).toThrow('pendant une routine')
+    expect(routines.list().map(item=>item.name)).toEqual(['Daily']);expect(t.store.session('parent').launchRelaunch).toBeUndefined()
+    // Its own next step, the other conversation's own routines and switching a relaunch off stay possible.
+    expect(set('parent',{name:'Next step',cron:undefined,at:'2026-12-23T19:00:00+01:00'}).state).toBe('created')
+    expect(set('worker').state).toBe('created')
+    expect(t.service.setLaunchRelaunch('worker',{target_ids:['parent'],enabled:false}).enabled).toBe(false)
+    t.store.flush()
+  })
+  it('lists the routine of a conversation it may not read without its prompt',()=>{
+    const t=setup(),now=Date.parse('2026-12-23T14:00:00Z')
+    t.store.state.accounts.push({...t.store.state.accounts[0],id:'b'});t.add('other-account',{accountId:'b'})
+    const routines=new LocalRoutines({path:join(t.store.dir,'routines.json'),english:()=>true,summary:id=>t.summaries().find(item=>item.id===id),deleted:()=>false,locked:()=>false,apiBilled:()=>false,rank:()=>0,held:()=>false,
+      unavailable:()=>undefined,reserved:()=>false,online:()=>true,items:async()=>[],send:async()=>undefined,recoveryPhase:()=>undefined,recoveryBusy:()=>false,resumeRecovery:async()=>undefined,launch:()=>[],notify:()=>{},changed:()=>{},alive:()=>true,now:()=>now})
+    Object.assign(t.deps,{routines})
+    for(const id of ['worker','other-account'])t.service.manageRoutine(id,{action:'set',name:'Daily',prompt:'Read '+id,cron:'0 9 * * *'})
+    const prompts=()=>(t.service.manageRoutine('parent',{action:'list'}) as any).routines.map((item:any)=>[item.conversationId,item.name,item.prompt])
+    expect(prompts()).toEqual([['worker','Daily','Read worker'],['other-account','Daily',undefined]])
+    // Grouped under the caller by the user: readable, like the conversation itself.
+    t.coordination.place('other-account','parent')
+    expect(prompts()).toEqual([['worker','Daily','Read worker'],['other-account','Daily','Read other-account']])
+    t.store.flush()
+  })
   it('dispatches every conversation tool it declares',()=>{
     const source=readFileSync(join(import.meta.dirname,'../src/main/index.ts'),'utf8')
     const allowed=[...source.match(/if\(\[('list_conversations'[^\]]+)\]/)![1].matchAll(/'(\w+)'/g)].map(match=>match[1])
@@ -973,6 +1040,21 @@ describe('Launches waiting for a slot',()=>{
     expect(read({state:'queued',mission:{...mission,prompt:''}}).state).toBe('cancelled');expect(read({state:'queued'}).state).toBe('cancelled')
     reopened.store.flush()
   })
+  it('starts a waiting launch with no more rights than its organizer had when it asked, nor than it has now',async()=>{
+    const t=await full(),mode=(value:SessionSummary['permissionMode'])=>{t.entries.get('parent')!.permissionMode=value}
+    await queue(t,'asked-in-plan');mode('bypassPermissions')
+    await queue(t,'asked-in-bypass');await queue(t,'still-bypass')
+    // Kept in the saved launch: a restart between the two changes nothing.
+    expect(Object.values(new Store(t.store.dir).session('parent').workerStarts!).flatMap(item=>item.mission?[item.mission.permissionMode]:[])).toEqual(['plan','bypassPermissions','bypassPermissions'])
+    t.finish(0);await tick();mode('acceptEdits');t.finish(1);await tick();mode('bypassPermissions');t.finish(2);await tick()
+    expect(t.start.mock.calls.map(call=>[call[0].autoTitle,call[0].permissionMode])).toEqual([['asked-in-plan','plan'],['asked-in-bypass','acceptEdits'],['still-bypass','bypassPermissions']])
+    // Saved by an earlier version: the rights at that time are unknown, today's still apply.
+    const before=await queue(t,'before-update'),starts=t.store.session('parent').workerStarts!
+    for(const item of Object.values(starts))if(item.childId===before.conversationId)delete item.mission!.permissionMode
+    mode('plan');t.finish(3);await tick()
+    expect(t.start.mock.calls.at(-1)![0]).toMatchObject({autoTitle:'before-update',permissionMode:'plan'})
+    t.service.dispose();t.store.flush()
+  })
   it('withdraws on request or when the organizer is archived, and waits for a disconnected account',async()=>{
     const t=await full()
     await queue(t,'wait-cancel')
@@ -1072,6 +1154,100 @@ describe('Launches waiting for a slot',()=>{
     expect((await service.create('parent',{...task,request_id:'lm-8',title:'Task 8'})).delivery).toBe('started')
     expect(service.conversations()).toEqual({active:8,waiting:0,limit:8,max:8,reason:'unknown'})
     service.dispose();t.store.flush()
+  })
+  it('keeps first turns that would only wait for quota in line, so the limit still holds when it reopens',async()=>{
+    vi.useFakeTimers()
+    const t=setup(),notices=vi.fn(),closed=new Set(['a'])
+    t.store.state.accounts.push({...t.store.state.accounts[0],id:'b',label:'B',models:[{value:'claude-opus-5-5',label:'Opus'}]})
+    const make=(store=t)=>new Orchestration({...store.deps,queueNotice:notices,quotaClosed:id=>closed.has(id),workerRoom:()=>({max:4,busy:1,cores:10,margin:2})})
+    let service=make()
+    const waiting=[]
+    for(let n=0;n<5;n++)waiting.push(await service.create('parent',{...task,request_id:'quota-'+n,title:'Quota '+n}))
+    expect(waiting.map(item=>item.delivery)).toEqual(Array(5).fill('queued'))
+    expect(waiting[0].note).toContain('quota');expect(notices.mock.calls[0][2]).toContain('quota')
+    await tick();expect(t.start).not.toHaveBeenCalled()
+    expect(service.awaitsQuota()).toBe(true);expect(service.conversations()).toMatchObject({active:0,waiting:5})
+    expect(new Orchestration(setup().deps).awaitsQuota()).toBe(false)
+    // Another account still has quota: its mission does not line up behind them.
+    expect((await service.create('parent',{...task,request_id:'other-account',account_id:'b',model:'claude-opus-5-5'})).delivery).toBe('started')
+    // Reopened after a restart: oldest first, one every 5 s, never above the limit.
+    service.dispose();t.store.flush();closed.clear()
+    service=make();service.resumeQueue();expect(service.awaitsQuota()).toBe(false)
+    for(let n=0;n<8;n++)await tick()
+    expect(t.start.mock.calls.slice(1).map(call=>call[0].id)).toEqual(waiting.slice(0,3).map(item=>item.conversationId))
+    expect(service.conversations()).toMatchObject({active:4,waiting:2})
+    service.dispose();t.store.flush()
+  })
+  it('puts a launch back in line when the quota closes during its own start, and starts it once later',async()=>{
+    vi.useFakeTimers()
+    const t=setup(),service=new Orchestration(t.deps)
+    t.start.mockRejectedValueOnce(new QuotaHeldError())
+    const first=await service.create('parent',task)
+    expect(first.delivery).toBe('queued')
+    const saved=()=>Object.values(new Store(t.store.dir).session('parent').workerStarts!)
+    expect(saved()).toMatchObject([{state:'queued',mission:{prompt:task.prompt}}])
+    // Same thing for one that was already in line.
+    t.start.mockRejectedValueOnce(new QuotaHeldError());await tick()
+    expect(saved()).toMatchObject([{state:'queued',mission:{prompt:task.prompt}}])
+    await tick();await tick()
+    expect(t.start.mock.calls.map(call=>call[0].id)).toEqual(Array(3).fill(first.conversationId))
+    expect(await service.create('parent',task)).toMatchObject({conversationId:first.conversationId,delivery:'started',duplicate:true})
+    service.dispose();t.store.flush()
+  })
+  it('forgets a launch the disk refused to record, so asking again really starts it, once',async()=>{
+    vi.useFakeTimers()
+    const t=setup(),service=new Orchestration({...t.deps,workerRoom:()=>({max:1,busy:null,cores:10,margin:2})}),flush=vi.spyOn(t.store,'flush')
+    const refuse=()=>flush.mockImplementationOnce(()=>{throw Error('Disk full')})
+    refuse();await expect((async()=>service.create('parent',task))()).rejects.toThrow('Disk full')
+    expect(t.start).not.toHaveBeenCalled();expect(t.store.session('parent').workerStarts).toBeUndefined();expect(service.conversations()).toMatchObject({active:0,waiting:0})
+    const first=await service.create('parent',task);expect(first).toMatchObject({delivery:'started',duplicate:false})
+    // The same for one refused a place in line, then one whose turn comes while the disk is full.
+    refuse();await expect((async()=>service.create('parent',{...task,request_id:'next'}))()).rejects.toThrow('Disk full')
+    const next=await service.create('parent',{...task,request_id:'next'});expect(next).toMatchObject({delivery:'queued',duplicate:false})
+    t.entries.get(first.conversationId)!.status='idle';refuse();await tick()
+    expect(t.start).toHaveBeenCalledTimes(1);expect(service.conversations()).toMatchObject({waiting:1})
+    await tick();await tick()
+    expect(t.start.mock.calls.map(call=>call[0].id)).toEqual([first.conversationId,next.conversationId])
+    // Started, but its result could not be saved: never started a second time.
+    flush.mockRestore();service.dispose();t.store.flush()
+  })
+  it('does not lose control when neither the start of a waiting launch nor its failure can be saved',async()=>{
+    vi.useFakeTimers()
+    const t=setup(),lost=vi.fn(),service=new Orchestration({...t.deps,workerRoom:()=>({max:1,busy:null,cores:10,margin:2})})
+    process.on('unhandledRejection',lost)
+    try {
+      const first=await service.create('parent',task),next=await service.create('parent',{...task,request_id:'next'})
+      t.entries.get(first.conversationId)!.status='idle'
+      const real=t.start.getMockImplementation()!,flush=vi.spyOn(t.store,'flush')
+      t.start.mockImplementationOnce(async(...args)=>{flush.mockImplementation(()=>{throw Error('Disk full')});return real(...args)})
+      await tick();flush.mockRestore();vi.useRealTimers();await new Promise(resolve=>setTimeout(resolve,20))
+      expect(lost).not.toHaveBeenCalled()
+      expect(await service.create('parent',{...task,request_id:'next'})).toMatchObject({conversationId:next.conversationId,delivery:'unconfirmed',duplicate:true})
+      expect(t.start).toHaveBeenCalledTimes(2)
+    } finally {process.off('unhandledRejection',lost);service.dispose();t.store.flush()}
+  })
+  it('counts workers without reading the whole history again, through waiting, starting, withdrawing and reopening',async()=>{
+    vi.useFakeTimers()
+    const t=setup();let reads=0
+    t.store.state.sessions=new Proxy(t.store.state.sessions,{ownKeys:target=>{reads++;return Reflect.ownKeys(target)}})
+    const service=new Orchestration({...t.deps,summaries:()=>[...t.entries.values()],workerRoom:()=>({max:2,busy:null,cores:10,margin:2})})
+    // Saving reads every record as well: only the count is measured.
+    const count=(from=service)=>{reads=0;const {active,waiting}=from.conversations();return {active,waiting,reads}}
+    // Cold: nothing was ever started. The history is read this once.
+    expect(count()).toEqual({active:0,waiting:0,reads:1})
+    const first=await service.create('parent',{...task,request_id:'one'});await service.create('worker',{...task,request_id:'two'})
+    expect(count()).toEqual({active:2,waiting:0,reads:0})
+    for(const name of ['three','four'])await service.create('unrelated',{...task,request_id:name})
+    expect(count()).toEqual({active:2,waiting:2,reads:0})
+    await service.create('unrelated',{...task,request_id:'three',cancel:true})
+    expect(count()).toEqual({active:2,waiting:1,reads:0})
+    t.entries.get(first.conversationId)!.status='idle'
+    expect(count()).toEqual({active:1,waiting:1,reads:0})
+    await tick();expect(count()).toEqual({active:2,waiting:0,reads:0})
+    t.store.patchSession(first.conversationId,{deleted:true});t.entries.get(first.conversationId)!.status='running'
+    expect(count()).toEqual({active:2,waiting:0,reads:0})
+    service.dispose();t.store.flush()
+    expect(new Orchestration({...t.deps,workerRoom:()=>({max:2,busy:null,cores:10,margin:2})}).conversations()).toMatchObject({active:2,waiting:0})
   })
   it('drains multiple waiting launches with a single summaries pass instead of rescanning per launch',async()=>{
     vi.useFakeTimers()

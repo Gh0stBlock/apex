@@ -12,6 +12,7 @@ import type {
 } from '../../../shared/loadManager'
 import { useI18n } from '../i18n'
 import { api, openActivity, openSettings, refreshLoadManager, select, useApp } from '../store'
+import { hourMinute } from '../time'
 import { ipcErrorText } from './ui'
 import './load-manager.css'
 
@@ -62,10 +63,6 @@ function fmtDuration(ms: number): string {
   const hours = Math.floor(mins / 60)
   const remMins = mins % 60
   return remMins ? `${hours} h ${remMins} min` : `${hours} h`
-}
-
-function fmtClock(at: number, lang: Lang): string {
-  return new Intl.DateTimeFormat(lang === 'en' ? 'en-GB' : 'fr-FR', { hour: '2-digit', minute: '2-digit' }).format(at)
 }
 
 function cleanedKindLabel(what: LoadCleaned['what'], t: T): string {
@@ -625,7 +622,7 @@ export function LoadManagerView({
               {cleaner.state === 'never'
                 ? t('Pas encore lancé', 'Not run yet')
                 : cleaner.at !== null
-                  ? fmtClock(cleaner.at, lang)
+                  ? hourMinute(cleaner.at, lang)
                   : t('Pas encore lu', 'Not read yet')}
             </span>
           </div>
@@ -636,7 +633,7 @@ export function LoadManagerView({
             <p className="lm-row-sub warn">
               <span className="lm-row-sub-text">
                 {cleaner.at !== null
-                  ? t(`Le nettoyage a échoué à ${fmtClock(cleaner.at, 'fr')}.`, `Cleaning failed at ${fmtClock(cleaner.at, 'en')}.`)
+                  ? t(`Le nettoyage a échoué à ${hourMinute(cleaner.at, 'fr')}.`, `Cleaning failed at ${hourMinute(cleaner.at, 'en')}.`)
                   : t('Le dernier nettoyage a échoué.', 'The last cleanup failed.')}
               </span>
             </p>

@@ -1,7 +1,6 @@
 // Native schedule metadata only. Conversation pins and routine execution are independent.
-import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { join } from 'node:path'
 import type { RecurringTask } from '../shared/types'
 
 const text = (v: unknown): string | undefined => typeof v === 'string' && v.length ? v.replace(/\u2014/g, '-').slice(0, 500) : undefined
@@ -34,33 +33,6 @@ export function normalizeRoutines(value: unknown, accountId: string): RecurringT
     cron: text(r.cron_expression), timezone: text(r.timezone),
     nextRunAt: text(r.next_run_at), lastRunAt: text(r.last_fired_at), lastStatus: text(r.last_run?.status)
   }))
-}
-
-/** The official CLI spills large tool responses to its private tool-results folder. */
-export function parseRoutineResponse(raw: string, projectsRoot: string, accountId: string, depth = 0): RecurringTask[] {
-  if (depth > 4) throw new Error('Réponse de récurrences trop imbriquée')
-  let value: any
-  try { value = JSON.parse(raw) } catch {
-    const start = raw.indexOf('{')
-    if (start >= 0) try { value = JSON.parse(raw.slice(start)) } catch { /* persisted output below */ }
-  }
-  if (Array.isArray(value?.data)) return normalizeRoutines(value, accountId)
-  if (Array.isArray(value)) {
-    const parts = value.filter((v) => v?.type === 'text' && typeof v.text === 'string')
-    if (parts.length) return parseRoutineResponse(parts.map((v) => v.text).join('\n'), projectsRoot, accountId, depth + 1)
-  }
-  // Only follow the CLI's spill wrapper, never a path embedded in a routine's prompt/description.
-  const saved = !value && /^(?:\s*<persisted-output>|\s*Output too large)/.test(raw)
-    ? raw.match(/Full output saved to:\s*([^\n<]+)/i)?.[1]?.trim() : undefined
-  if (saved) {
-    const file = realpathSync(saved)
-    const root = realpathSync(projectsRoot) + sep
-    if (!file.startsWith(root) || !file.includes(`${sep}tool-results${sep}`) || !statSync(file).isFile() || statSync(file).size > 4 * 1024 * 1024) {
-      throw new Error('Chemin de réponse CLI inattendu')
-    }
-    return parseRoutineResponse(readFileSync(file, 'utf8'), projectsRoot, accountId, depth + 1)
-  }
-  throw new Error('Le CLI n’a pas renvoyé la liste des récurrences')
 }
 
 export async function localRoutineDefinitions(root: string): Promise<RecurringTask[]> {

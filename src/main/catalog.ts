@@ -2,8 +2,8 @@
 // transcripts, merged by conversation id. Indexes are cached by file size and date so a refresh only
 // rereads what changed.
 
-import { existsSync, readdirSync, renameSync } from 'node:fs'
-import { readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { existsSync, readdirSync } from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { titleFromPrompt } from '../shared/transcript'
 import { isConversationFolder } from '../shared/categories'
@@ -12,7 +12,7 @@ import { dataDir, desktopSessionsDir, HOME, projectsDir } from './env'
 import type { Store } from './store'
 import type {FastModeStatus} from '../shared/fastMode'
 import { indexTranscript, transcriptTitle, type TranscriptInfo } from './transcripts'
-import { readJsonFile, writeJsonAtomic } from './atomicFile'
+import { readJsonFile, writeFileAtomic, writeFileAtomicAsync, writeJsonAtomic, writeJsonAtomicAsync } from './atomicFile'
 
 interface DesktopMeta {
   id: string
@@ -32,6 +32,8 @@ const TEMP_PREFIXES = ['/private/tmp', '/tmp/', '/private/var/folders', '/var/fo
 /** The index is a cache of the transcripts: saved at most this often while they change, and on quit. A crash
  *  loses only this window, and the next start reindexes those transcripts. */
 export const INDEX_SAVE_MS = 5 * 60_000
+/** Search text lives in its own cold file, written on quit, on legacy migration, or at most once an hour. */
+export const SEARCH_SAVE_MS = 60 * 60_000
 
 export function isTempCwd(cwd: string | undefined): boolean {
   return !!cwd && TEMP_PREFIXES.some((p) => cwd === p || cwd.startsWith(p))
@@ -65,10 +67,28 @@ export interface CatalogDeps {
 }
 
 export class Catalog {
-  private transcripts = new Map<string, TranscriptInfo>() // by id
+  private transcripts = new Map<string, TranscriptInfo>() // by id (metadata only; searchText lives in transcript-search.json)
+  private encoded = new Map<string, string>() // cached JSON per metadata entry
+  private searchTexts = new Map<string, string>()
+  private pendingSearch = new Map<string, string>()
+  private deletedSearch = new Set<string>()
+  /** Transcripts whose search text is not written to transcript-search.json yet (id -> monotonic update token). */
+  private unsavedSearch = new Map<string, number>()
+  private searchSeq = 0
+  /** Entries loaded from disk with `searchPending: true` (after a crash before search save): re-read on next scan. */
+  private searchNeedsReindex = new Set<string>()
+  /** True when transcript-index.json on disk still carries `searchPending: true` for at least one entry. */
+  private indexHasSearchPending = false
+  private searchLoaded = false
+  private searchDirty = false
+  private migratedSearch = false
+  private searchSaveDueAt = 0
+  private searchWriting = false
+  private searchGeneration = 0
   private desktop = new Map<string, DesktopMeta>() // by CLI session id
   private desktopFiles = new Map<string, { mtimeMs: number; meta: DesktopMeta | null }>()
   private cacheFile = join(dataDir(), 'transcript-index.json')
+  private searchCacheFile = join(dataDir(), 'transcript-search.json')
   private scanning: Promise<boolean> | null = null
   /** Moves when the transcripts or the official app's metadata change: what summaries read besides the store. */
   version = 0
@@ -83,8 +103,11 @@ export class Catalog {
   private indexGeneration = 0
 
   constructor(private deps: CatalogDeps) {
-    this.indexLoading = readFile(this.cacheFile, 'utf8').then(JSON.parse).then(
-      (raw) => this.adoptIndex(raw),
+    this.indexLoading = readFile(this.cacheFile, 'utf8').then(
+      (text) => {
+        if (this.indexLoaded) return
+        try { this.adoptIndex(JSON.parse(text)) } catch { this.adoptIndex(undefined) }
+      },
       () => this.adoptIndex(undefined)
     )
   }
@@ -95,11 +118,79 @@ export class Catalog {
     this.indexLoaded = true
     this.version++
     if (!Array.isArray(raw)) return
-    for (const t of raw as TranscriptInfo[]) if (t && t.id && t.path && !this.transcripts.has(t.id)) this.transcripts.set(t.id, t)
+    let migrated = false
+    for (const rawEntry of raw as (TranscriptInfo & { searchPending?: boolean })[]) {
+      if (!rawEntry || !rawEntry.id || !rawEntry.path || this.transcripts.has(rawEntry.id)) continue
+      const { searchPending, searchText, ...meta } = rawEntry
+      if (typeof searchText === 'string') {
+        this.transcripts.set(rawEntry.id, meta)
+        this.pendingSearch.set(rawEntry.id, searchText)
+        this.deletedSearch.delete(rawEntry.id)
+        this.unsavedSearch.set(rawEntry.id, ++this.searchSeq)
+        migrated = true
+      } else {
+        this.transcripts.set(rawEntry.id, meta)
+        if (searchPending === true) {
+          this.searchNeedsReindex.add(rawEntry.id)
+          this.indexHasSearchPending = true
+        }
+      }
+    }
+    if (migrated) {
+      this.migratedSearch = true
+      this.searchDirty = true
+      this.indexChanged()
+    }
   }
 
   private ready(): void {
     if (!this.indexLoaded) this.adoptIndex(readJsonFile(this.cacheFile))
+  }
+
+  /** True when the saved file still held the text of a transcript that is gone: it is left out, and must be saved again. */
+  private ensureSearchTexts(): boolean {
+    let stale = false
+    if (!this.searchLoaded) {
+      this.searchLoaded = true
+      const raw = readJsonFile(this.searchCacheFile)
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [id, text] of Object.entries(raw as Record<string, unknown>)) {
+          if (!this.transcripts.has(id)) stale = true
+          else if (typeof text === 'string') this.searchTexts.set(id, text)
+        }
+      }
+      // A damaged or partial file: what it does not hold is read again from the transcripts, now or at the next start.
+      for (const id of this.transcripts.keys()) {
+        if (this.searchTexts.has(id) || this.pendingSearch.has(id) || this.searchNeedsReindex.has(id)) continue
+        this.searchNeedsReindex.add(id)
+        this.indexDirty = true
+      }
+    }
+    if (this.deletedSearch.size) {
+      for (const id of this.deletedSearch) this.searchTexts.delete(id)
+      this.deletedSearch.clear()
+    }
+    if (this.pendingSearch.size) {
+      for (const [id, text] of this.pendingSearch) this.searchTexts.set(id, text)
+      this.pendingSearch.clear()
+    }
+    return stale
+  }
+
+  private serializeIndex(): { json: string; hasPending: boolean } {
+    const parts: string[] = []
+    let hasPending = false
+    for (const [id, info] of this.transcripts) {
+      if (this.unsavedSearch.has(id) || this.searchNeedsReindex.has(id)) {
+        parts.push(JSON.stringify({ ...info, searchPending: true }))
+        hasPending = true
+        continue
+      }
+      let json = this.encoded.get(id)
+      if (!json) { json = JSON.stringify(info); this.encoded.set(id, json) }
+      parts.push(json)
+    }
+    return { json: `[${parts.join(',')}]`, hasPending }
   }
 
   /** Resolves true when a transcript or the official app's metadata changed. */
@@ -131,15 +222,24 @@ export class Catalog {
       for (const n of await entries(join(root, d))) if (n.endsWith('.jsonl')) files.push({ id: n.slice(0, -6), path: join(root, d, n) })
     }
     const seen = new Set<string>()
+    const hasSearchFile = !this.searchLoaded && existsSync(this.searchCacheFile)
     let changed = false
     await mapLimit(files, 8, async (f) => {
       seen.add(f.id)
       try {
         const st = await stat(f.path)
         const known = this.transcripts.get(f.id)
-        if (known && known.path === f.path && known.mtimeMs === st.mtimeMs && known.size === st.size && known.searchText!==undefined) return
+        const hasSearch = !this.searchNeedsReindex.has(f.id) && (this.searchLoaded ? (this.searchTexts.has(f.id) || this.pendingSearch.has(f.id)) : (hasSearchFile || this.pendingSearch.has(f.id)))
+        if (known && known.path === f.path && known.mtimeMs === st.mtimeMs && known.size === st.size && hasSearch) return
         if (known && known.path !== f.path && known.mtimeMs > st.mtimeMs) return // a stale copy elsewhere
-        this.transcripts.set(f.id, await indexTranscript(f.path, f.id))
+        const { searchText, ...meta } = await indexTranscript(f.path, f.id)
+        this.transcripts.set(f.id, meta)
+        this.encoded.delete(f.id)
+        this.searchNeedsReindex.delete(f.id)
+        this.pendingSearch.set(f.id, searchText ?? '')
+        this.deletedSearch.delete(f.id)
+        this.unsavedSearch.set(f.id, ++this.searchSeq)
+        this.markSearchDirty()
         changed = true
       } catch {
         /* removed meanwhile */
@@ -148,11 +248,22 @@ export class Catalog {
     for (const id of [...this.transcripts.keys()]) {
       if (!seen.has(id)) {
         this.transcripts.delete(id)
+        this.encoded.delete(id)
+        this.searchNeedsReindex.delete(id)
+        this.pendingSearch.delete(id)
+        this.unsavedSearch.delete(id)
+        this.deletedSearch.add(id)
+        this.markSearchDirty()
         changed = true
       }
     }
     if (changed) this.indexChanged()
     return changed
+  }
+
+  private markSearchDirty(): void {
+    this.searchDirty = true
+    if (!this.searchSaveDueAt) this.searchSaveDueAt = Date.now() + SEARCH_SAVE_MS
   }
 
   private indexChanged(): void {
@@ -168,20 +279,42 @@ export class Catalog {
   /** Off the main thread and atomic (temp file + rename): a reader never sees a half-written index. */
   saveIndex(): Promise<void> {
     this.indexWrite = this.indexWrite.then(async () => {
+      const saveSearch = this.searchDirty && (this.migratedSearch || (this.searchSaveDueAt > 0 && Date.now() >= this.searchSaveDueAt))
+      if (!this.indexDirty && !saveSearch) return
+      if (saveSearch) {
+        this.searchDirty = false
+        this.searchWriting = true
+        const searchGen = ++this.searchGeneration
+        const snap = new Map(this.unsavedSearch)
+        try {
+          this.ensureSearchTexts()
+          const committed = await writeJsonAtomicAsync(this.searchCacheFile, Object.fromEntries(this.searchTexts), { shouldCommit: () => searchGen === this.searchGeneration })
+          if (committed) {
+            for (const [id, token] of snap) if (this.unsavedSearch.get(id) === token) this.unsavedSearch.delete(id)
+            this.migratedSearch = false
+            // A text read during the write is not in it: it keeps a save of its own.
+            this.searchSaveDueAt = this.searchDirty ? Date.now() + SEARCH_SAVE_MS : 0
+            if (this.indexHasSearchPending) this.indexDirty = true
+          }
+        } catch {
+          this.searchDirty = true
+          // Do not strip inline searchText from transcript-index.json until transcript-search.json is safely on disk.
+          if (this.migratedSearch) return
+        } finally {
+          this.searchWriting = false
+        }
+      }
       if (!this.indexDirty) return
       this.indexDirty = false
       this.indexWriting = true
       const generation = ++this.indexGeneration
-      const temp = `${this.cacheFile}.tmp`
       try {
-        await writeFile(temp, JSON.stringify([...this.transcripts.values()]), { mode: 0o600 })
-        // A synchronous save on quit already wrote a newer snapshot.
-        if (generation === this.indexGeneration) renameSync(temp, this.cacheFile)
-        else await rm(temp, { force: true })
+        const { json, hasPending } = this.serializeIndex()
+        const committed = await writeFileAtomicAsync(this.cacheFile, json, { shouldCommit: () => generation === this.indexGeneration })
+        if (committed) this.indexHasSearchPending = hasPending
       } catch {
         // Cache only: written again at the next change or on quit. No partial copy left beside the protected index.
         this.indexDirty = true
-        await rm(temp, { force: true }).catch(() => undefined)
       } finally {
         this.indexWriting = false
       }
@@ -195,11 +328,27 @@ export class Catalog {
       clearTimeout(this.indexTimer)
       this.indexTimer = null
     }
+    if (this.searchDirty || this.searchWriting) {
+      this.searchDirty = false
+      ++this.searchGeneration
+      try {
+        this.ensureSearchTexts()
+        writeJsonAtomic(this.searchCacheFile, Object.fromEntries(this.searchTexts))
+        this.unsavedSearch.clear()
+        this.migratedSearch = false
+        this.searchSaveDueAt = 0
+        if (this.indexHasSearchPending) this.indexDirty = true
+      } catch {
+        /* Cache only: the next start reindexes. */
+      }
+    }
     if (!this.indexDirty && !this.indexWriting) return
     this.indexDirty = false
     ++this.indexGeneration
     try {
-      writeJsonAtomic(this.cacheFile, [...this.transcripts.values()])
+      const { json, hasPending } = this.serializeIndex()
+      writeFileAtomic(this.cacheFile, json)
+      this.indexHasSearchPending = hasPending
     } catch {
       /* Cache only: the next start reindexes. The temporary copy is already removed. */
     }
@@ -262,7 +411,14 @@ export class Catalog {
     return this.transcripts.get(this.deps.store.session(id).claudeSessionId ?? id)
   }
   /** Cached visible search context only; callers do not reread/hydrate conversations for each search. */
-  searchText(id:string):string {return this.indexed(id)?.searchText ?? ''}
+  searchText(id:string):string {
+    this.ready()
+    const key = this.deps.store.session(id).claudeSessionId ?? id
+    if (this.deletedSearch.has(key)) return ''
+    if (this.pendingSearch.has(key)) return this.pendingSearch.get(key) ?? ''
+    if (this.ensureSearchTexts()) this.markSearchDirty()
+    return this.searchTexts.get(key) ?? ''
+  }
 
   /** Cached metadata only: sidebar PR checks must not scan directories per visible row. */
   referencePath(id: string): string | undefined {

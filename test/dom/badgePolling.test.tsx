@@ -79,7 +79,7 @@ it('keeps one observer per row across activity changes and refreshes the row onc
 it('marks the last known pull requests stale when a refresh fails, and shows nothing before any answer',async()=>{
   const {usePullRequests,PullRequestBadge}=await import('../../src/renderer/src/components/PullRequestBadge')
   function Harness({activity}:{activity:number}){const row=useRef<HTMLDivElement>(null),value=usePullRequests(row,'thread',activity);return <div ref={row}><PullRequestBadge snapshot={value}/></div>}
-  const open:PullRequestSnapshot={unavailable:0,pullRequests:[{url:'https://github.com/acme/app/pull/7',repository:'acme/app',number:7,state:'open',base:'dev',head:'feature',checkedAt:1}]}
+  const open:PullRequestSnapshot={unavailable:0,pullRequests:[{url:'https://github.com/acme/app/pull/7',repository:'acme/app',number:7,state:'open',base:'dev',head:'feature',checkedAt:new Date(2026,11,1,15,5).getTime()}]}
   mocks.batch.mockRejectedValueOnce(Error('IPC unavailable'))
   await act(async()=>root.render(<Harness activity={1}/>))
   show(host.firstElementChild!);await act(async()=>vi.advanceTimersByTimeAsync(0))
@@ -87,6 +87,7 @@ it('marks the last known pull requests stale when a refresh fails, and shows not
   mocks.batch.mockResolvedValueOnce([['thread',open]])
   await act(async()=>root.render(<Harness activity={2}/>));await act(async()=>vi.advanceTimersByTimeAsync(ACTIVITY_REFRESH_MS))
   expect(host.querySelector('.row-pr')?.getAttribute('data-pr-state')).toBe('open');expect(host.querySelector('.row-pr')?.getAttribute('title')).not.toContain('last known state')
+  expect(host.querySelector('.row-pr')?.getAttribute('title')).toContain('checked at 15:05\n')
   mocks.batch.mockResolvedValueOnce([['thread',null]])
   await act(async()=>vi.advanceTimersByTimeAsync(60_000))
   expect(host.querySelector('.row-pr')?.getAttribute('title')).toContain('last known state')
@@ -112,4 +113,21 @@ it('skips redundant re-fetches when scrolling back over recently read rows and w
   await vi.advanceTimersByTimeAsync(10)
   expect(read).toHaveBeenCalledTimes(2);expect(read).toHaveBeenLastCalledWith(['b'])
   stopA();stopB()
+})
+
+it('does not redraw a row without pull requests at each poll, and drops the badge when the last one goes',async()=>{
+  const {usePullRequests,PullRequestBadge}=await import('../../src/renderer/src/components/PullRequestBadge')
+  let renders=0
+  function Harness(){renders++;const row=useRef<HTMLDivElement>(null),value=usePullRequests(row,'bare',1);return <div ref={row}><PullRequestBadge snapshot={value}/></div>}
+  const none:PullRequestSnapshot={unavailable:0,pullRequests:[]}
+  mocks.batch.mockImplementation(async()=>[['bare',{...none}]])
+  await act(async()=>root.render(<Harness/>));const first=renders
+  show(host.firstElementChild!);await act(async()=>vi.advanceTimersByTimeAsync(0))
+  await act(async()=>vi.advanceTimersByTimeAsync(180_000))
+  expect(mocks.batch).toHaveBeenCalledTimes(4);expect(renders).toBe(first)
+  // One that cannot be read still counts as something to show.
+  mocks.batch.mockImplementation(async()=>[['bare',{...none,unavailable:1}]]);await act(async()=>vi.advanceTimersByTimeAsync(60_000))
+  expect(host.querySelector('.row-pr')?.getAttribute('title')).toContain('1 PR unavailable on GitHub')
+  mocks.batch.mockImplementation(async()=>[['bare',{...none}]]);await act(async()=>vi.advanceTimersByTimeAsync(60_000))
+  expect(host.querySelector('.row-pr')).toBeNull()
 })

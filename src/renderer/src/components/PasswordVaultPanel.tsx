@@ -66,6 +66,7 @@ export function PasswordVaultPanel() {
     }
   }, [])
 
+  // Each add, edit, removal or import raises the revision, so nothing else reads the vault again.
   useEffect(() => { void load() }, [load, vaultRevision])
 
   const filtered = query.trim()
@@ -139,7 +140,6 @@ export function PasswordVaultPanel() {
       }
       setDraft(EMPTY_DRAFT)
       setFormOpen(false)
-      await load()
     } catch (error) {
       toast(errorText(error))
     } finally {
@@ -179,9 +179,9 @@ export function PasswordVaultPanel() {
     )
     if (!ok) return
     try {
-      await api.vaultRemove(entry.id)
+      // Already gone: nothing changed for the main process to announce, so this list is the one to refresh.
+      if (!await api.vaultRemove(entry.id)) await load()
       setRevealed(prev => { const next = { ...prev }; delete next[entry.id]; return next })
-      await load()
     } catch (error) {
       toast(errorText(error))
     }
@@ -200,7 +200,6 @@ export function PasswordVaultPanel() {
         ),
         'info'
       )
-      await load()
     } catch (error) {
       toast(errorText(error))
     } finally {

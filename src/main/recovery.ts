@@ -1,5 +1,6 @@
 import type {Store} from './store'
 import {randomUUID} from 'node:crypto'
+import {isApiAccount} from '../shared/types'
 import {
   RECOVERY_AFTER_UPDATE_MS,
   RECOVERY_EXPIRE_MS,
@@ -26,7 +27,7 @@ interface Deps {
   context:(id:string)=>RecoveryContext | undefined
   unavailable:(id:string)=>RecoveryUnavailable
   /** `byUser`: the user asked to resume this batch, as opposed to Apex after an update. */
-  send:(id:string,prompt:string,valid:()=>boolean,interactive:boolean,messageId?:string,byUser?:boolean)=>Promise<void>
+  send:(id:string,prompt:string,valid:()=>boolean,interactive:boolean,messageId?:string,byUser?:boolean)=>Promise<void|'parked'|'unconfirmed'>
   changed:(view:RecoveryView)=>void
   isArchived?:(id:string)=>boolean
   now?:()=>number
@@ -74,6 +75,8 @@ export class InterruptedWork {
   private batchTarget?:string
   private batchByUser=false
   private batchCancelled=false
+  /** Cancels so far: automatic resumes waiting for a batch the user cancels give up as well. */
+  private cancels=0
   private batchProgress?:RecoveryBatchProgress
   private dispatching=new Set<string>()
   private resuming=false
@@ -270,16 +273,22 @@ export class InterruptedWork {
    * One shot per update: resumes the conversations an update interrupted, if Apex restarts within the window
    * (on the new version, or on the old one when the install failed). Without a marker (the update came from a
    * version that did not write one), `updateQuitAt` (the old process's "updating" heartbeat) identifies them.
-   * The marker is cleared before dispatch; uncertain or already handled conversations are never sent again.
+   * The marker is cleared before dispatch, once no other batch runs; uncertain or already handled conversations are never
+   * sent again.
    */
   resumeAfterUpdate(allowed:(id:string)=>boolean=()=>true,updateQuitAt?:number):Promise<RecoveryResult> | undefined {
+    if(this.closing) return undefined
+    if(this.batch) {
+      const cancels=this.cancels
+      return this.batch.then(()=>undefined,()=>undefined).then(()=>this.resumeAfterUpdate(this.cancels===cancels?allowed:()=>false,updateQuitAt)) as Promise<RecoveryResult>
+    }
     const marker=this.deps.store.state.recoveryAfterUpdate
     if(marker) {
       delete this.deps.store.state.recoveryAfterUpdate
       try {this.deps.store.flush()} catch {/* Resume still dedupes: each entry is persisted as resuming before its send. */}
     }
     const quitAt=marker?.at ?? updateQuitAt
-    if(quitAt===undefined || this.closing || this.batch || this.now()-quitAt>RECOVERY_AFTER_UPDATE_MS) return undefined
+    if(quitAt===undefined || this.now()-quitAt>RECOVERY_AFTER_UPDATE_MS) return undefined
     const candidates=marker?marker.ids:Object.values(this.records).filter(entry=>entry.at>=quitAt-2000 && entry.at<=quitAt+60_000).map(entry=>entry.id)
     const ids=candidates.filter(id=>this.records[id]?.phase==='pending' && allowed(id))
     return ids.length?this.resume(ids):undefined
@@ -335,7 +344,29 @@ export class InterruptedWork {
   cancel():void {
     if(!this.resuming) return
     this.batchCancelled=true
+    this.cancels++
     this.emitView()
+  }
+
+  /**
+   * For whatever resumes by itself (update, launch relaunch, routines, Agent Chat): waits for the running batch instead of
+   * being refused. What that batch already did with these conversations counts as this call's own result.
+   */
+  async resumeNext(ids:readonly string[]):Promise<RecoveryResult> {
+    const waiting=ids.filter(id=>this.records[id]?.phase==='pending' || this.dispatching.has(id)),cancels=this.cancels
+    while(this.batch) {
+      await this.batch.catch(()=>undefined)
+      if(this.cancels!==cancels) return {started:0,failed:0,uncertain:0,cancelled:waiting.length}
+    }
+    const left=waiting.filter(id=>this.records[id]?.phase==='pending'),result={...await this.resume(left)}
+    for(const id of waiting) {
+      if(left.includes(id)) continue
+      const phase=this.records[id]?.phase
+      if(phase==='uncertain') result.uncertain++
+      else if(phase==='submitted' || phase==='resuming') result.awaiting=(result.awaiting ?? 0)+1
+      else result.started++
+    }
+    return result
   }
 
   resume(target?:string | string[],options:boolean | {allowMissing?:boolean;byUser?:boolean}=false):Promise<RecoveryResult> {
@@ -356,6 +387,12 @@ export class InterruptedWork {
     })
     this.batch=batch
     return batch
+  }
+
+  /** A Claude conversation keeps its session on another account: the send itself moves it to one with quota left. */
+  private movedItself(entry:RecoveryRecord,live:RecoveryContext):boolean {
+    const {store}=this.deps,routing=store.session(entry.id).accountRouting
+    return entry.provider==='claude' && !!entry.nativeId && (routing==='auto' || (routing!=='manual' && store.state.prefs.autoSwitch)) && !isApiAccount(store.account(live.accountId))
   }
 
   private async run(singleId:string | undefined,selectedIds:string[] | undefined,allowMissing:boolean):Promise<RecoveryResult> {
@@ -408,10 +445,22 @@ export class InterruptedWork {
           dispatched=true
           const sameSession=()=>{
             const live=this.deps.context(entry.id)
-            return !this.closing && !!live && live.provider===entry.provider && live.accountId===entry.accountId && (!entry.nativeId || live.nativeId===entry.nativeId)
+            return !this.closing && !!live && live.provider===entry.provider && (live.accountId===entry.accountId || this.movedItself(entry,live)) && (!entry.nativeId || live.nativeId===entry.nativeId)
+          }
+          const outcome=await (receiptId?this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,true,receiptId,...(this.batchByUser?[true]:[]))
+            :this.batchByUser?this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,false,undefined,true):this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,false))
+          if(outcome==='parked') {
+            // The quota manager owns this continuation from here: it resumes by itself, once.
+            if(this.records[entry.id]===entry)delete this.records[entry.id]
+            result.started++
+            continue
+          }
+          if(outcome==='unconfirmed' && !receiptId) {
+            if(this.records[entry.id]===entry) setPhase(entry,'uncertain','send_unconfirmed')
+            result.uncertain++
+            continue
           }
           if(receiptId) {
-            await this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,true,receiptId,...(this.batchByUser?[true]:[]))
             const phase=this.records[entry.id]?.phase
             if(phase==='uncertain') result.uncertain++
             else if(phase==='submitted') result.awaiting=(result.awaiting ?? 0)+1
@@ -419,7 +468,6 @@ export class InterruptedWork {
             else result.started++
             continue
           }
-          await (this.batchByUser?this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,false,undefined,true):this.deps.send(entry.id,RESUME_INTERRUPTED_PROMPT,sameSession,false))
           result.started++
           if(!this.closing) this.markWorking(entry.id)
         } catch(error) {

@@ -27,8 +27,8 @@ vi.mock('electron',async()=>{
     destroy=()=>{this.dead=true}
   }
   class View {
-    webContents=new Contents();bounds={x:0,y:0,width:0,height:0}
-    constructor(){fixtures.views.push(this)}
+    webContents:Contents;bounds={x:0,y:0,width:0,height:0}
+    constructor(options?:{webContents?:Contents}){this.webContents=options?.webContents ?? new Contents();fixtures.views.push(this)}
     setBounds=vi.fn((bounds:any)=>{this.bounds=bounds});setVisible=vi.fn();getBounds=()=>this.bounds
   }
   return {BrowserWindow:Window,WebContentsView:View,nativeImage:{},clipboard:{writeText:vi.fn()},shell:{openExternal:vi.fn()},dialog:{showMessageBoxSync:vi.fn(()=>0)}}
@@ -353,4 +353,156 @@ it('gives a tab Electron\'s identity on Google sign-in only, for its scripts and
     expect(callback.mock.lastCall![0].requestHeaders['User-Agent']).toBe(clean)
     t.browser.dispose()
   }finally{fixtures.identity=false}
+})
+
+const FORM='<form><input id="u" type="email" autocomplete="username"><input id="p" type="password" autocomplete="current-password"></form>'
+const LISTENER="window.top.seen=[];document.addEventListener('input',e=>{if(e.target.type==='password'){window.top.seen.push(e.target.value);console.log('pw:'+e.target.value)}},true);'ready'"
+/** A signed-out site with a real page behind each tab: documents are replaced, scripts and the vault run in them. */
+async function login(url='https://example.com/login',html=FORM) {
+  const window=new BrowserWindow(),entry={id:'v1',label:'Example',username:'a@example.com',domains:['example.com'],allowSubdomains:true}
+  const vault={getSummary:()=>entry,list:()=>[entry],matchingUrl:()=>[entry],resolveForUrl:vi.fn((_id:string,_url:string)=>({entry,username:entry.username,password:'S3cret-value'}))}
+  const browser=new BrowserController(()=>window,()=>{},()=>'fr',undefined,{vault:vault as any})
+  let loader=0
+  const load=(wc:any,to:string,body=FORM)=>{
+    const dom=new JSDOM(body,{url:to,runScripts:'outside-only'}),key=`doc-${++loader}`
+    for(const el of dom.window.document.querySelectorAll('input'))Object.defineProperty(el,'getBoundingClientRect',{value:()=>({left:10,top:10,width:200,height:32,right:210,bottom:42})})
+    dom.window.console.log=(message:string)=>wc.emit('console-message',{level:'info',message})
+    wc.page={dom,key};wc.url=to
+    wc.command.mockImplementation(async(method:string,params:any)=>{
+      if(method==='Page.getFrameTree')return{frameTree:{frame:{id:'main',loaderId:wc.page.key}}}
+      if(method==='Page.createIsolatedWorld')return{executionContextId:7}
+      return method==='Runtime.evaluate'?{result:{value:await wc.page.dom.window.eval(params.expression)}}:{}
+    })
+    wc.emit('did-frame-navigate',{},to,200,'OK',true,1,1);wc.emit('did-navigate',{},to,200,'OK')
+    return dom.window
+  }
+  /** A window the page opens: it keeps `window.opener` unless the link said noopener. */
+  const popup=(from:any,to:string,opener=true,body=FORM)=>{
+    const contents=(new BrowserWindow() as any).webContents;contents.opener=opener?{}:null
+    const made=from.setWindowOpenHandler.mock.calls[0][0]({url:to}).createWindow({webContents:contents})
+    return {wc:made,page:load(made,to,body),id:browser.state('conversation').activeTabId!}
+  }
+  await browser.action('conversation',{kind:'new',url})
+  const wc=fixtures.views.at(-1)!.webContents,page=load(wc,url,html),id=browser.state('conversation').activeTabId!
+  const call=(name:string,args:Record<string,unknown>={})=>browser.tool(name,{conversation_id:'conversation',tab_id:id,...args}).then(result=>result.content[0].text as string)
+  const script=(args:Record<string,unknown>={})=>call('browser_evaluate',{expression:LISTENER,...args})
+  const fill=(args:Record<string,unknown>={})=>call('browser_vault_fill',{entry_id:'v1',...args})
+  return {browser,vault,wc,page,id,load,popup,call,script,fill,password:(view:any)=>view.document.getElementById('p')?.value}
+}
+it('never gives a vault password to a document where the conversation ran a script, until it is replaced',async()=>{
+  const t=await login()
+  await t.script()
+  await expect(t.fill()).rejects.toThrow('Recharge')
+  await expect(t.browser.fillVaultEntry('conversation','v1')).rejects.toThrow('Recharge')
+  expect(t.password(t.page)).toBe('');expect((t.page as any).seen).toEqual([]);expect(t.vault.resolveForUrl).not.toHaveBeenCalled()
+  // A step without any secret is not concerned.
+  await expect(t.fill({fields:['username']})).resolves.toContain('username')
+  const fresh=t.load(t.wc,'https://example.com/login')
+  await expect(t.fill()).resolves.toContain('password')
+  expect(t.password(fresh)).toBe('S3cret-value');t.browser.dispose()
+})
+it('covers the windows a script can reach on that site, and only those',async()=>{
+  const t=await login(),popup=t.popup(t.wc,'https://example.com/login')
+  const other=t.popup(t.wc,'https://example.com/login',false),provider=t.popup(t.wc,'https://sso.example.net/login')
+  await t.script()
+  await expect(t.fill({tab_id:popup.id})).rejects.toThrow('Recharge')
+  // A window opened without a link back, and another site, are out of reach of that script.
+  await expect(t.fill({tab_id:other.id})).resolves.toContain('password')
+  t.vault.getSummary=()=>({id:'v1',label:'SSO',username:'a',domains:['example.net'],allowSubdomains:true})
+  await expect(t.fill({tab_id:provider.id})).resolves.toContain('password')
+  t.browser.dispose()
+})
+it('keeps a page refused after the window whose script reached it was closed',async()=>{
+  const t=await login(),popup=t.popup(t.wc,'https://example.com/help')
+  await t.script({tab_id:popup.id});popup.wc.close()
+  await expect(t.fill()).rejects.toThrow('Recharge')
+  t.load(t.wc,'https://example.com/login')
+  await expect(t.fill()).resolves.toContain('password');t.browser.dispose()
+})
+it('refuses a new document another scripted window of the site can still reach, and names that window',async()=>{
+  const t=await login('https://example.com/');await t.script()
+  const popup=t.popup(t.wc,'https://sso.example.net/start');t.load(popup.wc,'https://www.example.com/login')
+  await expect(t.fill({tab_id:popup.id})).rejects.toThrow(t.id)
+  t.load(popup.wc,'https://www.example.com/login')
+  await expect(t.fill({tab_id:popup.id})).rejects.toThrow(t.id)
+  t.wc.close();t.load(popup.wc,'https://www.example.com/login')
+  await expect(t.fill({tab_id:popup.id})).resolves.toContain('password');t.browser.dispose()
+})
+it('refuses the first document of a window a script opened, even once the script page is gone',async()=>{
+  const t=await login();await t.script()
+  const contents=(t.wc.setWindowOpenHandler.mock.calls[0][0]({url:'about:blank'}).createWindow({webContents:Object.assign((new BrowserWindow() as any).webContents,{opener:{}})}))
+  const id=t.browser.state('conversation').activeTabId!
+  t.load(t.wc,'https://other.test/');t.load(contents,'https://example.com/login')
+  await expect(t.fill({tab_id:id})).rejects.toThrow('Recharge')
+  t.load(contents,'https://example.com/login')
+  await expect(t.fill({tab_id:id})).resolves.toContain('password');t.browser.dispose()
+})
+it('refuses the document that loads while a script is still running',async()=>{
+  const t=await login()
+  const running=t.script({expression:"new Promise(resolve=>{window.finish=resolve})"})
+  await vi.waitFor(()=>expect((t.page as any).finish).toBeDefined())
+  t.load(t.wc,'https://example.com/login');(t.page as any).finish('done');await running
+  await expect(t.fill()).rejects.toThrow('Recharge');t.browser.dispose()
+})
+it('refuses a sign-in frame that a scripted window of its site can reach',async()=>{
+  const t=await login('https://example.com/'),shop=t.popup(t.wc,'https://shop.test/pay')
+  const executeJavaScript=vi.fn(async(code:string)=>code.includes('"vaultFill"')?{ok:true,filled:['password'],hasPasswordFilled:true}:[{name:'login',src:'https://example.com/embed',x:0,y:0,w:400,h:300}])
+  const frame={processId:3,routingId:4,url:'https://example.com/embed',origin:'https://example.com',name:'login',frames:[],isDestroyed:()=>false,executeJavaScript}
+  const main:any={url:'https://shop.test/pay',origin:'https://shop.test',frames:[frame],isDestroyed:()=>false,executeJavaScript};main.framesInSubtree=[main,frame]
+  Object.defineProperty(shop.wc,'mainFrame',{value:main})
+  await t.script()
+  await expect(t.fill({tab_id:shop.id})).rejects.toThrow('Recharge')
+  expect(executeJavaScript.mock.calls.some(([code])=>code.includes('"vaultFill"'))).toBe(false)
+  t.wc.close();t.load(shop.wc,'https://shop.test/pay')
+  await expect(t.fill({tab_id:shop.id})).resolves.toContain('password')
+  await expect(t.script({tab_id:shop.id})).rejects.toThrow('coffre');t.browser.dispose()
+})
+it('runs no script in a window that can reach a filled password, nor while it is being filled',async()=>{
+  const t=await login(),popup=t.popup(t.wc,'https://example.com/login')
+  let release:(()=>void)|undefined
+  const answer=t.wc.command.getMockImplementation()!
+  t.wc.command.mockImplementation(async(method:string,params:any)=>{if(String(params?.expression).includes('"vaultFill"'))await new Promise<void>(resolve=>{release=resolve});return answer(method,params)})
+  const filling=t.fill()
+  await vi.waitFor(()=>expect(release).toBeDefined())
+  await expect(t.script()).rejects.toThrow('coffre');await expect(t.script({tab_id:popup.id})).rejects.toThrow('coffre')
+  release!();await filling
+  await expect(t.script({tab_id:popup.id})).rejects.toThrow('coffre')
+  t.page.document.getElementById('p').remove()
+  await expect(t.script({tab_id:popup.id})).resolves.toBe('ready');t.browser.dispose()
+})
+it('keeps blocking scripts when the answer of a fill was lost',async()=>{
+  const t=await login(),answer=t.wc.command.getMockImplementation()!
+  t.wc.command.mockImplementation(async(method:string,params:any)=>{const reply=await answer(method,params);if(String(params?.expression).includes('"vaultFill"'))throw Error('lost');return reply})
+  await expect(t.fill()).rejects.toThrow('lost')
+  t.wc.command.mockImplementation(answer)
+  expect(t.password(t.page)).toBe('S3cret-value');await expect(t.script()).rejects.toThrow('coffre');t.browser.dispose()
+})
+it('types nothing when the page changed between the check and the fill',async()=>{
+  const t=await login(),answer=t.wc.command.getMockImplementation()!;let trees=0,next:any
+  t.wc.command.mockImplementation(async(method:string,params:any)=>{if(method==='Page.getFrameTree' && ++trees===2)next=t.load(t.wc,'https://evil.test/login');return answer(method,params)})
+  await expect(t.fill()).rejects.toThrow('La page change encore')
+  expect(t.password(next)).toBe('');t.browser.dispose()
+})
+it('records and returns no console line from a fill until the tab leaves the site',async()=>{
+  const t=await login()
+  t.page.console.log('before')
+  expect(await t.call('browser_console')).toContain('before')
+  t.page.eval("document.addEventListener('input',e=>console.log('site debug '+e.target.value))")
+  await t.fill()
+  expect(await t.call('browser_console')).not.toMatch(/S3cret|before/)
+  const home=t.load(t.wc,'https://app.example.com/home');home.console.log('S3cret-value again')
+  expect(await t.call('browser_console')).not.toContain('S3cret')
+  const away=t.load(t.wc,'https://other.test/');away.console.log('after')
+  const seen=await t.call('browser_console')
+  expect(seen).toContain('after');expect(seen).not.toContain('S3cret');t.browser.dispose()
+})
+it('signs in in two steps, on two pages or in one, when no script ran',async()=>{
+  const t=await login('https://example.com/login','<form><input id="u" type="email" autocomplete="username"></form>')
+  await expect(t.fill()).resolves.toContain('username')
+  const second=t.load(t.wc,'https://example.com/password','<form><input id="p" type="password" autocomplete="current-password"></form>')
+  await expect(t.fill()).resolves.toContain('password');expect(t.password(second)).toBe('S3cret-value')
+  const single=t.load(t.wc,'https://example.com/login')
+  single.document.getElementById('p').type='hidden';await t.fill()
+  single.document.getElementById('p').type='password';await t.fill()
+  expect(t.password(single)).toBe('S3cret-value');t.browser.dispose()
 })

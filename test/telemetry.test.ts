@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -205,5 +205,27 @@ describe('Ethical telemetry exact payload key snapshot & zero-PII contract', () 
       DISABLE_ERROR_REPORTING: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1'
     })
+  })
+
+  it('writes telemetry state atomically without following a pre-existing .tmp symlink and cancels response bodies', async () => {
+    const dir = makeDir()
+    const canary = join(dir, 'canary.txt')
+    writeFileSync(canary, 'untouched')
+    symlinkSync(canary, join(dir, 'telemetry-state.json.tmp'))
+    const cancel = vi.fn(async () => undefined)
+    const fetchMock = vi.fn(async () => ({ ok: true, body: { cancel } }) as unknown as Response)
+    const manager = new TelemetryManager({
+      dataDir: dir,
+      officialBuild: true,
+      endpoint: 'https://t.apex.app',
+      env: {},
+      getSignals: () => sampleSignals(),
+      fetchImpl: fetchMock as unknown as typeof fetch
+    })
+    manager.setPrefs({ usageSummaryOptIn: false })
+    expect(readFileSync(canary, 'utf8')).toBe('untouched')
+    const sent = await manager.sendDailyIfDue()
+    expect(sent).toEqual({ tier0Sent: true, tier1Sent: false })
+    expect(cancel).toHaveBeenCalledTimes(1)
   })
 })

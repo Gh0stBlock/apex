@@ -88,6 +88,9 @@ test('real git: worktrees and submodules are recognised, a folder that points at
     const app={folder:at('app'),origin:'https://host/team/app',name:'app'}
     expect(await loadProject(at('app'))).toEqual(app)
     expect(await loadProject(at('tree','src'))).toEqual(app)
+    // The folder decides, never a git variable Apex was started with.
+    vi.stubEnv('GIT_DIR',at('lib','.git'));vi.stubEnv('GIT_WORK_TREE',at('lib'))
+    try{expect(await loadProject(at('app'))).toEqual(app)}finally{vi.unstubAllEnvs()}
     expect(await loadProject(at('app','lib'))).toMatchObject({folder:at('app','.git','modules','lib')})
     mkdirSync(at('private'));writeFileSync(at('private','diary.txt'),'x')
     for(const target of [at('app','.git'),at('app','.git','worktrees','tree'),at('app','.git','modules','lib')]) {

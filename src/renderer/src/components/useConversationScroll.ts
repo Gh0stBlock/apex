@@ -7,11 +7,14 @@ const EMPTY_LOAD_COOLDOWN_MS = 500
 
 type AnchorAttr = 'data-message-id' | 'data-turn-id'
 interface Anchor { attr: AnchorAttr; id: string; offset: number }
-interface Position { top: number; follow: boolean; anchor?: Anchor }
+/** `turn`: where the turn being read was, for when the message itself comes back folded in its closed work box. */
+interface Position { top: number; follow: boolean; anchor?: Anchor; turn?: Anchor }
 interface PendingPreserve { anchor?: Anchor; scrollHeight: number; scrollTop: number; done: boolean }
 export interface EarlierHistoryOptions { hasMore: boolean; loading: boolean; auto?: boolean; load: () => Promise<void> }
 
 const positions = new Map<string, Position>()
+/** The message the reader left this conversation on, unless they were following its end. */
+export const savedAnchor = (id: string): string | undefined => { const saved = positions.get(id); return saved?.follow ? undefined : saved?.anchor?.id }
 const anchorKey = (attr: AnchorAttr) => attr === 'data-message-id' ? 'messageId' : 'turnId'
 
 function findAnchor(element: HTMLElement, attr: AnchorAttr, withinViewport: boolean): Anchor | undefined {
@@ -36,7 +39,9 @@ function restoreAnchor(element: HTMLElement, anchor: Anchor): boolean {
   if (!node) return false
   const row = node.closest('[hidden]') ? foldedInto(element, node) : node
   if (!row) return false
-  element.scrollTop += row.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset
+  // A turn that lost its open work box can now be shorter than what was above the reader: it is shown from its top.
+  const box = row.getBoundingClientRect(), offset = anchor.attr === 'data-turn-id' && -anchor.offset >= box.height ? 0 : anchor.offset
+  element.scrollTop += box.top - element.getBoundingClientRect().top - offset
   return true
 }
 
@@ -161,7 +166,8 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
     triggerEarlier()
   }, [triggerEarlier])
 
-  useLayoutEffect(() => {
+  /** Puts the reader back where they were, or at the end when they follow it. Runs after each change of what is drawn. */
+  const settle = useCallback(() => {
     const element = scroller.current
     if (!element || !ready) return
     if (restoring.current) {
@@ -170,7 +176,7 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
         if (!previous.anchor || !restoreAnchor(element, previous.anchor)) {
           // The message being read is not there yet: keep its saved place until the read finishes.
           if (!complete) return
-          element.scrollTop = previous.top
+          if (!previous.turn || !restoreAnchor(element, previous.turn)) element.scrollTop = previous.top
         }
         restoring.current = false
         lastScrollTop.current = element.scrollTop
@@ -189,7 +195,8 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
       element.scrollTop = element.scrollHeight
       lastScrollTop.current = element.scrollTop
     }
-  }, [id, ready, complete, ...changes])
+  }, [id, ready, complete, applyPreserve, setFollowState, syncBottom])
+  useLayoutEffect(settle, [settle, ...changes])
 
   useLayoutEffect(() => {
     const element = scroller.current
@@ -198,11 +205,16 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
       // Left before it was positioned: its scroll offset is still 0, not a place the reader chose.
       if (!element || restoring.current) return
       positions.delete(id)
-      positions.set(id, { top: element.scrollTop, follow: follow.current, anchor: anchorFor(element) })
+      positions.set(id, { top: element.scrollTop, follow: follow.current, anchor: anchorFor(element), turn: findAnchor(element, 'data-turn-id', false) })
       while (positions.size > 128) positions.delete(positions.keys().next().value!)
     }
   }, [cancelPendingFrame, id])
 
+  /** Keeps the message being read in place through the next change, when that change adds turns above it. */
+  const hold = useCallback(() => {
+    const element = scroller.current
+    if (element && !follow.current && !restoring.current && !preserving.current) preserving.current = { anchor: anchorFor(element), scrollHeight: element.scrollHeight, scrollTop: element.scrollTop, done: true }
+  }, [])
   const pauseFollow = useCallback(() => setFollowState(false), [setFollowState])
   const latest = useCallback(() => {
     const element = scroller.current
@@ -212,5 +224,5 @@ export function useConversationScroll(id: string, ready: boolean, changes: reado
     if (element) { element.scrollTop = element.scrollHeight; lastScrollTop.current = element.scrollTop; setFollowState(true) }
   }, [cancelPendingFrame, setFollowState])
 
-  return { scroller, atBottom, loadingEarlier, onScroll, onWheel, pauseFollow, latest, preserve, loadEarlier }
+  return { scroller, atBottom, loadingEarlier, onScroll, onWheel, pauseFollow, latest, preserve, loadEarlier, settle, hold }
 }

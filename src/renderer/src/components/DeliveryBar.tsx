@@ -2,8 +2,10 @@ import {useCallback,useEffect,useId,useMemo,useRef,useState} from 'react'
 import {CORE_CONFIG} from '../../../core/config'
 import {DELIVERY_STAGES,deliveryCounts,shouldShowAutofix,type DeliveryEnvironment,type DeliveryItem,type DeliveryProof,type DeliveryRepository,type DeliverySnapshot,type DeliveryStage} from '../../../shared/delivery'
 import {isModuleEnabled} from '../../../shared/modules'
+import {sessionById} from '../sessionIndex'
 import {api,select,toast,useApp} from '../store'
 import {useI18n} from '../i18n'
+import {dateLocale} from '../time'
 import {IconCheck,IconChevronDown,IconClock,IconFolder,IconSearch} from './icons'
 import './delivery.css'
 
@@ -31,7 +33,7 @@ function WorkRow({item,stale,showAutofix}:{item:DeliveryItem;stale:boolean;showA
   return <li className="delivery-work" data-stage={item.stage} data-stale={stale && !!item.number}>
     <div className="delivery-work-content">
       <div className="delivery-work-title">{item.number && <span className="delivery-pr-number">#{item.number}</span>}<strong title={item.title}>{item.title.replace(/^(?:feat|fix|chore|perf|refactor|docs|test|build|ci)(?:\([^)]*\))?:\s*/i,'')}</strong></div>
-      <div className="delivery-work-meta"><span className="delivery-owner" title={item.assignees.length?`${t('Assignée à','Assigned to')} ${item.assignees.join(', ')}`:''}>{item.local?t('Ce Mac','This Mac'):item.assignees.join(', ') || item.author || t('Responsable non fourni','Owner unavailable')}</span><code title={item.local?.path ?? item.branch}>{item.branch}</code>{item.mine && <span className="delivery-mine-tag" title={mine}>{t('Moi','Mine')}</span>}{!!item.number && item.updatedAt>0 && <time dateTime={new Date(item.updatedAt).toISOString()} title={`${item.merged?t('Fusion de la PR','PR merge'):t('Mise à jour de la PR','PR update')} : ${new Date(item.updatedAt).toLocaleString()}`}>{new Date(item.updatedAt).toLocaleString(language==='en'?'en-GB':'fr-FR',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time>}</div>
+      <div className="delivery-work-meta"><span className="delivery-owner" title={item.assignees.length?`${t('Assignée à','Assigned to')} ${item.assignees.join(', ')}`:''}>{item.local?t('Ce Mac','This Mac'):item.assignees.join(', ') || item.author || t('Responsable non fourni','Owner unavailable')}</span><code title={item.local?.path ?? item.branch}>{item.branch}</code>{item.mine && <span className="delivery-mine-tag" title={mine}>{t('Moi','Mine')}</span>}{!!item.number && item.updatedAt>0 && <time dateTime={new Date(item.updatedAt).toISOString()} title={`${item.merged?t('Fusion de la PR','PR merge'):t('Mise à jour de la PR','PR update')} : ${new Date(item.updatedAt).toLocaleString(dateLocale(language))}`}>{new Date(item.updatedAt).toLocaleString(language==='en'?'en-GB':'fr-FR',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'})}</time>}</div>
       <div className="delivery-work-flags">
         {item.local && <span>{item.local.changed+item.local.untracked>0?`${item.local.changed+item.local.untracked} ${t('fichier(s) modifié(s)','changed file(s)')}`:t('Branche locale, sans PR identifiée','Local branch, no identified PR')}{item.local.ahead!==undefined?` · ${item.local.ahead} ${t('commit(s) en avance sur la référence locale','commit(s) ahead of the local tracking ref')}`:''}</span>}
         {item.draft && <span>{t('Brouillon','Draft')}</span>}
@@ -52,7 +54,7 @@ export function DeliveryBar({showAutofix=CORE_CONFIG.showDeliveryAutofix}:{showA
 }
 
 function EnabledDeliveryBar({showAutofix}:{showAutofix:boolean}) {
-  const {t,language}=useI18n(),activeCwd=useApp(state=>state.activeId?state.sessions.find(session=>session.id===state.activeId)?.cwd:undefined)
+  const {t,language}=useI18n(),activeCwd=useApp(state=>state.activeId?sessionById(state.sessions,state.activeId)?.cwd:undefined)
   const [open,setOpen]=useState(false),[mine,setMine]=useState(()=>saved('mine','0')==='1')
   const [repositories,setRepositories]=useState<DeliveryRepository[]>([]),[repositoryId,setRepositoryId]=useState(()=>saved('repository',''))
   const [snapshot,setSnapshot]=useState<DeliverySnapshot|null>(null),[loading,setLoading]=useState(false),[discovering,setDiscovering]=useState(false),[error,setError]=useState(''),[loaded,setLoaded]=useState(false)

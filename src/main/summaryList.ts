@@ -1,3 +1,4 @@
+import {coordinationTree} from '../shared/coordination'
 import type {SessionRecord,Store} from './store'
 import type {SessionSummary} from '../shared/types'
 
@@ -67,12 +68,20 @@ const sameItems=(a:readonly unknown[],b:readonly unknown[]):boolean=>a.length===
  */
 export class SummaryList {
   private base?:Base
-  /** How often the whole list was computed, and how many single summaries: read by the tests. */
-  readonly work={builds:0,summaries:0}
+  private cachedTree?:ReturnType<typeof coordinationTree<SessionSummary>>
+  /** How often the whole list was computed, how many single summaries, and how many display trees: read by the tests. */
+  readonly work={builds:0,summaries:0,trees:0}
   constructor(private source:SummaryListSource) {}
 
   /** The next read computes every summary again. */
-  reset():void {if(this.base)this.base.inputs=undefined}
+  reset():void {if(this.base)this.base.inputs=undefined;this.cachedTree=undefined}
+
+  /** One display tree per built or changed list; pass alreadyRead=true when the caller just refreshed via read(). */
+  coordinationTree(alreadyRead=false):ReturnType<typeof coordinationTree<SessionSummary>> {
+    const list=alreadyRead && this.base?this.base.list:this.read().list
+    if(!this.cachedTree){this.work.trees++;this.cachedTree=coordinationTree(list)}
+    return this.cachedTree
+  }
 
   /** Valid until the next call. */
   read():{list:SessionSummary[];byId:ReadonlyMap<string,SessionSummary>} {
@@ -81,6 +90,7 @@ export class SummaryList {
 
   private build():Base {
     this.work.builds++
+    this.cachedTree=undefined
     const known=this.base?.byId,byId=new Map<string,SessionSummary>()
     const {list:computed,links}=this.source.build()
     const list=computed.map(summary=>{
@@ -129,6 +139,7 @@ export class SummaryList {
   private replace(base:Base,before:SessionSummary,after:SessionSummary):boolean {
     const {list,byId}=base,from=list.indexOf(before)
     if(from<0)return false
+    this.cachedTree=undefined
     byId.set(after.id,after)
     if(before.lastActivityAt===after.lastActivityAt){list[from]=after;return true}
     list.splice(from,1)

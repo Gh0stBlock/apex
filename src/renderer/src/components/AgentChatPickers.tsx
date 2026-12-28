@@ -1,14 +1,15 @@
 import { useMemo } from 'react'
-import { accountMode, accountModel, defaultAccountMode, permissionModesFor } from '../../../shared/accountModels'
-import { activeAccountCountsKey, isFullQuotaActive, parseActiveAccountCounts, routeProviderAccount, supportsAutoRouting } from '../../../shared/quota'
-import { EFFORTS, isApiAccount, PERMISSION_MODES, providerOf, type AccountRouting, type Effort, type PermissionMode, type SessionSummary } from '../../../shared/types'
+import { accountModel } from '../../../shared/accountModels'
+import { supportsAutoRouting } from '../../../shared/quota'
+import { isApiAccount, providerOf, type AccountRouting, type Effort, type PermissionMode, type SessionSummary } from '../../../shared/types'
 import { useI18n } from '../i18n'
+import { activeAccountsKey } from '../sessionIndex'
 import { useApp } from '../store'
-import { EFFORT_LABELS, modelLabel } from '../util'
+import { EFFORT_LABELS } from '../util'
 import { Badge } from './Badge'
-import { IconGauge, IconPen, IconShield, IconShieldOff } from './icons'
+import { IconGauge } from './icons'
 import { Picker } from './Menu'
-import { buildAccountPickerData, buildModelOptions, pickerValueFor } from './pickerOptions'
+import { pickerValueFor, useAgentPickers } from './pickerOptions'
 
 export interface AgentChatModelPatch {
   accountId?: string
@@ -18,12 +19,13 @@ export interface AgentChatModelPatch {
   permissionMode?: PermissionMode
 }
 
+const NO_SESSIONS: SessionSummary[] = []
+
 export function AgentChatPickers({ session, busy = false, onChange }: { session?: SessionSummary; busy?: boolean; onChange: (patch: AgentChatModelPatch) => void }) {
-  const { t, language } = useI18n()
+  const { t } = useI18n()
   const accounts = useApp(s => s.accounts) ?? []
   const prefs = useApp(s => s.prefs)
-  const activeKey = useApp(s => activeAccountCountsKey(s.sessions ?? [], s.statuses, session?.id))
-  const activeAccounts = useMemo(() => parseActiveAccountCounts(activeKey), [activeKey])
+  const activeKey = useApp(s => activeAccountsKey(s.sessions ?? NO_SESSIONS, s.statuses, session?.id))
 
   const defaultAccount = useMemo(() => {
     const eligible = accounts.filter(a => a.loggedIn && !isApiAccount(a))
@@ -36,29 +38,12 @@ export function AgentChatPickers({ session, busy = false, onChange }: { session?
   const rawProvider = session?.provider ?? providerOf(rawAccount)
   const accountRouting: AccountRouting = ((session ? session.accountRouting : (supportsAutoRouting(rawProvider) ? 'auto' : 'manual')) === 'auto') && supportsAutoRouting(rawProvider) ? 'auto' : 'manual'
   const model = session?.model ?? accountModel(rawAccount, prefs?.defaultModel)
-  const fullQuota = isFullQuotaActive(prefs)
-  const activeRoute = accountRouting === 'auto' && supportsAutoRouting(rawProvider)
-    ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active: activeAccounts, stayOnPreferred: !!session, fullQuota })
-    : undefined
-  const account = accountRouting === 'auto' && (!session || !busy) ? activeRoute?.account ?? rawAccount : rawAccount
-  const accountId = account?.id ?? rawAccountId
-  const google = (session?.provider ?? account?.provider) === 'antigravity'
-  const isCodex = providerOf(account) === 'codex'
-  const apiAccount = isApiAccount(account)
   const effort = session?.effort ?? prefs?.defaultEffort ?? 'high'
-  const mode = accountMode(account, session?.permissionMode ?? defaultAccountMode(account, prefs ?? { defaultMode: 'default' }))
-  const modes = permissionModesFor(providerOf(account))
-  const modeLabel = t(PERMISSION_MODES.find(o => o.value === mode)?.label ?? mode)
-  const ModeIcon = mode === 'plan' ? IconPen : mode === 'bypassPermissions' ? IconShieldOff : IconShield
-
-  const modelOptions = useMemo(() => buildModelOptions(account, model, prefs?.defaultModel, t), [account, model, language, prefs?.defaultModel])
-  const { accountOptions, resolveAccountPick } = useMemo(
-    () => buildAccountPickerData({ accounts, rawProvider, rawAccountId, model, defaultModel: prefs?.defaultModel, hasSession: !!session, busy, google, accountRouting, detailed: false, badgeSize: 15, active: activeAccounts, fullQuota, t }),
-    [accounts, rawProvider, rawAccountId, model, prefs?.defaultModel, session, busy, google, accountRouting, activeAccounts, fullQuota, language]
-  )
+  const { account, accountId, accountOptions, resolveAccountPick, modelPicker, modelPatch, efforts, mode, modes, modeLabel, ModeIcon } = useAgentPickers({
+    accounts, prefs, activeKey, rawAccountId, rawAccount, rawProvider, accountRouting, model, effort, permissionMode: session?.permissionMode, hasSession: !!session, busy, detailed: false, badgeSize: 15
+  })
   if (!accounts.length) return null
 
-  const efforts = isCodex || google || apiAccount ? account?.models?.find(m => m.value === model)?.efforts ?? [] : EFFORTS
   const emitChange = (patch: AgentChatModelPatch) => onChange(!session && !patch.accountId && accountId ? { accountId, accountRouting, ...patch } : patch)
 
   return (
@@ -82,21 +67,7 @@ export function AgentChatPickers({ session, busy = false, onChange }: { session?
         options={accountOptions}
         onChange={value => { const next = resolveAccountPick(value); if (next) emitChange(next) }}
       />
-      <Picker
-        className="composer-model"
-        value={model}
-        title={google ? t('Modèles Gemini', 'Gemini models') : isCodex ? t('Modèles OpenAI', 'OpenAI models') : t('Modèles Claude', 'Claude models')}
-        valueLabel={modelLabel(model, account)}
-        width={300}
-        align="left"
-        direction="up"
-        trigger={<span className="trigger-content"><span className="composer-picker-label">{modelLabel(model, account)}</span></span>}
-        options={modelOptions}
-        onChange={value => {
-          const opt = account?.models?.find(m => m.value === value)
-          emitChange({ model: value, ...(opt?.efforts?.length && !opt.efforts.includes(effort) ? { effort: opt.defaultEffort ?? opt.efforts[0] } : {}) })
-        }}
-      />
+      <Picker {...modelPicker} width={300} align="left" direction="up" onChange={value => emitChange(modelPatch(value))} />
       {efforts.length > 0 && (
         <Picker
           className="composer-effort"

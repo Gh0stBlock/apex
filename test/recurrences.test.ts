@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { localRoutineDefinitions, normalizeRoutines, parseRoutineResponse } from '../src/main/routineData'
+import { localRoutineDefinitions, normalizeRoutines } from '../src/main/routineData'
 import { Recurrences } from '../src/main/recurrences'
 
 describe('Native recurrence metadata', () => {
@@ -13,17 +13,6 @@ describe('Native recurrence metadata', () => {
     expect(JSON.stringify(tasks)).not.toContain('PRIVATE')
     expect(normalizeRoutines({ data: [] }, 'acme')).toEqual([])
     expect(() => normalizeRoutines({ error: 'not authorized' }, 'acme')).toThrow()
-  })
-  it('reads the official CLI spill wrapper only within its private tool-results subtree', () => {
-    const root = mkdtempSync(join(tmpdir(), 'apex-routine-response-'))
-    mkdirSync(join(root, 'session', 'tool-results'), { recursive: true })
-    const file = join(root, 'session', 'tool-results', 'result.txt')
-    writeFileSync(file, JSON.stringify([{ type: 'text', text: `HTTP 200\n${JSON.stringify(payload)}` }]))
-    expect(parseRoutineResponse(`<persisted-output>\nFull output saved to: ${file}\n</persisted-output>`, root, 'j')[0].accountId).toBe('j')
-    const outside = join(root, 'outside.json')
-    writeFileSync(outside, JSON.stringify(payload))
-    expect(() => parseRoutineResponse(`<persisted-output>\nFull output saved to: ${outside}\n</persisted-output>`, root, 'j')).toThrow('Chemin')
-    expect(() => parseRoutineResponse(JSON.stringify({ error: `Full output saved to: ${file}` }), root, 'j')).toThrow()
   })
   it('does not interpret a local definition or its title as an active schedule', async () => {
     const root = mkdtempSync(join(tmpdir(), 'apex-routine-definition-'))

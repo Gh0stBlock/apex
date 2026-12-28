@@ -1,6 +1,7 @@
 // Opt-in real CLI conformance against a synthetic loopback API, never a paid provider request.
 import {createServer,type ServerResponse} from 'node:http'
 import {mkdtempSync,readFileSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {expect,it} from 'vitest'
@@ -10,7 +11,7 @@ import {claudeBin} from '../src/main/env'
 for(const provider of ['abliteration','experiential'] as const) {
 const experiential=provider==='experiential',enabled=process.env[experiential?'APEX_TEST_EXPERIENTIAL_CLI':'APEX_TEST_ABLITERATION_CLI']==='1'
 it.skipIf(!enabled)(`drives the installed official CLI through ${provider} streaming, approval, Write/Read tools and a resumed API turn`,async()=>{
-  const root=(process.env.TMPDIR ?? '/tmp')
+  const root=tmpdir()
   const dir=mkdtempSync(join(root,'apex-api-cli-')),file=join(dir,'fixture-result.txt'),model=experiential?'glm-5.3-uncensored:free':'abliterated-model-large-flash',key=experiential?`xpl_${'1'.repeat(40)}`:'ak_loopback_fixture_only_00000000',nextModel=experiential?'glm-5.3-flash-uncensored':'abliterated-model'
   const requests:any[]=[],events:any[]=[],approvals:any[]=[]
   let nativePid:number|undefined

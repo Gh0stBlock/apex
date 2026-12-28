@@ -16,7 +16,8 @@ import UIKit
         let manifest = try JSONDecoder().decode(ConversationMediaManifest.self, from: response.data)
         guard isMediaAlive(client, gen: gen) else { throw CancellationError() }
         guard manifest.isValid else { throw ConversationMediaError.invalidDownload }
-        try await Task.detached(priority: .utility) { try MediaCache.saveManifest(manifest.items, conversation: conversation, item: item, text: text, epoch: epoch) }.value
+        let serverEpoch = client.epoch.isEmpty ? nil : client.epoch
+        try await Task.detached(priority: .utility) { try MediaCache.saveManifest(manifest.items, conversation: conversation, item: item, text: text, epoch: epoch, serverEpoch: serverEpoch) }.value
         return manifest.items
     }
 

@@ -2,6 +2,7 @@
 // no ChatGPT login, no user thread. APEX_CODEX_BIN selects the official binary to check.
 import {createServer,type ServerResponse} from 'node:http'
 import {mkdirSync,mkdtempSync,rmSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {expect,it,vi} from 'vitest'
@@ -29,7 +30,7 @@ function loopbackResponses(){
 const providerArgs=(port:number)=>['-c','model_provider="loopback"','-c','model_providers.loopback.name="loopback"','-c',`model_providers.loopback.base_url="http://127.0.0.1:${port}/v1"`,'-c','model_providers.loopback.wire_api="responses"','-c','model_providers.loopback.env_key="APEX_FIXTURE_KEY"','-c','model_providers.loopback.requires_openai_auth=false']
 
 it.skipIf(!process.env.APEX_CODEX_BIN)('lets Apex send a second message during a real Codex turn, confirmed once, without a second turn',async()=>{
-  const dir=mkdtempSync(join((process.env.TMPDIR ?? '/tmp'),'apex-codex-steer-sessions-'));mkdirSync(join(dir,'codex'))
+  const dir=mkdtempSync(join(tmpdir(),'apex-codex-steer-sessions-'));mkdirSync(join(dir,'codex'))
   const api=loopbackResponses(),port=await api.listen(),events:RelaisEvent[]=[],calls:string[]=[]
   const real=new CodexServer(process.env.APEX_CODEX_BIN!,{PATH:'/usr/bin:/bin',HOME:dir,CODEX_HOME:join(dir,'codex'),APEX_FIXTURE_KEY:'fixture-not-a-real-key'},providerArgs(port))
   // Only ChatGPT account metadata is synthetic (no login exists); every thread/turn call reaches the real engine.
@@ -58,7 +59,7 @@ it.skipIf(!process.env.APEX_CODEX_BIN)('lets Apex send a second message during a
 },90000)
 
 it.skipIf(!process.env.APEX_CODEX_BIN)('accepts input during an active turn with turn/steer and records it with its client id',async()=>{
-  const dir=mkdtempSync(join((process.env.TMPDIR ?? '/tmp'),'apex-codex-steer-'));mkdirSync(join(dir,'codex'))
+  const dir=mkdtempSync(join(tmpdir(),'apex-codex-steer-'));mkdirSync(join(dir,'codex'))
   const bodies:any[]=[],notifications:any[]=[];let release!:()=>void;const held=new Promise<void>(resolve=>{release=resolve})
   const sse=(res:ServerResponse,events:any[])=>{for(const event of events)res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)}
   const usage={input_tokens:10,input_tokens_details:null,output_tokens:5,output_tokens_details:null,total_tokens:15}

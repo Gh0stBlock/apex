@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash, randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { FakeApex } from '../dev/fake-apex'
 import { RemoteCore, RemoteObserver, type TailscaleView, type WireRequest } from '../src/core'
+import { DeviceRegistry } from '../src/devices'
 import { DRAFT_MS } from '../src/hub'
 import { shortAuthString } from '../src/keys'
 import { b64url, type Clock } from '../src/protocol'
-import { applyDictionary, cleanTranscript, clearOldRecordings, dictationDictionary, dictationPrompt, trustedExecutable } from '../src/stt'
+import { applyDictionary, cleanTranscript, clearOldRecordings, dictationDictionary, dictationPrompt, runSttCommand, trustedExecutable } from '../src/stt'
 import { FundingApprovals } from '../../../src/main/fundingApprovals'
 import type { PermissionDecision, PermissionRequest } from '../../../src/shared/types'
 import { FakePhone, FakeTailscale, p256, pairPayload, privateTempDir, sleep, TEST_HOST, TEST_PIN, TEST_PORT, waitFor } from './helpers'
@@ -91,7 +92,7 @@ async function setup(opts: { pair?: boolean } = { pair: true }) {
     const r = core.openStream(req('GET', target), (l) => { lines.push(JSON.parse(l)); return true }, () => { closed = true })
     return { r, lines, get closed() { return closed } }
   }
-  return { core, apex, phone, conv, home, clock, ts, notes, closedNodes, call, op, opCall, startCall, lease, stream, waitFor, req, hello, get epoch() { return epoch }, set epoch(v: string) { epoch = v }, pair }
+  return { core, apex, phone, conv, home, dir, clock, ts, notes, closedNodes, call, op, opCall, startCall, lease, stream, waitFor, req, hello, get epoch() { return epoch }, set epoch(v: string) { epoch = v }, pair }
 }
 
 describe('remote funding authorization', () => {
@@ -548,6 +549,29 @@ describe('approvals', () => {
     const t = await setup(), a = await ask(t, 'approval')
     expect((await t.call('GET', `/v1/conv/${t.conv}`)).body.approvals.map((x: { approvalId: string }) => x.approvalId)).toEqual([a.approval.approvalId])
   })
+
+  it('requires Face ID for unlisted tools like Monitor while letting allowlisted Read pass on the lease', async () => {
+    const t = await setup(), leaseId = await t.lease()
+    const decisions: PermissionDecision[] = []
+    let current: PermissionRequest | undefined
+    t.apex.pendingRequest = (_id, rid) => (current?.requestId === rid ? current : undefined)
+    t.apex.respond = (_id, _rid, decision) => { decisions.push(decision) }
+    const trigger = async (toolName: string, input: Record<string, unknown>) => {
+      current = { requestId: `req-${toolName}`, toolName, input }
+      t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'permission', request: current } })
+      const approval = (await t.call('GET', `/v1/conv/${t.conv}`)).body.approvals.find((a: { toolName: string }) => a.toolName === toolName)
+      const detail = await t.call('GET', `/v1/conv/${t.conv}/request/${approval.approvalId}`)
+      return { approval, digest: detail.headers['x-apex-digest'] }
+    }
+    const mon = await trigger('Monitor', { command: 'tail -f /tmp/log' })
+    expect(mon.approval.sensitive).toBe(true)
+    expect((await t.opCall('respond', { leaseId, conversationId: t.conv, approvalId: mon.approval.approvalId, digest: mon.digest, behavior: 'allow' })).body).toEqual({ error: 'sensitive' })
+    expect((await t.opCall('respond', { leaseId, conversationId: t.conv, approvalId: mon.approval.approvalId, digest: mon.digest, behavior: 'allow' }, { sensitive: true })).status).toBe(200)
+    const rd = await trigger('Read', { file_path: '/tmp/a.txt' })
+    expect(rd.approval.sensitive).toBe(false)
+    expect((await t.opCall('respond', { leaseId, conversationId: t.conv, approvalId: rd.approval.approvalId, digest: rd.digest, behavior: 'allow' })).status).toBe(200)
+    expect(decisions).toEqual([{ behavior: 'allow' }, { behavior: 'allow' }])
+  })
 })
 
 describe('events', () => {
@@ -582,6 +606,61 @@ describe('events', () => {
     await u.hello()
     expect(u.epoch).not.toBe(old)
     expect((await u.call('GET', '/v1/bootstrap')).status).toBe(200)
+  })
+
+  it('closes streams, sockets, leases and push even when devices.json cannot be written, and retries on second click', async () => {
+    const t = await setup(), s = t.stream(), leaseId = await t.lease()
+    const unregistered: string[] = []
+    ;(t.core as unknown as { o: { push?: unknown } }).o.push = {
+      register: () => ({ ok: true, configured: true }),
+      unregister: (id: string) => { unregistered.push(id) },
+      send: () => undefined
+    }
+    chmodSync(t.dir, 0o500)
+    try {
+      expect(() => t.core.revoke(t.phone.deviceId)).toThrow()
+      expect(s.closed).toBe(true)
+      expect(t.closedNodes).toEqual(['node-phone'])
+      expect(t.core.leases.check(t.phone.deviceId, leaseId)).toBe('none')
+      expect(unregistered).toEqual([t.phone.deviceId])
+      const beforeLines = s.lines.length
+      t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'status', status: 'running' } })
+      expect(s.lines.length).toBe(beforeLines)
+      expect((await t.call('GET', '/v1/bootstrap')).status).toBe(401)
+      expect(t.core.devices().map((d) => d.id)).toEqual([t.phone.deviceId])
+    } finally {
+      chmodSync(t.dir, 0o700)
+    }
+    expect(() => t.core.revoke(t.phone.deviceId)).not.toThrow()
+    expect(t.core.devices()).toEqual([])
+    const reloaded = new DeviceRegistry(join(t.dir, 'devices.json'), TEST_PIN)
+    reloaded.load()
+    expect(reloaded.list()).toEqual([])
+
+    // revokeAll follows the same rule
+    const u = await setup(), s2 = u.stream(), lease2 = await u.lease()
+    const unreg2: string[] = []
+    ;(u.core as unknown as { o: { push?: unknown } }).o.push = {
+      register: () => ({ ok: true, configured: true }),
+      unregister: (id: string) => { unreg2.push(id) },
+      send: () => undefined
+    }
+    chmodSync(u.dir, 0o500)
+    try {
+      expect(() => u.core.revokeAll()).toThrow()
+      expect(s2.closed).toBe(true)
+      expect(u.closedNodes).toEqual(['node-phone'])
+      expect(u.core.leases.check(u.phone.deviceId, lease2)).toBe('none')
+      expect(unreg2).toEqual([u.phone.deviceId])
+      expect((await u.call('GET', '/v1/bootstrap')).status).toBe(401)
+    } finally {
+      chmodSync(u.dir, 0o700)
+    }
+    expect(() => u.core.revokeAll()).not.toThrow()
+    expect(u.core.devices()).toEqual([])
+    const reloaded2 = new DeviceRegistry(join(u.dir, 'devices.json'), TEST_PIN)
+    reloaded2.load()
+    expect(reloaded2.list()).toEqual([])
   })
 
   it('continueOn after a limit: another account of the same provider, not limited', async () => {
@@ -663,9 +742,18 @@ describe('dictation engine trust', () => {
     const link = join(dir, 'link'); symlinkSync(bin, link)
     expect(trustedExecutable(link)).toBe(false)
     chmodSync(bin, 0o777); expect(trustedExecutable(bin)).toBe(false)
-    chmodSync(bin, 0o755); // A file owned by root is trusted for everyone: that is what this one is when the tests run as root.
-    expect(trustedExecutable(bin, (process.getuid?.() ?? 0) + 12345)).toBe(process.getuid?.() === 0)
+    chmodSync(bin, 0o755)
+    if (process.getuid?.() === 0) chownSync(bin, 1, 1)
+    expect(trustedExecutable(bin, (process.getuid?.() ?? 0) + 12345)).toBe(false)
     expect(trustedExecutable(join(dir, 'missing'))).toBe(false)
+  })
+
+  it('kills a running dictation subprocess promptly when its AbortSignal fires', async () => {
+    const ac = new AbortController()
+    const startedAt = Date.now()
+    setTimeout(() => ac.abort(), 80)
+    await expect(runSttCommand('/bin/sleep', ['30'], 25_000, ac.signal)).rejects.toMatchObject({ name: 'AbortError' })
+    expect(Date.now() - startedAt).toBeLessThan(3_000)
   })
 })
 
@@ -843,6 +931,57 @@ describe('v3.13 delta sync, search and Agent Chat', () => {
     expect(p3.body.unchanged).toBeUndefined(); expect(snapSpy).toHaveBeenCalledTimes(2)
   })
 
+  it('answers unchanged only for a page that holds every change, unsent, lost or in-flight ones included', async () => {
+    const t = await setup()
+    const boot = await t.call('GET', '/v1/bootstrap')
+    const seq0 = boot.body.seq as number
+    const origSnap = t.apex.snapshot.bind(t.apex)
+    const snapSpy = vi.spyOn(t.apex, 'snapshot')
+
+    // Unwatched conversation receives items: hub.seq stays seq0, convMutatedSeq becomes seq0 + 1
+    t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'items', patches: [{ id: 'unwatched-1', kind: 'text', text: 'First' }] } })
+    expect(t.core.hub.seq).toBe(seq0)
+
+    const p1 = await t.call('GET', `/v1/conv/${t.conv}?limit=60`)
+    expect(p1.status).toBe(200)
+    expect(p1.body.seq).toBe(seq0)
+    expect(snapSpy).toHaveBeenCalledTimes(1)
+
+    // The answer may never have reached the phone, which then asks again with the page before it: it gets the item.
+    const p2 = await t.call('GET', `/v1/conv/${t.conv}?limit=60&ifSeq=${seq0}`)
+    expect(p2.body.unchanged).toBeUndefined()
+    expect(p2.body.items.at(-1).id).toBe(p1.body.items.at(-1).id)
+    expect(snapSpy).toHaveBeenCalledTimes(2)
+
+    // Once anything moved the sequence on, a page read after the change is current: not read again.
+    t.core.observe({ type: 'prefs', prefs: t.apex.prefs() })
+    const p2b = await t.call('GET', `/v1/conv/${t.conv}?limit=60`)
+    expect((await t.call('GET', `/v1/conv/${t.conv}?limit=60&ifSeq=${p2b.body.seq}`)).body.unchanged).toBe(true)
+    expect(snapSpy).toHaveBeenCalledTimes(3)
+
+    // Another unwatched mutation on the same conversation invalidates that ifSeq
+    t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'items', patches: [{ id: 'unwatched-2', kind: 'text', text: 'Second' }] } })
+    const p3 = await t.call('GET', `/v1/conv/${t.conv}?limit=60&ifSeq=${p2b.body.seq}`)
+    expect(p3.body.unchanged).toBeUndefined()
+    expect(snapSpy).toHaveBeenCalledTimes(4)
+
+    // In-flight mutation arriving while apex.snapshot() runs must NOT be hidden by the next ifSeq
+    let injected = false
+    snapSpy.mockImplementation(async (id: string) => {
+      const res = await origSnap(id)
+      if (!injected) {
+        injected = true
+        t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'items', patches: [{ id: 'unwatched-race', kind: 'text', text: 'During load' }] } })
+      }
+      return res
+    })
+    const p4 = await t.call('GET', `/v1/conv/${t.conv}?limit=60`)
+    expect(p4.status).toBe(200)
+    const p5 = await t.call('GET', `/v1/conv/${t.conv}?limit=60&ifSeq=${p4.body.seq}`)
+    expect(p5.body.unchanged).toBeUndefined()
+    expect(snapSpy).toHaveBeenCalledTimes(6)
+  })
+
   it('serves read-only aiSearch and textSearch with membership filtering and redaction', async () => {
     const t = await setup()
     t.apex.aiSearch = async (query) => ({
@@ -860,6 +999,32 @@ describe('v3.13 delta sync, search and Agent Chat', () => {
     expect((await t.call('POST', '/v1/call/aiSearch', { query: 'too fast' })).status).toBe(429)
     const txt = await t.call('POST', '/v1/call/search', { query: 'Matched' })
     expect(txt.status).toBe(200); expect(txt.body.hits).toHaveLength(1); expect(txt.body.hits[0].snippet).not.toContain('/Users/alex')
+  })
+
+  it('uses apex.listed for direct conversation lookups instead of slicing summaries on every hit', async () => {
+    const t = await setup()
+    const baseSummaries = t.apex.summaries.bind(t.apex)
+    const summariesSpy = vi.fn(() => baseSummaries().slice())
+    const listedSpy = vi.fn((id: string) => baseSummaries().find((s) => s.id === id))
+    t.apex.summaries = summariesSpy
+    Object.assign(t.apex, { listed: listedSpy })
+    t.apex.textSearch = async () => ({
+      hits: Array.from({ length: 20 }, (_, i) => ({ sessionId: t.conv, itemId: `i${i}`, kind: 'text' as const, snippet: `Hit ${i}`, anchor: `Hit ${i}` })),
+      checked: 1, total: 1, limited: false
+    })
+    const res = await t.call('POST', '/v1/call/search', { query: 'Hit' })
+    expect(res.status).toBe(200)
+    expect(res.body.hits).toHaveLength(20)
+    expect(summariesSpy).toHaveBeenCalledTimes(0)
+    expect(listedSpy).toHaveBeenCalledTimes(20)
+    // Missing conversation also goes through listed() directly without scanning summaries
+    expect((await t.call('GET', '/v1/conv/does-not-exist')).status).toBe(404)
+    expect(summariesSpy).toHaveBeenCalledTimes(0)
+    expect(listedSpy).toHaveBeenLastCalledWith('does-not-exist')
+    // Fallback when listed() is not provided
+    Object.assign(t.apex, { listed: undefined })
+    expect((await t.call('GET', `/v1/conv/${t.conv}?limit=5`)).status).toBe(200)
+    expect(summariesSpy).toHaveBeenCalled()
   })
 
   it('gates Agent Chat behind module toggle, lease for askAgent/clearAttention, and Face ID for reply', async () => {
@@ -906,5 +1071,62 @@ describe('v3.13 delta sync, search and Agent Chat', () => {
     expect(b1.status).toBe(200)
     expect(b2.status).toBe(200)
     expect(b2.body.sessions).toEqual(b1.body.sessions)
+  })
+
+  it('sleeps when no phone has synced or long after the last left, and gives returning phones either every change or a full snapshot', async () => {
+    const t = await setup()
+    const summariesSpy = vi.spyOn(t.apex, 'summaries')
+    // Before any phone synced: background and catalog events do not scan summaries or bump seq
+    t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'background', state: { count: 1, tasks: [] } } })
+    t.core.observe({ type: 'catalog', sessions: [] })
+    expect(summariesSpy).toHaveBeenCalledTimes(0)
+    expect(t.core.hub.seq).toBe(0)
+    // First bootstrap?since=0 while dormant returns a full snapshot (not unchanged)
+    const first = await t.call('GET', `/v1/bootstrap?since=0&epoch=${t.epoch}`)
+    expect(first.status).toBe(200)
+    expect(Array.isArray(first.body.sessions)).toBe(true)
+    expect(Buffer.isBuffer(first.raw)).toBe(true)
+    const seq0 = first.body.seq as number
+
+    // Open stream, load conversation, then disconnect for a short period (< 20 min): delta resume delivers every change
+    const s1 = t.stream(`/v1/events?since=${seq0}`)
+    expect(s1.r.ok).toBe(true)
+    const page1 = await t.call('GET', `/v1/conv/${t.conv}?limit=60`)
+    expect(page1.status).toBe(200)
+    if (s1.r.ok) s1.r.subscriber.close()
+
+    t.clock.offset += 5 * 60_000
+    const addedShort = t.apex.seed(join(t.home, 'Claude/code/app'), 'Added during short away')
+    t.core.observe({ type: 'catalog', sessions: t.apex.summaries() })
+    const shortBoot = await t.call('GET', `/v1/bootstrap?since=${seq0}&epoch=${t.epoch}`)
+    expect(shortBoot.body).toMatchObject({ delta: true, unchanged: false })
+    const s2 = t.stream(`/v1/events?since=${seq0}`)
+    expect(s2.lines.some((l) => l.t === 'catalog' && l.upsert.some((x: { id: string }) => x.id === addedShort))).toBe(true)
+    const seq1 = shortBoot.body.seq as number
+    const page2 = await t.call('GET', `/v1/conv/${t.conv}?limit=60`)
+    const convSeq1 = page2.body.seq as number
+    if (s2.r.ok) s2.r.subscriber.close()
+
+    // Long absence (> 20 min): hub sleeps and skips catalog/background work
+    t.clock.offset += 25 * 60_000
+    summariesSpy.mockClear()
+    const addedLong = t.apex.seed(join(t.home, 'Claude/code/app'), 'Added during long away')
+    t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'background', state: { count: 2, tasks: [] } } })
+    t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'items', patches: [{ id: 'missed-item', kind: 'text', text: 'New while asleep' }] } })
+    expect(summariesSpy).toHaveBeenCalledTimes(0)
+
+    // Returning phone: conditional conv fetch MUST NOT claim unchanged; conditional bootstrap MUST return full snapshot
+    const convBack = await t.call('GET', `/v1/conv/${t.conv}?limit=60&ifSeq=${convSeq1}`)
+    expect(convBack.status).toBe(200)
+    expect(convBack.body.unchanged).toBeUndefined()
+    // That page was read while the hub slept: what comes before the next sync is not followed, so it is never "unchanged".
+    t.core.observe({ type: 'session', sessionId: t.conv, event: { type: 'items', patches: [{ id: 'after-page', kind: 'text', text: 'Task finished' }] } })
+    const bootBack = await t.call('GET', `/v1/bootstrap?since=${seq1}&epoch=${t.epoch}`)
+    expect(bootBack.status).toBe(200)
+    expect(bootBack.body.unchanged).toBeUndefined()
+    expect(bootBack.body.delta).toBeUndefined()
+    expect(bootBack.body.sessions.some((x: { id: string }) => x.id === addedLong)).toBe(true)
+    const convAgain = await t.call('GET', `/v1/conv/${t.conv}?limit=60&ifSeq=${convBack.body.seq}`)
+    expect(convAgain.body.unchanged).toBeUndefined()
   })
 })

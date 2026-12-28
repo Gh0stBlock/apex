@@ -68,7 +68,16 @@ const BUILD = /\b(?:creer|cree|creez|creation|construire|construis|developper|de
 const ARTIFACT = /\b(?:apps?|applis?|applications?|sites?|outils?|scripts?|widgets?|plugins?|extensions?|logiciels?)\b/
 const PLATFORM = /\b(?:ios|macos|android|swiftui|electron|flutter|react native|xcode)\b/
 
+// Classified once per title and folder: sorting a long list again asks for thousands of unchanged ones.
+const classified = new WeakMap<object, { cwd: string; title: string; category: ConversationCategory }>()
 export function automaticCategory(session: { cwd: string; title: string }): ConversationCategory {
+  const known = classified.get(session)
+  if (known && known.cwd === session.cwd && known.title === session.title) return known.category
+  const category = classify(session)
+  classified.set(session, { cwd: session.cwd, title: session.title, category })
+  return category
+}
+function classify(session: { cwd: string; title: string }): ConversationCategory {
   const normalize = (text: string): string => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
   const cwd = normalize(session.cwd).replace(/\\/g, '/')
   const title = normalize(session.title)

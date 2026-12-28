@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
-import {chmodSync,mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
+import {chmodSync,mkdirSync,mkdtempSync,readFileSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {join,resolve} from 'node:path'
 import {afterEach,describe,expect,it,vi} from 'vitest'
 import {LocalUpdates} from '../src/main/updates'
 import {newerVersion,updateManifest} from '../src/shared/updates'
@@ -166,5 +166,21 @@ describe('Local explicit upgrades without app launches',()=>{
     chmodSync(t.dir,0o777)
     expect((await t.updates.check()).error).toContain('non fiable')
     expect(t.quit).not.toHaveBeenCalled()
+  })
+  it('validates build/release-notes.json against the 12-note and 300-character limits',()=>{
+    const raw=JSON.parse(readFileSync(resolve(__dirname,'../build/release-notes.json'),'utf8'))
+    expect(Array.isArray(raw)).toBe(true)
+    expect(raw.length).toBeGreaterThan(0)
+    expect(raw.length).toBeLessThanOrEqual(12)
+    for(const note of raw){
+      expect(typeof note).toBe('string')
+      expect(note.trim().length).toBeGreaterThan(0)
+      expect(note.length).toBeLessThanOrEqual(300)
+      expect(note).not.toMatch(/[\u0000-\u001f\u007f]/)
+    }
+    expect(updateManifest({version:'0.5.179',sha256:'a'.repeat(64),notes:raw}).notes).toEqual(raw)
+    expect(()=>updateManifest({version:'0.5.179',sha256:'a'.repeat(64),notes:Array.from({length:13},(_,i)=>`Note ${i}`)})).toThrow()
+    expect(()=>updateManifest({version:'0.5.179',sha256:'a'.repeat(64),notes:['x'.repeat(301)]})).toThrow()
+    expect(()=>updateManifest({version:'0.5.179',sha256:'a'.repeat(64),notes:['bad\nline']})).toThrow()
   })
 })

@@ -132,7 +132,7 @@ export const SAVE_DELAY_MS = 1000
 /** The snapshot is rewritten once the change journal reaches this size... */
 export const COMPACT_BYTES = 4 * 1024 * 1024
 /** ...or once the oldest change it holds is this old. */
-export const COMPACT_AGE_MS = 10 * 60_000
+export const COMPACT_AGE_MS = 60 * 60_000
 /** A failed snapshot rewrite is retried after this delay; the journal keeps every change meanwhile. */
 const COMPACT_RETRY_MS = 60_000
 export const STATE_JOURNAL_FILE = 'state.wal.jsonl'
@@ -144,10 +144,12 @@ export interface StoreOptions {
   now?: () => number
 }
 
-type JournalDelta = { r?: SessionRecord; p?: Record<string, unknown>; u?: string[]; d?: 1 }
+type MapPatch = { p?: Record<string, unknown>; u?: string[] }
+type JournalDelta = { r?: SessionRecord; p?: Record<string, unknown>; m?: Record<string, MapPatch>; u?: string[]; d?: 1 }
 /** g: snapshot generation; c / cu: top-level sections set / removed; a: fields of existing accounts; s: conversations. */
 interface JournalEntry { g?: unknown; c?: unknown; cu?: unknown; a?: unknown; s?: unknown }
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const SESSION_MAP_FIELDS = new Set<string>(['tokenUsageByPrompt', 'plansByPrompt', 'apiSpendByPrompt', 'conversationMessages', 'workerStarts', 'conversationConfigs', 'deleteRequests'])
 const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 
 /** Applies one journal line to a parsed snapshot, before load() sanitizes it like any saved state. */
@@ -175,6 +177,16 @@ export function applyStateJournalEntry(raw: Record<string, unknown>, entry: Jour
     if (delta.r !== undefined) { if (isRecord(delta.r)) sessions[id] = delta.r; continue }
     const next: Record<string, unknown> = isRecord(sessions[id]) ? { ...sessions[id] as Record<string, unknown> } : {}
     if (isRecord(delta.p)) for (const [key, field] of Object.entries(delta.p)) if (!UNSAFE_KEYS.has(key)) next[key] = field
+    if (isRecord(delta.m)) {
+      for (const [key, patch] of Object.entries(delta.m)) {
+        if (UNSAFE_KEYS.has(key) || !isRecord(patch)) continue
+        const merged: Record<string, unknown> = isRecord(next[key]) ? { ...next[key] as Record<string, unknown> } : {}
+        // Delete before setting so a key removed and added again moves to the end, preserving trim order.
+        if (Array.isArray(patch.u)) for (const entryKey of patch.u) if (typeof entryKey === 'string' && !UNSAFE_KEYS.has(entryKey)) delete merged[entryKey]
+        if (isRecord(patch.p)) for (const [entryKey, entryVal] of Object.entries(patch.p)) if (!UNSAFE_KEYS.has(entryKey)) merged[entryKey] = entryVal
+        next[key] = merged
+      }
+    }
     if (Array.isArray(delta.u)) for (const key of delta.u) if (typeof key === 'string') delete next[key]
     sessions[id] = next
   }
@@ -526,13 +538,53 @@ export class Store {
         for (const key of Object.keys(rec)) if (rec[key as keyof SessionRecord] !== before[key as keyof SessionRecord]) fields.add(key)
         for (const key of Object.keys(before)) if (!Object.hasOwn(rec, key)) fields.add(key)
       }
-      const set: Record<string, unknown> = {}, unset: string[] = []
+      const set: Record<string, unknown> = {}, unset: string[] = [], maps: Record<string, MapPatch> = {}
       for (const key of fields) {
         const value = rec[key as keyof SessionRecord], previous = before[key as keyof SessionRecord]
         if (value === undefined) { if (previous !== undefined) unset.push(key) }
+        else if (SESSION_MAP_FIELDS.has(key) && isRecord(value) && isRecord(previous) && value !== previous) {
+          const entries = Object.entries(value)
+          const prevKeys = Object.keys(previous)
+          if (!entries.length) {
+            if (prevKeys.length) set[key] = {}
+            continue
+          }
+          // Preserve object key order (used by oldest-entry trimming and latest-plan lookup): a map patch keeps
+          // existing keys in place and appends new keys at the end, so fall back to whole-map replace if order changed.
+          let pi = 0, sawNew = false, orderPreserved = true
+          for (const [entryKey] of entries) {
+            if (!Object.hasOwn(previous, entryKey)) { sawNew = true; continue }
+            if (sawNew) { orderPreserved = false; break }
+            while (pi < prevKeys.length && !Object.hasOwn(value, prevKeys[pi])) pi++
+            if (prevKeys[pi] !== entryKey) { orderPreserved = false; break }
+            pi++
+          }
+          if (!orderPreserved) { set[key] = value; continue }
+          const added: Record<string, unknown> = {}, removed: string[] = []
+          for (const [entryKey, entryVal] of entries) {
+            if (UNSAFE_KEYS.has(entryKey)) continue
+            const prevVal = Object.hasOwn(previous, entryKey) ? previous[entryKey] : undefined
+            if (entryVal === undefined) { if (prevVal !== undefined) removed.push(entryKey) }
+            else if (entryVal !== prevVal && !sameValue(entryVal, prevVal)) added[entryKey] = entryVal
+          }
+          for (const entryKey of prevKeys) {
+            if (!UNSAFE_KEYS.has(entryKey) && !Object.hasOwn(value, entryKey)) removed.push(entryKey)
+          }
+          const hasAdded = Object.keys(added).length > 0
+          if (hasAdded || removed.length) {
+            maps[key] = hasAdded && removed.length ? { p: added, u: removed } : removed.length ? { u: removed } : { p: added }
+          }
+        }
         else if (!sameValue(value, previous)) set[key] = value
       }
-      if (unset.length || Object.keys(set).length) changed.push(`${JSON.stringify(id)}:${JSON.stringify(unset.length ? { p: set, u: unset } : { p: set })}`)
+      const hasSet = Object.keys(set).length > 0, hasMaps = Object.keys(maps).length > 0
+      if (hasSet || hasMaps || unset.length) {
+        const payload: JournalDelta = {}
+        if (hasSet) payload.p = set
+        if (hasMaps) payload.m = maps
+        if (unset.length) payload.u = unset
+        changed.push(`${JSON.stringify(id)}:${JSON.stringify(payload)}`)
+      }
     }
     for (const id of this.persistedSessions.keys()) if (!Object.hasOwn(current, id)) { changed.push(`${JSON.stringify(id)}:{"d":1}`); seen.push([id, undefined]) }
     const adopt = () => {
@@ -675,9 +727,25 @@ export class Store {
   patchAccount(id: string, patch: Partial<Account>): Account | undefined {
     const i = this.state.accounts.findIndex((a) => a.id === id)
     if (i < 0) return undefined
-    this.state.accounts[i] = { ...this.state.accounts[i], ...patch }
+    const existing = this.state.accounts[i]
+    const next = { ...existing }
+    let changed = false
+    for (const [key, value] of Object.entries(patch) as [keyof Account, Account[keyof Account]][]) {
+      const before = existing[key]
+      if (value === undefined) {
+        if (!Object.hasOwn(existing, key) || before === undefined) continue
+        delete next[key]
+        changed = true
+        continue
+      }
+      if (value === before || (typeof value === 'object' && typeof before === 'object' && value !== null && before !== null && JSON.stringify(value) === JSON.stringify(before))) continue
+      ;(next as Record<string, unknown>)[key] = value
+      changed = true
+    }
+    if (!changed) return existing
+    this.state.accounts[i] = next
     this.save()
-    return this.state.accounts[i]
+    return next
   }
 
   /** Move against the latest account list, preserving concurrent usage/auth updates and new accounts. */

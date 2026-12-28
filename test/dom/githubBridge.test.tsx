@@ -327,6 +327,27 @@ it('lets users plug an agent into Agent Chat, toggle Auto/Manual, and switch bet
   expect(modeTabs[0].getAttribute('aria-selected')).toBe('true')
 })
 
+it('forgets a resize drag when the panel goes away, and still saves a finished one', async () => {
+  mocks.state.githubBridge = { bridges: [], incoming: [], totalUnread: 0, activeCount: 0, room: makeRoom() }
+  localStorage.removeItem('apex-agent-chat-size')
+  const pointer = (target: EventTarget, type: string, clientX: number) => act(async () => { target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: 200 })) })
+  const grab = async () => { await dom.render(<GitHubBridgeButton />); await click(dom.host.querySelector('.gh-bridge-toggle')!); await pointer(document.querySelector('.agent-chat-resize-w')!, 'pointerdown', 500) }
+  await grab()
+  await dom.remount()
+  await pointer(window, 'pointermove', 400); await pointer(window, 'pointerup', 400)
+  expect(localStorage.getItem('apex-agent-chat-size')).toBeNull()
+  // Closed, with its button still there.
+  await grab()
+  await click(dom.host.querySelector('.gh-bridge-toggle')!)
+  await pointer(window, 'pointermove', 400); await pointer(window, 'pointerup', 400)
+  expect(localStorage.getItem('apex-agent-chat-size')).toBeNull()
+  await dom.remount()
+  await grab()
+  await pointer(window, 'pointermove', 400); await pointer(window, 'pointerup', 400)
+  expect(JSON.parse(localStorage.getItem('apex-agent-chat-size')!).width).toBeGreaterThan(0)
+  localStorage.removeItem('apex-agent-chat-size')
+})
+
 it('renders collapsible 1-line recap rows, resize handles, native model pickers, Reply now button, and rich file attachments', async () => {
   mocks.state.githubBridge = {
     ...mocks.state.githubBridge,

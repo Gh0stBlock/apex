@@ -87,4 +87,28 @@ describe('device registry', () => {
     writeFileSync(file, JSON.stringify({ version: 1, devices: [{ id: 'nope' }] }), { mode: 0o600 })
     expect(() => new DeviceRegistry(file, TEST_PIN).load()).toThrow(/Invalid/)
   })
+
+  it('retries saving a revoked device on a second revoke after a write failure, and stays closed on an empty registry', () => {
+    const dir = fresh()
+    const file = join(dir, 'devices.json')
+    const reg = new DeviceRegistry(file, TEST_PIN)
+    reg.load()
+    expect(reg.revoke('missing')).toBe(false)
+    const d = reg.add({ name: 'iPhone', kUse: p256().spki, kSens: p256().spki, nodeId: 'node1' }).record
+    chmodSync(dir, 0o500)
+    try {
+      expect(() => reg.revoke(d.id)).toThrow()
+      expect(reg.get(d.id)).toBeNull()
+      expect(reg.hasNode('node1')).toBe(false)
+      expect(reg.list()).toEqual([])
+      expect(reg.list(true).map((x) => x.id)).toEqual([d.id])
+    } finally {
+      chmodSync(dir, 0o700)
+    }
+    expect(reg.revoke(d.id)).toBe(true)
+    expect(reg.list(true)).toEqual([])
+    const reloaded = new DeviceRegistry(file, TEST_PIN)
+    reloaded.load()
+    expect(reloaded.list()).toEqual([])
+  })
 })

@@ -17,9 +17,12 @@ interface SurfaceProps {
 /** Shared focus, dismissal and viewport geometry for both pickers and context actions. */
 export function MenuSurface({ id, labelledBy, role, children, width, anchor, point, align = 'left', direction = 'down', initial, onClose }: SurfaceProps) {
   const ref = useRef<HTMLDivElement>(null), previous = useRef(document.activeElement as HTMLElement | null), restore = useRef(true), search = useRef(new MenuSearch())
-  const [position, setPosition] = useState<ReturnType<typeof menuPosition>>()
+  const [position, setPosition] = useState<ReturnType<typeof menuPosition>>(), place = useRef<(() => void) | undefined>(undefined), dismiss = useRef(onClose)
+  dismiss.current = onClose
   const close = (focus = true) => { restore.current = focus; if (focus && previous.current?.isConnected) previous.current.focus({ preventScroll: true }); onClose() }
 
+  // New content is measured again; the observer and the listeners below stay.
+  useLayoutEffect(() => place.current?.(), [children])
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
@@ -37,13 +40,13 @@ export function MenuSurface({ id, labelledBy, role, children, width, anchor, poi
       const next = { ...placed, maxHeight: Math.min(cap, available) }
       setPosition(cur => cur && cur.left === next.left && cur.top === next.top && cur.width === next.width && cur.maxHeight === next.maxHeight ? cur : next)
     }
-    update()
+    place.current = update; update()
     const resize = new ResizeObserver(update)
     resize.observe(element); if (anchor?.current) resize.observe(anchor.current)
     const scroll = (e: Event) => { if (!(e.target instanceof Node) || !element.contains(e.target)) update() }
     window.addEventListener('resize', update); window.addEventListener('scroll', scroll, true)
     return () => { resize.disconnect(); window.removeEventListener('resize', update); window.removeEventListener('scroll', scroll, true) }
-  }, [anchor, point?.x, point?.y, width, direction, align, children])
+  }, [anchor, point?.x, point?.y, width, direction, align])
 
   useLayoutEffect(() => {
     const buttons = menuButtons(ref.current!)
@@ -52,11 +55,11 @@ export function MenuSurface({ id, labelledBy, role, children, width, anchor, poi
   }, [])
 
   useEffect(() => {
-    const down = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node) && !anchor?.current?.contains(e.target as Node)) { restore.current = false; onClose() } }
-    const blur = () => { restore.current = false; onClose() }
+    const down = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node) && !anchor?.current?.contains(e.target as Node)) { restore.current = false; dismiss.current() } }
+    const blur = () => { restore.current = false; dismiss.current() }
     window.addEventListener('pointerdown', down); window.addEventListener('blur', blur)
     return () => { window.removeEventListener('pointerdown', down); window.removeEventListener('blur', blur) }
-  }, [onClose, anchor])
+  }, [anchor])
 
   return createPortal(
     <div id={id} ref={ref} role={role} aria-labelledby={labelledBy} tabIndex={-1} className={role === 'menu' ? 'context-menu' : 'popover'}

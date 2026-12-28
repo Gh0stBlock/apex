@@ -153,6 +153,14 @@ describe('Tabbed 6-tab Settings dialog', () => {
     expect(accountSelect.value).toBe('auto:claude')
   })
 
+  it.each([['abliteration', 'Abliteration models'], ['experiential', 'Experiential models']])('names the models of an %s account as theirs in Agent Chat, as in the composer', async (provider, title) => {
+    mocks.state.accounts = [{ ...mocks.state.accounts[0], id: 'api', label: 'API', provider, models: [{ value: 'm1', label: 'Model 1' }] }]
+    const onChange = vi.fn()
+    await dom.render(<AgentChatPickers session={{ id: 's', accountId: 'api', provider, model: 'm1', effort: 'high' } as never} onChange={onChange} />)
+    const titles = [...dom.host.querySelectorAll('select')].map(select => select.getAttribute('aria-label'))
+    expect(titles).toContain(title); expect(titles).not.toContain('Claude models')
+  })
+
   it('notifies only what matters by default and can go back to every finished turn', async () => {
     mocks.state.settingsTab = 'general'
     await dom.render(<AccountsPanel />)

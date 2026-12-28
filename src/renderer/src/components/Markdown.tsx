@@ -1,5 +1,5 @@
 import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react'
-import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
+import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { APEX_VIEW_LANGUAGE, APEX_VIEW_LIVE_PER_REPLY, fencedBlockClosed } from '../../../shared/apexView'
 import { officialArtifactUrl } from '../../../shared/artifacts'
@@ -72,61 +72,74 @@ function CodeBlock({ children, language }: { children?: ReactNode; language?: st
   )
 }
 
+interface Reply { text: string; streaming: boolean; viewStarts: number[] }
+const ReplyContext = createContext<Reply>({ text: '', streaming: false, viewStarts: [] })
+
+/** One fixed set: a component created during a render is another component to React, which would remove and recreate what it drew. */
+const COMPONENTS: Components = {
+  p: ({ node, children }) => node?.properties['data-media-gallery'] ? <div className="media-gallery">{children}</div> : <p>{children}</p>,
+  a: function Link({ href, children }) {
+    const cwd = useContext(LocalFileContext)
+    if (conversationLinkId(href)) return <ConversationLink url={href!}>{children}</ConversationLink>
+    const local = localFileTarget(href, cwd, 'link')
+    if (local) return <FileLink target={local} anchor={href?.match(/#L\d+(?:C\d+)?$/)?.[0]}>{children}</FileLink>
+    return (
+      <a href={href} onClick={e => {
+        e.preventDefault()
+        if (href) void (officialArtifactUrl(href) ? api.openArtifacts(href) : api.openExternal(href)).catch(err => toast(errorText(err)))
+      }}>{children}</a>
+    )
+  },
+  code: function Code({ children, className, node }) {
+    const cwd = useContext(LocalFileContext)
+    const value = textOf(children)
+    const local = !className && !value.includes('\n') ? localFileTarget(node?.properties['data-local-file-target'], cwd, 'link') ?? localFileTarget(value, cwd) : undefined
+    return <code className={className}>{local ? <FileLink target={local}>{children}</FileLink> : children}</code>
+  },
+  pre: function Block({ children, node }) {
+    const { text, streaming, viewStarts } = useContext(ReplyContext)
+    const code = node?.children[0]
+    const classes = code?.type === 'element' ? code.properties.className : undefined
+    const language = Array.isArray(classes) ? classes.map(String).find(c => c.startsWith('language-'))?.slice(9) : undefined
+    if (language === APEX_VIEW_LANGUAGE) {
+      const start = node?.position?.start.offset, end = node?.position?.end.offset
+      // Blocks re-parsed inside a collapsible section have no position: while streaming they wait for the end.
+      const pending = streaming && (start === undefined || end === undefined || !fencedBlockClosed(text.slice(start, end)))
+      // Without a position (re-parsed inside <details>) a view is never counted: it waits for a click.
+      const ordinal = start === undefined ? -1 : viewStarts.indexOf(start)
+      return <ApexView html={textOf(children).replace(/\n$/, '')} pending={pending} deferred={ordinal < 0 || ordinal >= APEX_VIEW_LIVE_PER_REPLY} />
+    }
+    return <CodeBlock language={language}>{children}</CodeBlock>
+  },
+  table: ({ children }) => <div className="table-wrap"><table>{children}</table></div>,
+  img: function Media({ src, alt }) {
+    const cwd = useContext(LocalFileContext)
+    const target = typeof src === 'string' ? localFileTarget(src, cwd, 'link') : undefined
+    if (target && localMediaType(target)) return <MediaPreview target={target} alt={alt} />
+    return src
+      ? <a href={src} onClick={e => { e.preventDefault(); void api.openExternal(String(src)).catch(err => toast(errorText(err))) }}>{alt || 'Image'} ↗</a>
+      : <span className="muted">[image{alt ? ` : ${alt}` : ''}]</span>
+  }
+}
+
 /** `streaming`: the reply is still being written, so an unfinished rich view waits for its closing fence. */
 export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const cwd = useContext(LocalFileContext)
   const known = useContext(KnownFilesContext)
   // Where each rich view starts, to keep only the first ones of a reply live.
   const viewStarts = useMemo(() => [...text.matchAll(/^[ \t>]*(`{3,}|~{3,})[ \t]*apex-view\b/gim)].map(m => m.index + m[0].indexOf(m[1])), [text])
+  const reply = useMemo(() => ({ text, streaming, viewStarts }), [text, streaming, viewStarts])
   return (
     <div className="md" data-jarvis="never">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkDetails, remarkConversationLinks, remarkLocalFiles, [remarkMediaPreviews, { cwd, known }]]}
-        urlTransform={(url, key) => (key === 'href' && conversationLinkId(url)) || localFileTarget(url, cwd, 'link') ? url : defaultUrlTransform(url)}
-        components={{
-          p: ({ node, children }) => node?.properties['data-media-gallery'] ? <div className="media-gallery">{children}</div> : <p>{children}</p>,
-          a: ({ href, children }) => {
-            if (conversationLinkId(href)) return <ConversationLink url={href!}>{children}</ConversationLink>
-            const local = localFileTarget(href, cwd, 'link')
-            if (local) return <FileLink target={local} anchor={href?.match(/#L\d+(?:C\d+)?$/)?.[0]}>{children}</FileLink>
-            return (
-              <a href={href} onClick={e => {
-                e.preventDefault()
-                if (href) void (officialArtifactUrl(href) ? api.openArtifacts(href) : api.openExternal(href)).catch(err => toast(errorText(err)))
-              }}>{children}</a>
-            )
-          },
-          code: ({ children, className, node }) => {
-            const value = textOf(children)
-            const local = !className && !value.includes('\n') ? localFileTarget(node?.properties['data-local-file-target'], cwd, 'link') ?? localFileTarget(value, cwd) : undefined
-            return <code className={className}>{local ? <FileLink target={local}>{children}</FileLink> : children}</code>
-          },
-          pre: ({ children, node }) => {
-            const code = node?.children[0]
-            const classes = code?.type === 'element' ? code.properties.className : undefined
-            const language = Array.isArray(classes) ? classes.map(String).find(c => c.startsWith('language-'))?.slice(9) : undefined
-            if (language === APEX_VIEW_LANGUAGE) {
-              const start = node?.position?.start.offset, end = node?.position?.end.offset
-              // Blocks re-parsed inside a collapsible section have no position: while streaming they wait for the end.
-              const pending = streaming && (start === undefined || end === undefined || !fencedBlockClosed(text.slice(start, end)))
-              // Without a position (re-parsed inside <details>) a view is never counted: it waits for a click.
-              const ordinal = start === undefined ? -1 : viewStarts.indexOf(start)
-              return <ApexView html={textOf(children).replace(/\n$/, '')} pending={pending} deferred={ordinal < 0 || ordinal >= APEX_VIEW_LIVE_PER_REPLY} />
-            }
-            return <CodeBlock language={language}>{children}</CodeBlock>
-          },
-          table: ({ children }) => <div className="table-wrap"><table>{children}</table></div>,
-          img: ({ src, alt }) => {
-            const target = typeof src === 'string' ? localFileTarget(src, cwd, 'link') : undefined
-            if (target && localMediaType(target)) return <MediaPreview target={target} alt={alt} />
-            return src
-              ? <a href={src} onClick={e => { e.preventDefault(); void api.openExternal(String(src)).catch(err => toast(errorText(err))) }}>{alt || 'Image'} ↗</a>
-              : <span className="muted">[image{alt ? ` : ${alt}` : ''}]</span>
-          }
-        }}
-      >
-        {text}
-      </ReactMarkdown>
+      <ReplyContext.Provider value={reply}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkDetails, remarkConversationLinks, remarkLocalFiles, [remarkMediaPreviews, { cwd, known }]]}
+          urlTransform={(url, key) => (key === 'href' && conversationLinkId(url)) || localFileTarget(url, cwd, 'link') ? url : defaultUrlTransform(url)}
+          components={COMPONENTS}
+        >
+          {text}
+        </ReactMarkdown>
+      </ReplyContext.Provider>
     </div>
   )
 })

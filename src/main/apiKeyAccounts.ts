@@ -5,6 +5,7 @@ import {join} from 'node:path'
 import {providerOf,type Account,type ModelOption} from '../shared/types'
 import type {Store} from './store'
 import type {ApiKeyVault} from './apiKeyVault'
+import {strippedVariable} from './env'
 
 export interface ApiKeyAccountDeps {store:Store;vault:ApiKeyVault;changed:()=>void;ensureProfile:(dir:string)=>unknown;fetch?:typeof fetch}
 export interface ApiKeyAccountInput {label:string;letter:string;color:string;apiKey:string}
@@ -104,6 +105,6 @@ export abstract class ApiKeyAccounts {
 /** The parent environment without any inherited Anthropic credential, gateway or model routing. */
 export function scrubbedClaudeEnv(base:NodeJS.ProcessEnv):NodeJS.ProcessEnv {
   const env={...base}
-  for(const k of Object.keys(env))if(k.startsWith('ANTHROPIC_') || k.startsWith('CLAUDE_CODE_OAUTH') || ['CLAUDE_CODE_USE_BEDROCK','CLAUDE_CODE_USE_VERTEX','CLAUDE_CODE_USE_FOUNDRY','CLAUDE_CODE_USE_GATEWAY','CLAUDE_CODE_GATEWAY_TOKEN_FILE_DESCRIPTOR','CLAUDE_CODE_REMOTE','NODE_CHANNEL_FD','CLAUDE_CODE_SUBAGENT_MODEL','CLAUDE_CODE_AUTO_COMPACT_WINDOW'].includes(k))delete env[k]
+  for(const k of Object.keys(env))if(k!=='CLAUDE_CONFIG_DIR' && strippedVariable(k))delete env[k]
   return env
 }

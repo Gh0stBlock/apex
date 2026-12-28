@@ -14,6 +14,10 @@ import {expectedAccountEmail} from '../shared/onboarding'
 import {resetCreditsFrom,usableResetCredits} from '../shared/resetCredits'
 
 const EFFORTS = new Set<Effort>(['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const CODEX_IDLE_STOP_MS = 30 * 60 * 1000
+const CODEX_IDLE_RETRY_MS = 60 * 1000
+const isTurnActivity = (method: unknown): boolean =>
+  typeof method === 'string' && (method === 'turn/started' || method === 'turn/completed' || method === 'turn/plan/updated' || method.startsWith('item/'))
 
 function codexWindows(limits:any) {
   return [limits?.primary,limits?.secondary].filter(w=>typeof w?.usedPercent==='number' && Number.isFinite(w.usedPercent) && w.usedPercent>=0).map(w=>({
@@ -71,6 +75,8 @@ export interface CodexAccountDeps {
   defaultEffort?: () => Effort
   /** Detaches idle native threads before rotating their server. False leaves active work untouched. */
   releaseIdle?: (accountId:string) => boolean
+  /** True when the user enabled the engine telemetry opt-out switch. */
+  silenceTelemetry?: () => boolean
 }
 
 export class CodexAccounts {
@@ -79,15 +85,20 @@ export class CodexAccounts {
   private refreshes = new Map<string, Promise<void>>()
   private outdatedServers=new Set<string>()
   private logins = new Map<string, { id: string; timer: NodeJS.Timeout }>()
+  private resetting = new Set<string>()
+  private serverActivity = new Map<string, { generation: Promise<CodexRpc>; ranTurn: boolean; lastActivityAt: number; commands: Set<string>; timer?: NodeJS.Timeout }>()
   /** A reset without a definitive outcome (lost reply or error, which may come after ChatGPT redeemed it).
    *  For a day, every retry resends this same attempt (key and credit): the server replays its outcome. */
   private resetAttempts = new Map<string, { key: string; creditId?: string; at: number }>()
   onNotification?: (accountId: string, method: string, params: any) => void
   onRequest?: (accountId: string, server: CodexRpc, request: any) => void
   onExit?: (accountId: string, server: CodexRpc) => void
+  silenceTelemetry?: () => boolean
   private disposed = false
 
-  constructor(private deps: CodexAccountDeps) {}
+  constructor(private deps: CodexAccountDeps) {
+    this.silenceTelemetry = deps.silenceTelemetry
+  }
 
   private account(id: string): Account {
     const a = this.deps.store.account(id)
@@ -120,23 +131,27 @@ export class CodexAccounts {
       const bin = await (this.deps.resolveBin ?? codexBin)()
       if (!bin) throw new Error('Le moteur ChatGPT n’a pas pu être préparé. Vérifie ta connexion et réessaie.')
       const local = await this.deps.browserArgs?.(account.id)
-      server = new CodexServer(bin, {...await codexEnv(account.configDir), ...local?.env}, local?.args ?? [])
+      const telemetryArgs = this.silenceTelemetry?.() ? ['-c', 'analytics.enabled=false'] : []
+      server = new CodexServer(bin, {...await codexEnv(account.configDir), ...local?.env}, [...(local?.args ?? []), ...telemetryArgs])
     }
     if(!valid()){await server.stop();throw new Error('Connexion Codex annulée.')}
     server.on('notification', (msg: any) => {
       if (!valid()) return
+      if (isTurnActivity(msg.method)) this.noteTurnActivity(id, msg)
       if (msg.method === 'account/login/completed') void this.loginCompleted(id, msg.params)
       if (msg.method === 'account/rateLimits/updated') this.applyUsage(id, msg.params)
       this.onNotification?.(id, msg.method, msg.params)
     })
     server.on('request', (req: any) => {
       if (!valid()) { server.reject(req.id, 'Cette connexion Codex est en cours de fermeture'); return }
+      this.noteTurnActivity(id)
       if (this.onRequest) this.onRequest(id, server, req)
       else server.reject(req.id, 'Cette demande Codex n’est pas prise en charge')
     })
     server.on('exit', () => {
       this.started.delete(server)
       if (valid()) {
+        this.clearIdleTimer(id)
         this.servers.delete(id)
         this.outdatedServers.delete(id)
         this.clearLogin(id)
@@ -155,7 +170,10 @@ export class CodexAccounts {
   /** Import the ChatGPT app's existing login without reading or copying its credential file. One
    *  run at a time (the window and iPhone access can both ask at launch). */
   bootstrap(): Promise<void> {
-    if (!this.bootstrapping) this.bootstrapping = this.doBootstrap().finally(() => (this.bootstrapping = null))
+    if (!this.bootstrapping) {
+      const task = this.doBootstrap().finally(() => { if (this.bootstrapping === task) this.bootstrapping = null })
+      this.bootstrapping = task
+    }
     return this.bootstrapping
   }
 
@@ -197,7 +215,8 @@ export class CodexAccounts {
   refresh(id: string): Promise<void> {
     let p = this.refreshes.get(id)
     if (!p) {
-      p = this.doRefresh(id).finally(() => this.refreshes.delete(id))
+      const task = this.doRefresh(id).finally(() => { if (this.refreshes.get(id) === task) this.refreshes.delete(id) })
+      p = task
       this.refreshes.set(id, p)
     }
     return p
@@ -315,22 +334,25 @@ export class CodexAccounts {
 
   /** Spends one free limit reset, the one that expires first, then rereads the limits. */
   async useResetCredit(id: string): Promise<'reset' | 'nothingToReset' | 'noCredit' | 'alreadyRedeemed'> {
-    const server = await this.verifyIdentity(id)
-    // A fresh list: a reset spent in the ChatGPT app since the last read is never sent again.
-    const fresh = await server.call('account/rateLimits/read', {})
-    this.applyUsage(id, fresh)
-    if ((fresh?.rateLimitResetCredits?.credits ?? []).some?.((credit: any) => credit?.status === 'redeeming')) throw new Error('Un reset est déjà en cours chez ChatGPT. Vérifie les limites dans un instant.')
-    const { count, credits } = usableResetCredits(this.account(id)), last = this.resetAttempts.get(id)
-    const held = last && Date.now() - last.at < 86400000 ? last : undefined
-    if (!held && !count) return 'noCredit'
-    const attempt = held ?? { key: randomUUID(), creditId: credits[0]?.id, at: Date.now() }
-    this.resetAttempts.set(id, attempt)
-    const r = await server.call('account/rateLimitResetCredit/consume', { idempotencyKey: attempt.key, ...(attempt.creditId ? { creditId: attempt.creditId } : {}) })
-    const outcome = r?.outcome
-    if (!['reset', 'nothingToReset', 'noCredit', 'alreadyRedeemed'].includes(outcome)) throw new Error('Réponse inattendue de ChatGPT : vérifie les limites avant de réessayer.')
-    this.resetAttempts.delete(id)
-    this.applyUsage(id, await server.call('account/rateLimits/read', {}).catch(() => undefined))
-    return outcome
+    this.resetting.add(id)
+    try {
+      const server = await this.verifyIdentity(id)
+      // A fresh list: a reset spent in the ChatGPT app since the last read is never sent again.
+      const fresh = await server.call('account/rateLimits/read', {})
+      this.applyUsage(id, fresh)
+      if ((fresh?.rateLimitResetCredits?.credits ?? []).some?.((credit: any) => credit?.status === 'redeeming')) throw new Error('Un reset est déjà en cours chez ChatGPT. Vérifie les limites dans un instant.')
+      const { count, credits } = usableResetCredits(this.account(id)), last = this.resetAttempts.get(id)
+      const held = last && Date.now() - last.at < 86400000 ? last : undefined
+      if (!held && !count) return 'noCredit'
+      const attempt = held ?? { key: randomUUID(), creditId: credits[0]?.id, at: Date.now() }
+      this.resetAttempts.set(id, attempt)
+      const r = await server.call('account/rateLimitResetCredit/consume', { idempotencyKey: attempt.key, ...(attempt.creditId ? { creditId: attempt.creditId } : {}) })
+      const outcome = r?.outcome
+      if (!['reset', 'nothingToReset', 'noCredit', 'alreadyRedeemed'].includes(outcome)) throw new Error('Réponse inattendue de ChatGPT : vérifie les limites avant de réessayer.')
+      this.resetAttempts.delete(id)
+      this.applyUsage(id, await server.call('account/rateLimits/read', {}).catch(() => undefined))
+      return outcome
+    } finally { this.resetting.delete(id) }
   }
 
   async logout(id: string): Promise<void> {
@@ -355,7 +377,61 @@ export class CodexAccounts {
     this.deps.changed()
   }
 
+  private noteTurnActivity(id: string, message?: { method: string; params?: any }): void {
+    const generation = this.servers.get(id)
+    if (!generation || this.disposed) return
+    const existing = this.serverActivity.get(id)
+    if (existing?.timer) clearTimeout(existing.timer)
+    // A command can outlive its turn (a dev server), and it dies with the server: the idle stop waits for its end.
+    const commands = existing?.generation === generation ? existing.commands : new Set<string>(), item = message?.params?.item
+    if (item?.type === 'commandExecution') {
+      if (message!.method === 'item/started') commands.add(item.id)
+      else if (message!.method === 'item/completed') commands.delete(item.id)
+    }
+    this.serverActivity.set(id, { generation, ranTurn: true, lastActivityAt: Date.now(), commands })
+    this.scheduleIdleStop(id, CODEX_IDLE_STOP_MS)
+  }
+
+  private scheduleIdleStop(id: string, delayMs: number): void {
+    const entry = this.serverActivity.get(id)
+    if (!entry || !entry.ranTurn || this.disposed) return
+    if (entry.timer) clearTimeout(entry.timer)
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined
+      void this.tryIdleStop(id, entry.generation)
+    }, delayMs)
+    entry.timer.unref?.()
+  }
+
+  private async tryIdleStop(id: string, generation: Promise<CodexRpc>): Promise<void> {
+    if (this.disposed) return
+    const entry = this.serverActivity.get(id)
+    if (!entry || entry.generation !== generation || this.servers.get(id) !== generation || !entry.ranTurn) return
+    const remaining = entry.lastActivityAt + CODEX_IDLE_STOP_MS - Date.now()
+    if (remaining > 0) { this.scheduleIdleStop(id, remaining); return }
+    // An answer still expected (a history, a copy, a list): the server stays for it.
+    const server = await generation.catch(() => undefined)
+    if (this.disposed || this.serverActivity.get(id) !== entry || this.servers.get(id) !== generation) return
+    if (server?.waiting || entry.commands.size || !this.deps.releaseIdle || this.logins.has(id) || this.refreshes.has(id) || this.resetting.has(id)) {
+      this.scheduleIdleStop(id, CODEX_IDLE_RETRY_MS)
+      return
+    }
+    if (!this.deps.releaseIdle(id)) {
+      this.scheduleIdleStop(id, CODEX_IDLE_RETRY_MS)
+      return
+    }
+    this.clearIdleTimer(id)
+    await this.close(id)
+  }
+
+  private clearIdleTimer(id: string): void {
+    const entry = this.serverActivity.get(id)
+    if (entry?.timer) clearTimeout(entry.timer)
+    this.serverActivity.delete(id)
+  }
+
   async close(id: string): Promise<void> {
+    this.clearIdleTimer(id)
     const pending = this.servers.get(id)
     this.servers.delete(id)
     this.outdatedServers.delete(id)
@@ -364,6 +440,7 @@ export class CodexAccounts {
 
   async shutdown(): Promise<void> {
     this.disposed = true
+    for (const id of [...this.serverActivity.keys()]) this.clearIdleTimer(id)
     for (const id of this.logins.keys()) this.clearLogin(id)
     await Promise.all([...this.servers.keys()].map((id) => this.close(id)))
   }

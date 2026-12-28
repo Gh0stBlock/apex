@@ -88,9 +88,19 @@ export function cleanTranscript(text: string, prompt = ''): string {
   return !/[\p{L}\p{N}]/u.test(clean) || (prompt && prompt.startsWith(clean.slice(0, 40))) ? '' : clean
 }
 
-function run(bin: string, args: string[], timeout: number): Promise<string> {
+const abortError = (): Error => Object.assign(new Error('aborted'), { name: 'AbortError' })
+const isAbortError = (err: unknown): boolean => {
+  const e = err as { name?: unknown; code?: unknown } | null
+  return e?.name === 'AbortError' || e?.code === 'ABORT_ERR'
+}
+
+export function runSttCommand(bin: string, args: string[], timeout: number, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) return Promise.reject(abortError())
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' }, (err, stdout) => (err ? reject(err) : resolve(stdout)))
+    execFile(bin, args, { timeout, maxBuffer: 4 * 1024 * 1024, encoding: 'utf8', ...(signal ? { signal } : {}) }, (err, stdout) => {
+      if (err) reject(isAbortError(err) || signal?.aborted ? abortError() : err)
+      else resolve(stdout)
+    })
   })
 }
 
@@ -114,11 +124,11 @@ export function sttAvailable(): boolean {
   return trustedExecutable(ownEngine()) || whisperAvailable()
 }
 
-function whisper(wav: string, lang: string, prompt: string): Promise<string> {
+function whisper(wav: string, lang: string, prompt: string, signal?: AbortSignal): Promise<string> {
   const args = ['-m', join(WHISPER, 'models/ggml-large-v3-turbo-q8_0.bin'), '-f', wav, '-l', lang, '-nt', '-np', '-t', '6', '--prompt', prompt]
   const vad = join(WHISPER, 'models/ggml-silero-v5.1.2.bin')
   if (existsSync(vad)) args.push('--vad', '-vm', vad)
-  return run(join(WHISPER, 'bin/whisper-cli'), args, WHISPER_MS)
+  return runSttCommand(join(WHISPER, 'bin/whisper-cli'), args, WHISPER_MS, signal)
 }
 
 /** Recordings left by an Apex that stopped in the middle of a transcription. */
@@ -130,7 +140,8 @@ export function clearOldRecordings(tmpDir: string, now = Date.now()): void {
 }
 
 /** Transcribes `audio`; `tmpDir` is a private directory of the remote module. */
-export async function transcribe(tmpDir: string, audio: Buffer, contentType: string, lang: 'fr' | 'en' | 'auto'): Promise<string> {
+export async function transcribe(tmpDir: string, audio: Buffer, contentType: string, lang: 'fr' | 'en' | 'auto', signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw abortError()
   const ext = EXT[contentType]
   if (!ext || !sttAvailable()) throw new Error('unavailable')
   ensurePrivateDir(tmpDir)
@@ -141,13 +152,21 @@ export async function transcribe(tmpDir: string, audio: Buffer, contentType: str
   try {
     writeFileSync(input, audio, { mode: 0o600, flag: 'wx' })
     // Conversion takes a second: with both engines' limits the whole answer stays under the phone's 190 s.
-    await run('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', input, wav], 15_000)
+    await runSttCommand('/usr/bin/afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', input, wav], 15_000, signal)
+    if (signal?.aborted) throw abortError()
     const dictionary = ownDictionary(), prompt = dictationPrompt(dictionary)
-    // Each binary is checked right before it gets the audio. An engine that fails or hears nothing leaves it to whisper.
-    const own = trustedExecutable(ownEngine()) ? await run(ownEngine(), ['--lang', lang, wav], OWN_MS).then(text => cleanTranscript(text), () => undefined) : undefined
+    // Each binary is checked right before it gets the audio. An engine that fails or hears nothing leaves it to whisper;
+    // a cancellation stops right away without falling back to whisper.
+    const own = trustedExecutable(ownEngine())
+      ? await runSttCommand(ownEngine(), ['--lang', lang, wav], OWN_MS, signal).then(
+          (text) => cleanTranscript(text),
+          (err) => { if (signal?.aborted || isAbortError(err)) throw abortError(); return undefined }
+        )
+      : undefined
+    if (signal?.aborted) throw abortError()
     if (own === undefined && !whisperAvailable()) throw new Error('unavailable')
     if (own || !whisperAvailable()) return applyDictionary(own ?? '', dictionary)
-    return applyDictionary(cleanTranscript(await whisper(wav, lang, prompt), prompt), dictionary)
+    return applyDictionary(cleanTranscript(await whisper(wav, lang, prompt, signal), prompt), dictionary)
   } finally {
     rmSync(input, { force: true })
     rmSync(wav, { force: true })

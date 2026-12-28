@@ -13,7 +13,7 @@ export interface Port {
 export interface CoreLink {
   admit(address: string): Promise<{ scope: 'full' | 'pairing'; nodeId: string } | null>
   preAdmit(req: Omit<WireRequest, 'body'>): Promise<{ ok: true; admission: string } | { ok: false; response: WireResponse }>
-  handle(req: WireRequest): Promise<WireResponse>
+  handle(req: WireRequest, signal?: AbortSignal): Promise<WireResponse>
   openStream(req: WireRequest): Promise<{ ok: true; streamId: string } | { ok: false; response: WireResponse }>
   closeStream(streamId: string): void
   /** Lines for a stream; `null` closes it. Returns false when the frontend is over budget. */
@@ -52,6 +52,7 @@ function openBufferedStream(
 export function serveCore(core: RemoteCore, port: Port): { closeStreamsOf(): void } {
   let seq = 0
   const streams = new Map<string, { close(): void }>()
+  const inflight = new Map<number, AbortController>()
   port.on('message', async (raw) => {
     const m = raw as { id?: number; kind: string; payload?: unknown }
     const reply = (result: unknown) => port.postMessage({ id: m.id, result })
@@ -66,9 +67,19 @@ export function serveCore(core: RemoteCore, port: Port): { closeStreamsOf(): voi
           break
         case 'handle': {
           const req = m.payload as WireRequest
-          reply(await core.handle({ ...req, body: toBuffer(req.body) }))
+          const ac = new AbortController()
+          if (m.id !== undefined) inflight.set(m.id, ac)
+          try {
+            const result = await core.handle({ ...req, body: toBuffer(req.body) }, ac.signal)
+            if (!ac.signal.aborted) reply(result)
+          } finally {
+            if (m.id !== undefined) inflight.delete(m.id)
+          }
           break
         }
+        case 'cancel':
+          if (m.id !== undefined) inflight.get(m.id)?.abort()
+          break
         case 'openStream': {
           const req = m.payload as WireRequest
           const streamId = `s${++seq}`
@@ -87,7 +98,14 @@ export function serveCore(core: RemoteCore, port: Port): { closeStreamsOf(): voi
       reply(m.kind === 'admit' ? null : m.kind === 'openStream' || m.kind === 'preAdmit' ? { ok: false, response: errResp } : errResp)
     }
   })
-  return { closeStreamsOf: () => { for (const s of streams.values()) s.close(); streams.clear() } }
+  return {
+    closeStreamsOf: () => {
+      for (const ac of inflight.values()) ac.abort()
+      inflight.clear()
+      for (const s of streams.values()) s.close()
+      streams.clear()
+    }
+  }
 }
 
 /** How long an admission keeps its in-flight slot (the server gives up at 2.5 s). */
@@ -103,21 +121,35 @@ export function linkOverPort(port: Port, maxInFlight = 64): CoreLink {
     if (m.kind === 'stream') { streamCb(String(m.streamId), m.line ?? null); return }
     if (m.id !== undefined) { waiting.get(m.id)?.(m.result); waiting.delete(m.id) }
   })
-  const ask = <T>(kind: string, payload: unknown): Promise<T> => {
+  const ask = <T>(kind: string, payload: unknown, signal?: AbortSignal): Promise<T> => {
+    if (signal?.aborted) return Promise.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
     if (waiting.size >= maxInFlight) return Promise.reject(new Error('busy'))
     const id = ++seq
     return new Promise<T>((resolve, reject) => {
+      const cleanup = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort) }
+      const onAbort = () => {
+        if (!waiting.delete(id)) return
+        cleanup()
+        port.postMessage({ kind: 'cancel', id })
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+      }
       // Longer than the slowest answer (dictation, 170 s on the Mac). Admission is raced at 2.5 s by the
       // server: a slow main process must not leave 64 abandoned admissions blocking every slot for minutes.
-      const timer = setTimeout(() => { waiting.delete(id); reject(new Error('timeout')) }, kind === 'admit' ? ADMIT_SLOT_MS : 200_000)
-      waiting.set(id, (r) => { clearTimeout(timer); resolve(r as T) })
+      const timer = setTimeout(() => {
+        if (!waiting.delete(id)) return
+        cleanup()
+        if (kind === 'handle') port.postMessage({ kind: 'cancel', id })
+        reject(new Error('timeout'))
+      }, kind === 'admit' ? ADMIT_SLOT_MS : 200_000)
+      signal?.addEventListener('abort', onAbort, { once: true })
+      waiting.set(id, (r) => { cleanup(); resolve(r as T) })
       port.postMessage({ id, kind, payload })
     })
   }
   return {
     admit: (address) => ask('admit', address),
     preAdmit: (req) => ask<{ ok: true; admission: string } | { ok: false; response: WireResponse }>('preAdmit', req).then(reviveResult),
-    handle: (req) => ask<WireResponse>('handle', req).then(reviveResponse),
+    handle: (req, signal) => ask<WireResponse>('handle', req, signal).then(reviveResponse),
     openStream: (req) => ask<{ ok: true; streamId: string } | { ok: false; response: WireResponse }>('openStream', req).then(reviveResult),
     closeStream: (streamId) => port.postMessage({ kind: 'closeStream', payload: streamId }),
     onStream: (cb) => { streamCb = cb }
@@ -132,7 +164,7 @@ export function directLink(core: RemoteCore): CoreLink {
   return {
     admit: (address) => core.admitConnection(address),
     preAdmit: async (req) => core.preAdmit(req),
-    handle: (req) => core.handle(req),
+    handle: (req, signal) => core.handle(req, signal),
     openStream: async (req) => {
       const streamId = `s${++seq}`
       const opened = openBufferedStream(core, req, streamId, streams, (line) => streamCb(streamId, line))

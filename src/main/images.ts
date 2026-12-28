@@ -1,6 +1,6 @@
 // Private content-addressed images. Only opaque app URLs, not image bytes, enter the UI timeline.
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, type Stats } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync, type Stats } from 'node:fs'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { writeJsonAtomic } from './atomicFile'
@@ -31,14 +31,31 @@ export function validateImages(value: unknown): ImageAttachment[] {
   return value
 }
 
+const MAX_MANIFEST_CACHE = 2048
+
 export class ImageStore {
   private directory: string
+  private manifestFiles: Set<string> | null = null
+  private manifestJson = new Map<string, string>()
   constructor(root: string) { this.directory = join(root, 'images') }
   private prepare(): void {
     mkdirSync(this.directory, {recursive: true, mode: 0o700})
     if (!lstatSync(this.directory).isDirectory() || lstatSync(this.directory).isSymbolicLink()) throw new Error('Répertoire d’images invalide')
   }
-  private manifest(id: string): string { return join(this.directory, `message-${createHash('sha256').update(id).digest('hex')}.json`) }
+  private manifestName(id: string): string { return `message-${createHash('sha256').update(id).digest('hex')}.json` }
+  private knownManifests(): Set<string> {
+    if (this.manifestFiles) return this.manifestFiles
+    const names = new Set<string>()
+    try {
+      for (const name of readdirSync(this.directory)) if (name.startsWith('message-') && name.endsWith('.json')) names.add(name)
+    } catch { /* directory does not exist yet */ }
+    return (this.manifestFiles = names)
+  }
+  private cacheManifest(name: string, serialized: string): void {
+    this.manifestJson.delete(name)
+    this.manifestJson.set(name, serialized)
+    if (this.manifestJson.size > MAX_MANIFEST_CACHE) this.manifestJson.delete(this.manifestJson.keys().next().value!)
+  }
 
   put(image: ImageAttachment): MessageImage {
     const data = decode(image), id = createHash('sha256').update(data.bytes).digest('hex')
@@ -66,21 +83,40 @@ export class ImageStore {
     return refs
   }
   private remember(id: string, refs: MessageImage[]): void {
+    const name = this.manifestName(id), serialized = JSON.stringify(refs), known = this.knownManifests()
+    if (known.has(name) && this.manifestJson.get(name) === serialized) return
     this.prepare()
-    writeJsonAtomic(this.manifest(id), refs)
+    const file = join(this.directory, name)
+    if (known.has(name)) {
+      try {
+        const stat = lstatSync(file)
+        if (stat.isFile() && !stat.isSymbolicLink() && stat.size <= 8192 && readFileSync(file, 'utf8') === serialized) {
+          this.cacheManifest(name, serialized)
+          return
+        }
+      } catch { /* rewrite below */ }
+    }
+    writeJsonAtomic(file, refs)
+    known.add(name)
+    this.cacheManifest(name, serialized)
   }
   enrich(patches: ItemPatch[]): ItemPatch[] {
+    const known = this.knownManifests()
     for (const patch of patches) if (patch.kind === 'user') {
       if (typeof patch.id !== 'string' || patch.id.length > 512) continue
       if (Array.isArray(patch.attachments) && patch.attachments.length) {
         try { this.remember(patch.id, patch.attachments as MessageImage[]) } catch { /* preview caching cannot hide an existing transcript */ }
       }
-      else {
+      else if (known.size > 0) {
+        const name = this.manifestName(patch.id)
+        if (!known.has(name)) continue
         try {
-          const file = this.manifest(patch.id), stat = lstatSync(file)
+          const file = join(this.directory, name), stat = lstatSync(file)
           if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8192) continue
-          const refs = JSON.parse(readFileSync(file, 'utf8'))
+          const raw = readFileSync(file, 'utf8')
+          const refs = JSON.parse(raw)
           if (Array.isArray(refs)) {
+            this.cacheManifest(name, raw)
             patch.attachments = refs.filter((ref) => /^apex-image:\/\/local\/[a-f0-9]{64}$/.test(ref?.url) && Number.isInteger(ref.width) && Number.isInteger(ref.height) && ref.width > 0 && ref.height > 0).slice(0, 8)
             if ((patch.attachments as MessageImage[]).length) patch.images ??= (patch.attachments as MessageImage[]).length
           }

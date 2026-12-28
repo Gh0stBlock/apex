@@ -1,8 +1,11 @@
-import {describe,expect,it} from 'vitest'
+import {describe,expect,it,vi} from 'vitest'
 import {Recurrences} from '../src/main/recurrences'
-import {NativeMcpError,remoteTriggerData} from '../src/main/nativeMcp'
+import {NativeMcp,NativeMcpError,remoteTriggerData} from '../src/main/nativeMcp'
 import {routineCron,routineRepositories,validateRoutine,type RoutineCreateInput} from '../src/shared/routines'
 import {routineConnectorUuid} from '../src/main/routineData'
+import {mkdtempSync,rmSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 
 const input:RoutineCreateInput={requestId:'12345678-1234-4234-8234-123456789abc',accountId:'work',name:'Daily triage',prompt:'Read the new issues and summarize them.',frequency:'daily',time:'09:00',weekday:1,timezone:'UTC',repositories:'example-org/web-app',environmentId:'env_work',model:'claude-opus-5-5',connectorIds:['11111111-1111-4111-8111-111111111111'],enabled:true}
 function setup(invoke?: (account:any,action:any,body?:any)=>Promise<any>) {
@@ -82,5 +85,54 @@ describe('Account-bound routine creation',()=>{
   it('parses the official MCP wrapper without interpreting its private contents',()=>{
     expect(remoteTriggerData({content:[{type:'text',text:JSON.stringify({status:200,json:JSON.stringify({data:[]})})}]})).toEqual({status:200,value:{data:[]}})
     expect(()=>remoteTriggerData({isError:true})).toThrow(NativeMcpError)
+  })
+  it('enforces the 8 MiB UTF-8 byte cap and checks stdin.writable on server requests in NativeMcp',async()=>{
+    // Cold state: requesting before start rejects cleanly as not dispatched.
+    const cold=new NativeMcp()
+    await expect(cold.request('tools/call',{})).rejects.toMatchObject({dispatched:false})
+
+    // Fake CLI speaking JSON-RPC: answers initialize, then emits a 9 MB UTF-8 (3M char) unterminated line on tools/call.
+    const dir=mkdtempSync(join(tmpdir(),'apex-native-mcp-'))
+    const script=join(dir,'fake-mcp.mjs')
+    writeFileSync(script,`
+      let buf=''
+      process.stdin.setEncoding('utf8')
+      process.stdin.on('data',c=>{
+        buf+=c
+        let i
+        while((i=buf.indexOf('\\n'))>=0){
+          const line=buf.slice(0,i);buf=buf.slice(i+1)
+          const msg=JSON.parse(line)
+          if(msg.method==='initialize'){
+            process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:msg.id,result:{protocolVersion:'2024-11-05'}})+'\\n')
+          }else if(msg.method==='tools/call' && msg.params?.name==='overflow'){
+            process.stdout.write('€'.repeat(3_000_000))
+          }else if(msg.method==='tools/call' && msg.params?.name==='server-req'){
+            process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:99,method:'server/ping'})+'\\n')
+            setTimeout(()=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:msg.id,result:{ok:true}})+'\\n'),50)
+          }
+        }
+      })
+    `)
+    const wrapper=join(dir,'fake-cli')
+    writeFileSync(wrapper,`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}\n`,{mode:0o755})
+    const client=new NativeMcp()
+    try{
+      await client.start(wrapper,dir,process.env)
+      // Must fail promptly on 9 MB UTF-8 line (not wait for the 5s timeout).
+      await expect(client.request('tools/call',{name:'overflow'},4000)).rejects.toThrow('interrompue')
+    }finally{client.close()}
+
+    // Incoming server request when stdin is no longer writable must not call stdin.write.
+    const client2=new NativeMcp()
+    try{
+      await client2.start(wrapper,dir,process.env)
+      const child=(client2 as any).child
+      const writeSpy=vi.spyOn(child.stdin,'write')
+      const req=client2.request('tools/call',{name:'server-req'},3000)
+      Object.defineProperty(child.stdin,'writable',{value:false,configurable:true})
+      await req
+      expect(writeSpy.mock.calls.some(([arg])=>String(arg).includes('Client request not supported'))).toBe(false)
+    }finally{client2.close();rmSync(dir,{recursive:true,force:true})}
   })
 })

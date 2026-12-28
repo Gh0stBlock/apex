@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -49,4 +50,24 @@ it('refuses an older CLI and submits exactly once on a compatible one', async ()
   await vi.waitFor(() => expect(cloudReceipt(dir, 'owner', id)?.state).toBe('completed'))
   expect((await run()).report).toBe('Done')
   expect(await readFile(marker, 'utf8')).toBe('1\n')
+  // The same request with other work is refused: the first answer is not the answer to it.
+  const again = (cwd: string, who: Account, prompt: string, environment: string) =>
+    launchCloud(dir, 'owner', cwd, id, who, prompt, environment)
+  await expect(again(repo, account, 'Delete docs', '')).rejects.toThrow('different cloud task')
+  await expect(again(repo, account, 'Check docs', 'other')).rejects.toThrow('different cloud task')
+  await expect(again(dir, account, 'Check docs', '')).rejects.toThrow('different cloud task')
+  await expect(again(repo, { ...account, id: 'second' }, 'Check docs', '')).rejects.toThrow('different cloud task')
+  expect((await run()).report).toBe('Done')
+  expect(await readFile(marker, 'utf8')).toBe('1\n')
+})
+it('still answers from a receipt an earlier version saved without its request', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'apex-cloud-test-')),
+    id = crypto.randomUUID()
+  paths.push(dir)
+  await mkdir(join(dir, 'cloud-runs'))
+  const name = createHash('sha256').update('owner\0' + id).digest('hex')
+  await writeFile(join(dir, 'cloud-runs', name + '.json'), JSON.stringify({ state: 'completed', report: 'Earlier' }))
+  const account = { provider: 'codex', loggedIn: true, configDir: null } as Account
+  expect(cloudReceipt(dir, 'owner', id)).toEqual({ state: 'completed', report: 'Earlier' })
+  expect((await launchCloud(dir, 'owner', dir, id, account, 'Check docs', '')).report).toBe('Earlier')
 })

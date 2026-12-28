@@ -1,5 +1,5 @@
-import {describe,it,expect} from 'vitest'
-import {activeAccountCounts,FIVE_HOUR_RESERVE_PERCENT,FULL_QUOTA_MAX_MS,isFullQuotaActive,OTHER_WINDOW_RESERVE_PERCENT,sanitizeFullQuotaUntil,sharedQuota,modelQuota,conversationQuota,routeProviderAccount,accountReserveState,accountUnblockAtMs,providerReserveStatus} from '../src/shared/quota'
+import {describe,it,expect,vi} from 'vitest'
+import {activeAccountCounts,FIVE_HOUR_RESERVE_PERCENT,FULL_QUOTA_MAX_MS,isFullQuotaActive,planSend,quotaResetPassed,OTHER_WINDOW_RESERVE_PERCENT,sanitizeFullQuotaUntil,sharedQuota,modelQuota,conversationQuota,routeProviderAccount,accountReserveState,accountUnblockAtMs,providerReserveStatus} from '../src/shared/quota'
 import {codexUsage} from '../src/main/codexAccounts'
 import type {Account} from '../src/shared/types'
 
@@ -242,5 +242,38 @@ describe('shared account and model quotas',()=>{
     expect(providerReserveStatus([gMargin],'antigravity','gemini-pro',{now:t0,fullQuota:false}).allConstrained).toBe(true)
     expect(providerReserveStatus([gMargin],'antigravity','gemini-pro',{now:t0,fullQuota:true}).available?.account.id).toBe('g-margin')
     expect(accountUnblockAtMs(gFull5h,'gemini-pro',t0,true)).toBe(sec(t0+3_600_000)*1000)
+  })
+  it('decides alike for every engine whether a prompt leaves here, from another account, or waits',()=>{
+    const at=1_800_000_000_000,reset=at/1000+3600,auto={autoSwitch:true},full={autoSwitch:true,fullQuotaUntil:at+3_600_000}
+    const mk=(id:string,usage?:Account['usage'],provider?:Account['provider']):Account=>({...a,id,provider,...(provider?{models:[{value:'sonnet',label:'Sonnet'}]}:{}),usage})
+    const used=(utilization:number,more={}):Account['usage']=>({status:'allowed',updatedAt:at,fiveHour:{utilization,resetsAt:reset},...more})
+    for(const provider of ['claude','antigravity'] as const) {
+      const never=mk('never',undefined,provider),free=mk('free',used(.2),provider),tight=mk('tight',used(.93),provider),other=mk('other',used(.95),provider),paid=mk('paid',used(1,{isUsingOverage:true}),provider)
+      const plan=(accounts:Account[],routing?:'auto'|'manual',prefs:Parameters<typeof planSend>[4]=auto)=>planSend(()=>accounts,accounts[0],'sonnet',routing,prefs,{now:at,stayOnPreferred:true})
+      // Nothing ever read, or room left: it leaves from where it is.
+      for(const accounts of [[never],[never,free],[free,tight]])expect(plan(accounts)).toEqual({action:'send'})
+      expect(plan([tight,free])).toEqual({action:'switch',account:free})
+      expect(plan([tight,never])).toEqual({action:'switch',account:never})
+      expect(plan([tight,other])).toMatchObject({action:'wait',reason:'reserve',window:{usedPercent:93},dueAt:reset*1000})
+      // An account chosen by hand, or automatic switching off: never moved nor held back.
+      expect(plan([tight,free],'manual')).toEqual({action:'send'})
+      expect(plan([tight,other],undefined,{autoSwitch:false})).toEqual({action:'send'})
+      expect(plan([tight,other],'auto',{autoSwitch:false})).toMatchObject({action:'wait'})
+      // Use full quota spends the reserve, and holds back only what would be paid.
+      expect(plan([tight,other],undefined,full)).toEqual({action:'send'})
+      expect(plan([paid,mk('empty',used(1,{status:'rejected',resetsAt:reset}),provider)],undefined,full)).toMatchObject({action:'wait',reason:'limit'})
+      expect(plan([paid,tight])).toEqual({action:'send'})
+    }
+    expect(planSend(()=>[mk('gpt',used(.99),'codex')],mk('gpt',used(.99),'codex'),'sonnet','auto',auto,{now:at})).toEqual({action:'send'})
+    // Counting active conversations reads them all: not done for an answer that does not need it.
+    const active=vi.fn(()=>new Map<string,number>());planSend(()=>[mk('free',used(.2))],mk('free',used(.2)),'sonnet',undefined,auto,{now:at,active});expect(active).not.toHaveBeenCalled()
+  })
+  it('sees the same reset for every window, once and only for a reading taken before it',()=>{
+    const at=1_800_000_000_000,past=at/1000-60,later=at/1000+60,read=(updatedAt:number,more={})=>({status:'allowed' as const,updatedAt,...more})
+    expect(quotaResetPassed(undefined,at)).toBe(false);expect(quotaResetPassed(read(at-3_600_000),at)).toBe(false)
+    for(const more of [{fiveHour:{utilization:.9,resetsAt:past}},{sevenDay:{utilization:.9,resetsAt:past}},{scoped:[{label:'Fable',utilization:.9,resetsAt:past}]},{resetsAt:past}]) {
+      expect(quotaResetPassed(read(at-3_600_000,more),at)).toBe(true);expect(quotaResetPassed(read(at-1000,more),at)).toBe(false)
+    }
+    expect(quotaResetPassed(read(at-3_600_000,{fiveHour:{utilization:.9,resetsAt:later},sevenDay:{utilization:.9,resetsAt:0}}),at)).toBe(false)
   })
 })

@@ -1,5 +1,5 @@
 import { describe, expect, it,vi } from 'vitest'
-import { browserFrameAllowed, browserUrl, redactedRequestUrl, restrictedBrowserTool } from '../src/shared/browser'
+import { browserFrameAllowed, browserSite, browserUrl, redactedRequestUrl, restrictedBrowserTool } from '../src/shared/browser'
 import { BrowserMcp, sharedCredentialCaller } from '../src/main/browserMcp'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { buildArgs } from '../src/main/claudeProcess'
@@ -32,8 +32,16 @@ describe('Integrated browser boundaries', () => {
     expect(redactedRequestUrl('not a url?key=1')).toBe('not a url')
   })
 
+  it('groups addresses that can reach each other under one site, and gives none to a blank page', () => {
+    for (const url of ['https://example.com/', 'http://login.example.com:8443/a?b#c', 'https://EXAMPLE.com./', 'blob:https://app.example.com/1-2']) expect(browserSite(url), url).toBe('example.com')
+    expect(browserSite('http://localhost:3000/')).toBe('localhost')
+    expect(browserSite('http://127.0.0.1:5173/')).toBe('127.0.0.1')
+    expect(browserSite('http://[::1]:5173/')).toBe('[::1]')
+    for (const url of ['', 'about:blank', 'about:srcdoc', 'data:text/html,x', 'not a url']) expect(browserSite(url), url).toBe('')
+  })
+
   it('keeps scripts, uploads and form actions away from Plan mode and unattended Agent Chat turns', () => {
-    for (const name of ['browser_evaluate', 'browser_upload', 'browser_fill', 'browser_type', 'browser_click', 'browser_vault_fill']) {
+    for (const name of ['browser_evaluate', 'browser_upload', 'browser_fill', 'browser_type', 'browser_click', 'browser_key', 'browser_drag', 'browser_dialog', 'browser_vault_fill', 'browser_vault_list']) {
       expect(restrictedBrowserTool(name, { permissionMode: 'plan' }), name).toContain('Plan')
       expect(restrictedBrowserTool(name, { permissionMode: 'bypassPermissions', unattended: true }), name).toContain('Agent Chat')
       expect(restrictedBrowserTool(name, { permissionMode: 'default' })).toBeUndefined()
@@ -173,13 +181,17 @@ describe('Integrated browser boundaries', () => {
     }finally{release?.();server.close()}
   })
   it('accepts a shared Codex credential only for a running, most-restricted Codex conversation of that account',()=>{
-    const base={accountId:'a',provider:'codex',status:'running',rank:0}
+    const base={accountId:'a',provider:'codex',status:'running',rank:0,outsideTurn:false}
     const list=[{...base,id:'plan'},{...base,id:'bypass',rank:4},{...base,id:'idle-bypass',status:'idle',rank:4},{...base,id:'other',accountId:'b'},{...base,id:'claude',provider:'claude'},{...base,id:'gone',deleted:true}]
     expect(sharedCredentialCaller([],'a','plan')).toContain('non vérifiable')
     expect(sharedCredentialCaller(list,'a','plan')).toBe(true)
     for(const id of ['idle-bypass','other','claude','gone','missing'])expect(sharedCredentialCaller(list,'a',id),id).toContain('non vérifiable')
     expect(sharedCredentialCaller(list,'a','bypass')).toContain('plus restreinte')
     expect(sharedCredentialCaller(list.filter(item=>item.id!=='plan'),'a','bypass')).toBe(true)
+    // A turn started by an outside message cannot leave its limits by naming a neighbour, even one as restricted by its mode.
+    const outside=[...list,{...base,id:'router',rank:4,outsideTurn:true}]
+    expect(sharedCredentialCaller(outside,'a','router')).toBe(true)
+    for(const id of ['plan','bypass'])expect(sharedCredentialCaller(outside,'a',id),id).toContain('plus restreinte')
   })
   it('refuses an account-scoped (Codex) call when the verifier rejects or is missing, with its reason',async()=>{
     const execute=vi.fn(async()=>({content:[]}))

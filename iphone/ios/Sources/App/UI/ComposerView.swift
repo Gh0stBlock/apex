@@ -110,7 +110,7 @@ struct ComposerView: View {
             guard conversationId == nil, let d = store.restoredDraft else { return }
             store.restoredDraft = nil
             draft.text = draft.text.isEmpty ? d.text : draft.text + "\n" + d.text
-            let restored = d.images.compactMap { b64 in Data(base64Encoded: b64).flatMap(UIImage.init(data:)).map { (b64, $0) } }
+            let restored = d.images.compactMap { b64 in Data(base64Encoded: b64).flatMap { UIImage.downsampled(from: $0, maxPixels: 180) }.map { (b64, $0) } }
             draft.images = Array((draft.images + restored.map(\.0)).prefix(4))
             draft.thumbs = Array((draft.thumbs + restored.map(\.1)).prefix(4))
         }

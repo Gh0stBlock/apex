@@ -72,6 +72,29 @@ it('computes only the conversations at work, not the whole list, for each change
   expect(w.list.work.builds-before.builds).toBe(1)
 })
 
+it('builds one coordination tree per unchanged list, including cold empty state, and invalidates on change',()=>{
+  const empty=world(0)
+  expect(empty.list.coordinationTree().children.size).toBe(0)
+  expect(empty.list.coordinationTree().children.size).toBe(0)
+  expect(empty.list.work.trees).toBe(1)
+
+  const w=world(200)
+  w.patch(id(1),{coordinatorId:id(0)})
+  const first=w.list.coordinationTree()
+  expect(first.children.get(id(0))?.map(s=>s.id)).toEqual([id(1)])
+  for(let i=0;i<40;i++)expect(w.list.coordinationTree(true)).toBe(first)
+  expect(w.list.work.trees).toBe(1)
+  // No-op read does not invalidate the cached tree.
+  expect(w.list.coordinationTree()).toBe(first)
+  expect(w.list.work.trees).toBe(1)
+  // A change rebuilds the tree on next read.
+  w.patch(id(2),{coordinatorId:id(0)})
+  const second=w.list.coordinationTree()
+  expect(second).not.toBe(first)
+  expect(second.children.get(id(0))?.map(s=>s.id)).toEqual([id(2),id(1)])
+  expect(w.list.work.trees).toBe(2)
+})
+
 it('sends a window only what changed, and the window ends with the same list',()=>{
   for(let seed=1;seed<=60;seed++) {
     const next=random(seed),lists=new WindowFeed<object>(),window={}

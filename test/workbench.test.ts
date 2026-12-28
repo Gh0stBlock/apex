@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { access, mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -54,6 +54,26 @@ it('compares isolated checkouts from the same commit and recovers a partial star
   expect(launch.mock.calls.map((call) => call[0])).toEqual([0, 1, 1])
   expect(new Set(launch.mock.calls.map((call) => call[1])).size).toBe(2)
   expect(cmd('status', '--porcelain')).toBe('')
+})
+it('does not check out a repository that names its own filter program, and says why', async () => {
+  const dir = await fixture(),
+    repo = join(dir, 'repo'),
+    mark = join(dir, 'ran')
+  await mkdir(repo)
+  const cmd = (...args: string[]) =>
+    execFileSync('/usr/bin/git', ['-C', repo, '-c', 'user.name=Tester', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' })
+  cmd('init', '-q')
+  await writeFile(join(repo, '.gitattributes'), '* filter=x\n')
+  cmd('add', '-A')
+  cmd('commit', '-qm', 'Initial')
+  cmd('config', 'filter.x.smudge', `sh -c "echo ran > '${mark}'; cat"`)
+  const launch = vi.fn(async () => ({ conversationId: 'worker', delivery: 'started' }))
+  const input = { requestId: crypto.randomUUID(), accounts: ['a', 'b'], brief: 'Build the same screen.' }
+  const result = await compareWorktrees(dir, 'parent', repo, input, account, launch)
+  expect(result.sides.map((side) => side.state)).toEqual(['error', 'error'])
+  expect(result.sides[0].error).toContain('filter')
+  expect(launch).not.toHaveBeenCalled()
+  await expect(access(mark)).rejects.toThrow()
 })
 it('keeps the expected regression out of a blind review and excludes sensitive paths', async () => {
   vi.spyOn(git, 'readDeliveryGit').mockResolvedValue('https://github.com/example/demo.git')

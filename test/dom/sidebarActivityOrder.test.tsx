@@ -4,6 +4,10 @@ import { useDomHost } from './helpers'
 import {beforeEach,expect,it,vi} from 'vitest'
 import type {SessionSummary} from '../../src/shared/types'
 import {Sidebar} from '../../src/renderer/src/components/Sidebar'
+import * as activityRules from '../../src/shared/activity'
+import * as categoryRules from '../../src/shared/categories'
+import * as orderRules from '../../src/shared/conversationOrder'
+import * as groupRules from '../../src/shared/coordination'
 import {spendingWeek} from '../../src/shared/apiSpending'
 
 const mocks=vi.hoisted(()=>({state:{} as any,move:vi.fn(),select:vi.fn(),setUnread:vi.fn(),setPrefs:vi.fn(),resume:vi.fn(),update:vi.fn(),expand:vi.fn(),toast:vi.fn(),rendered:[] as string[]}))
@@ -275,9 +279,9 @@ it('re-renders only the rows whose data changed, and their unchanged handlers st
   // An unchanged catalog keeps the same objects: no row renders again, folded group included.
   mocks.rendered.length=0;mocks.state={...mocks.state}
   await render();expect(mocks.rendered).toEqual([])
-  // One renamed conversation re-renders its row (and the organizer, rebuilt with its group's latest activity).
+  // One renamed conversation re-renders its row, and not the organizer that keeps its group's latest activity.
   mocks.state={...mocks.state,sessions:[a,{...b,title:'Renamed'},c,organizer,member]}
-  await render();expect(mocks.rendered).toEqual(['b','organizer'])
+  await render();expect(mocks.rendered).toEqual(['b'])
   const nudge=(id:string)=>act(async()=>{dom.host.querySelector(`[data-session-id="${id}"] .row-select`)!.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',altKey:true,shiftKey:true,bubbles:true,cancelable:true}))})
   await nudge('b');expect(mocks.move).toHaveBeenLastCalledWith('b','c','after')
   // c moves above b: b's row does not render again, yet its handler uses the new order.
@@ -314,4 +318,21 @@ it('re-renders unchanged rows once a minute so relative times stay true, and not
     Object.defineProperty(document,'hidden',{configurable:true,get:()=>false})
     vi.useRealTimers()
   }
+})
+it('a signal or a status on 3 conversations out of 5,000 works out only those, and their rows follow',async()=>{
+  const folders=['dev','marketing','operation','productivite','autre'] as const
+  mocks.state.sessions=Array.from({length:5000},(_,i)=>session(`s${i}`,{categoryOverride:folders[i%5],lastActivityAt:now-i*1000,...(i>4000 && i<4010?{coordinatorId:'s3'}:{})}))
+  await render()
+  const folderOf=vi.spyOn(categoryRules,'conversationFolder'),placing=[vi.spyOn(categoryRules,'categoryGroups'),vi.spyOn(groupRules,'coordinationTree'),vi.spyOn(orderRules,'orderedConversations')],reading=vi.spyOn(activityRules,'conversationActivity')
+  const settle=()=>{const calls=[placing.map(spy=>spy.mock.calls.length),Math.max(reading.mock.calls.length,folderOf.mock.calls.length)];for(const spy of [...placing,reading,folderOf])spy.mockClear();return calls}
+  const patch=(ids:string[],change:Partial<SessionSummary>)=>{mocks.state.sessions=mocks.state.sessions.map((s:SessionSummary)=>ids.includes(s.id)?{...s,...change}:s)}
+  patch(['s0','s5','s4001'],{lastSignalAt:now+1,limit:{accountId:'a'} as SessionSummary['limit']});await render()
+  let [places,read]=settle();expect(places).toEqual([0,0,0]);expect(read).toBeLessThan(20)
+  expect(dom.host.querySelector('[data-session-id="s0"]')?.outerHTML).toContain('Account limit')
+  mocks.state.statuses={s10:'running',s4002:'running',s4999:'running'};await render()
+  ;[places,read]=settle();expect(places).toEqual([0,0,0]);expect(read).toBeLessThan(20)
+  expect(rows().slice(0,2)).toEqual(['s10','s0']);expect(rows('[data-category="productivite"]')[0]).toBe('s3');expect(rows('[data-category="autre"]')[0]).toBe('s4999')
+  patch(['s15'],{lastActivityAt:now+5});await render()
+  expect(settle()[0]).not.toEqual([0,0,0]);expect(rows().slice(0,2)).toEqual(['s10','s15'])
+  vi.restoreAllMocks()
 })

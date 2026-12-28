@@ -77,6 +77,3 @@ export function isSensitivePath(resolvedPath: string, extraProtected: readonly s
   if (candidates.some(candidate => within(candidate, home) && /^\/\.[^/]*(?:credentials|token|secret)[^/]*$/.test(candidate.slice(home.length)))) return true
   return false
 }
-
-/** User-facing refusal shared by every caller. */
-export const SENSITIVE_PATH_MESSAGE = 'Fichier sensible refusé : clés, identifiants, historiques, profils de navigateur ou données privées d’Apex.'

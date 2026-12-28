@@ -353,6 +353,9 @@ export function fastestAntigravityModel(account: Account): string {
   return account.defaultModel ?? models[0]?.value ?? 'gemini-4-hydrogen'
 }
 
+/** Every kind of action the Google CLI submits to its permission rules (antigravity.google/docs/cli/permissions). */
+const NO_TOOLS = ['command', 'read_file', 'write_file', 'read_url', 'execute_url', 'download_url', 'mcp'].map(action => `${action}(*)`)
+
 export interface ProviderCandidate {
   provider: AiSearchProvider
   account: Account
@@ -604,7 +607,8 @@ export class AiConversationSearch {
           '--output-format', 'json',
           '--model', request.model,
           '--effort', 'low',
-          '--settings', JSON.stringify({ disableSlashCommands: true, modelProvider: '' }),
+          // A search only reads the text it is given: every tool is denied.
+          '--settings', JSON.stringify({ disableSlashCommands: true, modelProvider: '', permissions: { allow: [], ask: [], deny: NO_TOOLS } }),
           '-p', `${request.systemPrompt}\n\n${slicedPayload}`
         ],
         reply: stdout => envelopeText(stdout, envelope => (envelope.status === 'SUCCESS' ? envelope.response : undefined))

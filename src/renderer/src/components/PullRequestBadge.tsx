@@ -2,6 +2,7 @@ import {useEffect, useState, type RefObject} from 'react'
 import {pullRequestIndicator, type PullRequestSnapshot, type PullRequestState} from '../../../shared/pullRequests'
 import {api} from '../store'
 import {useI18n} from '../i18n'
+import {hourMinute} from '../time'
 import {badgePoller,useActivityRefresh} from './badgePolling'
 
 const pullRequestPolling=badgePoller<PullRequestSnapshot>(60_000,ids=>api.pullRequestsBatch(ids))
@@ -11,7 +12,7 @@ export function usePullRequests(row:RefObject<HTMLDivElement | null>,id:string,a
   useEffect(()=>{
     const element=row.current
     if(!element) return
-    return pullRequestPolling.watch(element,id,result=>setSnapshot(previous=>result.ok ? result.value : previous ? {...previous,pullRequests:previous.pullRequests.map(pr=>({...pr,stale:true}))} : null))
+    return pullRequestPolling.watch(element,id,result=>setSnapshot(previous=>result.ok ? result.value.pullRequests.length || result.value.unavailable ? result.value : null : previous ? {...previous,pullRequests:previous.pullRequests.map(pr=>({...pr,stale:true}))} : null))
   },[row,id])
   useActivityRefresh(pullRequestPolling,id,activityAt)
   return snapshot
@@ -23,7 +24,7 @@ export function PullRequestBadge({snapshot}:{snapshot:PullRequestSnapshot | null
   const state=pullRequestIndicator(snapshot)
   const names:Record<PullRequestState,string>={open:t('ouverte','open'),draft:t('brouillon','draft'),closed:t('fermée','closed'),merged:t('fusionnée','merged')}
   const title=[t('PR référencées dans ce fil (liens récents)','PRs referenced in this conversation (recent links)'),...snapshot.pullRequests.map(pr=>{
-    const checked=new Date(pr.checkedAt).toLocaleTimeString(language==='fr'?'fr-FR':'en-US',{hour:'2-digit',minute:'2-digit'})
+    const checked=hourMinute(pr.checkedAt,language)
     return `${pr.repository} #${pr.number} · ${names[pr.state]}${pr.stale?` (${t('dernier état connu, vérification indisponible','last known state, verification unavailable')})`:''}\n${pr.head} → ${pr.base} · ${t('vérifiée à','checked at')} ${checked}`
   }),...(snapshot.unavailable?[t(`${snapshot.unavailable} PR non vérifiable sur GitHub`,`${snapshot.unavailable} PR unavailable on GitHub`)]:[]),t('Une fusion ne confirme pas un déploiement en production.','A merge does not confirm a production deployment.')].join('\n')
   const count=snapshot.pullRequests.length+snapshot.unavailable

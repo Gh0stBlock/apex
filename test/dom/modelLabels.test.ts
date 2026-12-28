@@ -2,10 +2,11 @@
 import {readFileSync} from 'node:fs'
 import {afterEach,expect,it,vi} from 'vitest'
 import type {Account,ModelOption} from '../../src/shared/types'
-import {claudeModelName,modelLabel,modelOptionLabel,previousModelValues} from '../../src/renderer/src/util'
+import {claudeModelName,clockTime,modelLabel,modelOptionLabel,previousModelValues,relative} from '../../src/renderer/src/util'
 import {trackWindowActivity,WINDOW_IDLE_PAUSE_MS} from '../../src/renderer/src/windowActivity'
 
-vi.mock('../../src/renderer/src/store',()=>({api:{},toast:vi.fn(),getState:()=>({prefs:{language:'fr'}})}))
+const prefs=vi.hoisted(()=>({language:'fr'}))
+vi.mock('../../src/renderer/src/store',()=>({api:{},toast:vi.fn(),getState:()=>({prefs})}))
 vi.mock('../../src/renderer/src/i18n',()=>({translate:(text:string)=>text}))
 
 // The list a Claude account returned on 2026-11-09 (engine 2.1.281).
@@ -76,6 +77,19 @@ it('keeps the provider’s own labels outside native Claude accounts',()=>{
 })
 
 afterEach(()=>{vi.restoreAllMocks()})
+
+it('says how long ago in the language of the app, then the date once a month has passed',()=>{
+  const now=new Date(2026,11,28,15,5).getTime(),minute=60_000,day=1440*minute
+  vi.useFakeTimers({now})
+  try {
+    const said=()=>[-minute,0,5*minute,3*60*minute,29*day,30*day,400*day].map(ago=>relative(now-ago))
+    expect(said()).toEqual(['à l’instant','à l’instant','il y a 5 min','il y a 3 h','il y a 29 j','28 nov. 2026','23 nov. 2025'])
+    expect([clockTime(now/1000),clockTime((now+day)/1000)]).toEqual(['15:05','mar. 29 15:05'])
+    prefs.language='en'
+    expect(said()).toEqual(['just now','just now','5 min ago','3 h ago','29 d ago','28 Nov 2026','23 Nov 2025'])
+    expect([clockTime(now/1000),clockTime((now+day)/1000)]).toEqual(['15:05','Tue 29 15:05'])
+  } finally {prefs.language='fr';vi.useRealTimers()}
+})
 
 it('marks the window inactive while another app has focus, after idle timeout, and wakes on input with aligned indicator clocks',()=>{
   vi.useFakeTimers()

@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildArgs, cliPermissionFlag } from '../src/main/claudeProcess'
 import { completeLines, indexTranscript, readConversation, transcriptTitle } from '../src/main/transcripts'
 import { isTempCwd } from '../src/main/catalog'
@@ -299,6 +299,124 @@ describe('state and usage', () => {
     // A field patch for an account the snapshot does not have is ignored, never applied to another account.
     appendFileSync(journal, JSON.stringify({ g: 1, a: { ghost: { p: { label: 'Ghost' } }, __proto__: { p: { label: 'x' } } } }) + '\n')
     expect(new Store(dir).state.accounts.map((account) => account.label ?? null)).toEqual(['Two', null])
+  })
+
+  it('journals only the changed or deleted entries of session maps without full-map stringify, and compacts after 60 minutes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'relais-state-maps-'))
+    const { Store, STATE_JOURNAL_FILE, COMPACT_AGE_MS, COMPACT_BYTES } = await import('../src/main/store')
+    expect(COMPACT_AGE_MS).toBe(60 * 60_000)
+    expect(COMPACT_BYTES).toBe(4 * 1024 * 1024)
+    const journal = join(dir, STATE_JOURNAL_FILE)
+    const hex = (prefix: string, n: number) => `${prefix}${String(n).padStart(64 - prefix.length, '0')}`
+    const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
+    let clock = 1_000_000
+    const s = new Store(dir, { now: () => clock })
+    const oldUsage = Object.fromEntries(Array.from({ length: 260 }, (_, i) => [`old-p-${i}`, { input: 100 + i, output: 50, cacheRead: 1000, cacheWrite: 0, total: 1150 + i }]))
+    const oldPlans = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`plan-${i}`, [{ label: `Step ${i}`, status: 'completed' as const }]]))
+    const oldMsgs = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [hex('a', i), { targetId: 't1', payloadHash: hex('b', i), state: 'submitted' as const, createdAt: 1000 + i }]))
+    const oldStarts = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [hex('c', i), { childId: uuid(i), payloadHash: hex('d', i), state: 'started' as const, createdAt: 1000 + i }]))
+    const oldConfigs = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [hex('e', i), { targetId: 't1', payloadHash: hex('f', i), state: 'applied' as const, createdAt: 1000 + i }]))
+    const oldDeletes = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [hex('1', i), { targetId: `c-${i}`, state: 'deleted' as const }]))
+    s.patchSession('big', {
+      createdInRelais: true,
+      title: 'Big',
+      tokenUsageByPrompt: oldUsage,
+      plansByPrompt: oldPlans,
+      conversationMessages: oldMsgs,
+      workerStarts: oldStarts,
+      conversationConfigs: oldConfigs,
+      deleteRequests: oldDeletes
+    })
+    s.close()
+    const live = new Store(dir, { now: () => clock })
+    // Updating one entry in tokenUsageByPrompt must not stringify the full 260-entry map.
+    const spy = vi.spyOn(JSON, 'stringify')
+    live.recordTokenUsage('big', 'prompt-new', { input: 5, output: 6, cacheRead: 7, cacheWrite: 0, total: 18 })
+    live.flush()
+    const fullMapStringifies = spy.mock.calls.filter(([arg]) => arg === live.session('big').tokenUsageByPrompt || arg === oldUsage)
+    spy.mockRestore()
+    expect(fullMapStringifies).toHaveLength(0)
+    const wal1 = readFileSync(journal, 'utf8')
+    expect(wal1.length).toBeLessThan(1024)
+    expect(wal1).not.toContain('old-p-0')
+    expect(wal1).toContain('prompt-new')
+
+    // One receipt transition in each remaining map writes only that key, omitting unrelated keys.
+    const newMsgKey = hex('a', 999), newStartKey = hex('c', 999), newCfgKey = hex('e', 999), newDelKey = hex('1', 999)
+    const { 'plan-0': _removedPlan, ...keptPlans } = live.session('big').plansByPrompt!
+    live.patchSession('big', {
+      plansByPrompt: { ...keptPlans, 'plan-new': [{ label: 'Fresh', status: 'in_progress' }] },
+      conversationMessages: { ...live.session('big').conversationMessages, [newMsgKey]: { targetId: 't1', payloadHash: hex('b', 999), state: 'dispatching', createdAt: 9999 } },
+      workerStarts: { ...live.session('big').workerStarts, [newStartKey]: { childId: uuid(999), payloadHash: hex('d', 999), state: 'started', createdAt: 9999 } },
+      conversationConfigs: { ...live.session('big').conversationConfigs, [newCfgKey]: { targetId: 't1', payloadHash: hex('f', 999), state: 'applied', createdAt: 9999 } },
+      deleteRequests: { ...live.session('big').deleteRequests, [newDelKey]: { targetId: 'c-new', state: 'deleted' } }
+    })
+    live.flush()
+    const wal2 = readFileSync(journal, 'utf8').slice(wal1.length)
+    expect(wal2.length).toBeLessThan(1500)
+    expect(wal2).not.toContain(hex('a', 0))
+    expect(wal2).not.toContain(hex('c', 0))
+    expect(wal2).not.toContain(hex('e', 0))
+    expect(wal2).not.toContain(hex('1', 0))
+
+    // Legacy 0.5.178 line + torn last line still replay cleanly.
+    appendFileSync(journal, JSON.stringify({ g: 1, s: { big: { p: { title: 'From-0.5.178' } } } }) + '\n')
+    appendFileSync(journal, '{"g":1,"s":{"big":{"m":{"plansByPrompt":{"p":{"broken')
+    const reopened = new Store(dir, { now: () => clock })
+    expect(reopened.session('big').title).toBe('From-0.5.178')
+    expect(reopened.session('big').tokenUsageByPrompt?.['prompt-new']).toMatchObject({ total: 18 })
+    expect(reopened.session('big').tokenUsageByPrompt?.['old-p-0']).toMatchObject({ input: 100 })
+    expect(reopened.session('big').plansByPrompt?.['plan-0']).toBeUndefined()
+    expect(reopened.session('big').plansByPrompt?.['plan-new']).toEqual([{ label: 'Fresh', status: 'in_progress' }])
+    expect(reopened.session('big').conversationMessages?.[newMsgKey]?.state).toBe('unconfirmed')
+    expect(Object.keys(reopened.session('big').conversationMessages ?? {})).toHaveLength(201)
+    expect(reopened.session('big').workerStarts?.[newStartKey]?.childId).toBe(uuid(999))
+    expect(reopened.session('big').conversationConfigs?.[newCfgKey]?.state).toBe('applied')
+    expect(reopened.session('big').deleteRequests?.[newDelKey]?.state).toBe('deleted')
+
+    // Snapshot age limit is 60 min (no compaction at 59 min, compacts at 60 min).
+    clock += 59 * 60_000
+    reopened.patchSession('big', { lastActivityAt: 55 })
+    reopened.flush()
+    expect(existsSync(journal)).toBe(true)
+    clock += 60_000
+    reopened.patchSession('big', { lastActivityAt: 56 })
+    reopened.flush()
+    expect(existsSync(journal)).toBe(false)
+    // Single state.json retains full history after compaction.
+    const afterCompact = new Store(dir)
+    expect(afterCompact.session('big').plansByPrompt?.['plan-0']).toBeUndefined()
+    expect(afterCompact.session('big').tokenUsageByPrompt?.['prompt-new']).toMatchObject({ total: 18 })
+    expect(afterCompact.session('big').lastActivityAt).toBe(56)
+
+    // Key insertion order is preserved on WAL replay both across flushes and when removed+re-added in one flush.
+    const orderDir = mkdtempSync(join(tmpdir(), 'relais-state-order-'))
+    const ordered = new Store(orderDir)
+    ordered.patchSession('ord', {
+      createdInRelais: true,
+      plansByPrompt: {
+        p1: [{ label: 'One', status: 'completed' }],
+        p2: [{ label: 'Two', status: 'completed' }],
+        p3: [{ label: 'Three', status: 'completed' }]
+      }
+    })
+    ordered.close()
+    // Cross-flush: delete p1 -> flush -> re-add p1 -> flush -> p1 must be last.
+    const cross = new Store(orderDir)
+    const { p1: _d1, ...withoutP1 } = cross.session('ord').plansByPrompt!
+    cross.patchSession('ord', { plansByPrompt: withoutP1 })
+    cross.flush()
+    cross.patchSession('ord', { plansByPrompt: { ...cross.session('ord').plansByPrompt, p1: [{ label: 'One again', status: 'in_progress' }] } })
+    cross.flush()
+    expect(Object.keys(new Store(orderDir).session('ord').plansByPrompt ?? {})).toEqual(['p2', 'p3', 'p1'])
+    // Same-window: delete p2 and re-add p2 before one flush -> p2 must move to the end after replay too.
+    const sameWin = new Store(orderDir)
+    const { p2: _d2, ...withoutP2 } = sameWin.session('ord').plansByPrompt!
+    sameWin.patchSession('ord', { plansByPrompt: { ...withoutP2, p2: [{ label: 'Two latest', status: 'in_progress' }] } })
+    sameWin.flush()
+    const replayedOrder = new Store(orderDir)
+    expect(Object.keys(replayedOrder.session('ord').plansByPrompt ?? {})).toEqual(['p3', 'p1', 'p2'])
+    expect(Object.values(replayedOrder.session('ord').plansByPrompt ?? {}).at(-1)).toEqual([{ label: 'Two latest', status: 'in_progress' }])
   })
 
   it('reads get_usage into gauges', async () => {

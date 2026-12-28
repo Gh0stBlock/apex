@@ -45,6 +45,8 @@ export function boundedAdd<T>(set: Set<T>, value: T, max: number): void {
 export class PendingCalls<K, T> {
   private calls = new Map<K, { resolve: (value: T) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>()
 
+  get size(): number { return this.calls.size }
+
   /** Without `timeoutMs`, the request waits for its reply or for `rejectAll`. */
   open(id: K, timeoutMs: number | undefined, timeoutError: () => Error): Promise<T> {
     return new Promise<T>((resolve, reject) => {

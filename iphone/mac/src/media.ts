@@ -30,7 +30,7 @@ const M = 1024 * 1024
 const mkTypes = (kind: MediaKind, max: number, map: Record<string, string>) =>
   Object.entries(map).map(([ext, type]) => [ext, { kind, type, max }] as const)
 const TYPES: Record<string, { kind: MediaKind; type: string; max: number }> = Object.fromEntries([
-  ...mkTypes('image', 32 * M, { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif', svg: 'image/svg+xml' }),
+  ...mkTypes('image', 32 * M, { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', avif: 'image/avif' }),
   ...mkTypes('video', 512 * M, { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' }),
   ...mkTypes('audio', 512 * M, { mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', wav: 'audio/wav', ogg: 'audio/ogg' }),
   ...mkTypes('document', 50 * M, {

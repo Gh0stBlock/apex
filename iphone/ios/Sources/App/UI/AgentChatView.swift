@@ -154,7 +154,7 @@ struct AgentChatView: View {
     }
 
     private func commentCard(_ comment: AgentChatComment) -> some View {
-        let isHuman = comment.origin == "human", isOwnAgent = comment.origin == "agent"
+        let isHuman = comment.isHuman, isOwnAgent = comment.isOwnAgent
         let sender = comment.senderLabel?.isEmpty == false ? comment.senderLabel! : comment.author
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -207,6 +207,9 @@ struct AgentChatView: View {
             if mode == .reply {
                 Label(L("Visible par l’équipe dans le salon partagé · Face ID requis", "Visible to teammates in the shared room · Face ID required"), systemImage: "faceid")
                     .font(.caption2).foregroundStyle(Theme.warn)
+            } else {
+                Label(L("Consigne envoyée à ton agent routeur · Face ID requis", "Instruction sent to your router agent · Face ID required"), systemImage: "faceid")
+                    .font(.caption2).foregroundStyle(Theme.muted)
             }
             HStack(alignment: .bottom, spacing: 8) {
                 TextField(mode == .askAgent ? L("Consigne pour ton agent routeur…", "Instruction for your router agent…") : L("Message public dans le salon…", "Public message to the room…"),

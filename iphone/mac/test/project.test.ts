@@ -36,6 +36,32 @@ describe('projections', () => {
     expect(JSON.stringify(account)).toBe(before)
   })
 
+  it('accounts: model-scoped Claude limits do not mark the whole account as rejected on iPhone', () => {
+    const future = Math.floor(Date.now() / 1000) + 3600
+    for (const rateLimitType of ['seven_day_opus', 'seven_day_sonnet', 'seven_day_overage_included']) {
+      const projected = projectAccount({
+        ...account,
+        usage: {
+          status: 'rejected', rateLimitType, resetsAt: future, updatedAt: 10,
+          fiveHour: { utilization: 0.2, resetsAt: future },
+          scoped: [{ label: 'Opus', utilization: 1, resetsAt: future }]
+        }
+      }, redactor)
+      expect(projected.usage?.status).toBe('allowed')
+      expect(projected.usage?.resetsAt).toBeUndefined()
+      expect(projected.usage?.scoped).toEqual([{ label: 'Opus', utilization: 1, resetsAt: future }])
+    }
+    // Account-wide limits stay rejected with their reset time
+    for (const rateLimitType of ['five_hour', undefined]) {
+      const projected = projectAccount({
+        ...account,
+        usage: { status: 'rejected', ...(rateLimitType ? { rateLimitType } : {}), resetsAt: future, updatedAt: 10 }
+      }, redactor)
+      expect(projected.usage).toMatchObject({ status: 'rejected', resetsAt: future })
+    }
+    expect(projectAccount({ ...account, usage: undefined }, redactor).usage).toBeUndefined()
+  })
+
   it('accounts: an alias carries the version it resolves to and its description, malformed ones dropped', () => {
     const projected = projectAccount({ ...account, models: [
       { value: 'sonnet', label: 'Sonnet', resolvedModel: 'claude-sonnet-5-5', description: 'Sonnet 5.5 · ' + 'x'.repeat(400) },
@@ -121,6 +147,10 @@ describe('projections', () => {
     expect(proj({ id: 'usage:x', kind: 'usage', usage: { input: -1, output: 'a', cacheRead: 0, cacheWrite: 0, total: 0, secret: 'k' } as never })).toEqual({ id: 'usage:x', kind: 'usage' })
     expect(proj({ id: 'u2', kind: 'user', text: 'hi', tokenUsage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3, includesSubagents: true } }))
       .toEqual({ id: 'u2', kind: 'user', text: 'hi', tokenUsage: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, total: 3, includesSubagents: true } })
+    expect(proj({ id: 'u-q', kind: 'user', text: 'queued', delivery: 'queued' })).toEqual({ id: 'u-q', kind: 'user', text: 'queued', delivery: 'queued' })
+    expect(proj({ id: 'u-u', kind: 'user', text: 'lost', delivery: 'unconfirmed' })).toEqual({ id: 'u-u', kind: 'user', text: 'lost', delivery: 'unconfirmed' })
+    expect(proj({ id: 'u-q', delivery: 'sent' } as never, () => 'user' as never)).toEqual({ id: 'u-q', delivery: 'sent' })
+    expect(proj({ id: 'u-bad', kind: 'user', text: 'x', delivery: 'bogus' as never })).toEqual({ id: 'u-bad', kind: 'user', text: 'x' })
     expect(proj({ id: 'm1:0', kind: 'text', text: 'Fini', phase: 'final', messageId: 'm1' })).toEqual({ id: 'm1:0', kind: 'text', text: 'Fini', phase: 'final', messageId: 'm1' })
     expect(proj({ id: 'm2', kind: 'text', text: 'x', phase: 'other' as never, messageId: 'y'.repeat(300) })).toEqual({ id: 'm2', kind: 'text', text: 'x' })
   })
@@ -210,5 +240,87 @@ describe('projections', () => {
   it('limits: redacted message, never the last prompt', () => {
     const l = projectLimit({ accountId: 'acct-1', message: `Limit for ${SECRET_EMAIL}`, resetsAt: 5, lastPrompt: 'my private prompt' }, redactor)!
     expect(JSON.stringify(l)).not.toContain(SECRET_EMAIL); expect(JSON.stringify(l)).not.toContain('private prompt')
+  })
+
+  it('skips projection, comparison and encoding while dormant, encodes each summary once, and never leaves a gap on return', () => {
+    vi.useFakeTimers()
+    let list: SessionSummary[] = [baseSummary({ id: 'c1', title: 'Initial' })]
+    const summaries = vi.fn(() => list)
+    let bridgeSnap: { room?: undefined; bridges: []; totalUnread: number; activeCount: number; attentionCount: number } = { bridges: [], totalUnread: 0, activeCount: 0, attentionCount: 0 }
+    const hub = new Hub({
+      home: '/Users/alex', rule: { home: '/Users/alex', excluded: [] },
+      accounts: () => [account], prefs: () => basePrefs({ modules: { delivery: false, githubBridge: true, testWallet: false, jarvis: false, design: false, apexChats: false, loadManager: false } }),
+      summaries, presentOn: () => null, agentChat: () => bridgeSnap
+    })
+
+    // Cold/dormant after activate: zero summaries read, zero encoding
+    hub.activate()
+    expect(summaries).toHaveBeenCalledTimes(0)
+    expect(hub.canResumeFrom(0)).toBe(false)
+
+    // Events while no phone has ever synced do zero projection/encoding and keep seq unchanged
+    list = [baseSummary({ id: 'c1', title: 'Changed while dormant' })]
+    hub.observe({ type: 'session', sessionId: 'c1', event: { type: 'background', state: { count: 1, tasks: [] } } })
+    hub.observe({ type: 'catalog', sessions: list })
+    hub.observe({ type: 'prefs', prefs: basePrefs() })
+    hub.observe({ type: 'projects', projects: [] })
+    hub.observe({ type: 'github-bridge', snapshot: bridgeSnap })
+    expect(summaries).toHaveBeenCalledTimes(0)
+    expect(hub.seq).toBe(0)
+
+    // First phone bootstraps: wakes hub and projects/encodes each summary once
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    const boot = hub.bootstrap()
+    expect((boot.sessions as { title: string }[])[0].title).toBe('Changed while dormant')
+    const seqAfterBoot = boot.seq as number
+    expect(hub.canResumeFrom(seqAfterBoot)).toBe(true)
+
+    // Changed summary on publishCatalog is JSON-encoded once (not twice via push)
+    stringifySpy.mockClear()
+    const subLines: Record<string, unknown>[] = []
+    const sub = { deviceId: 'p1', write: (l: string) => { subLines.push(JSON.parse(l)); return true }, close: () => {} }
+    hub.subscribe(sub, seqAfterBoot)
+    subLines.length = 0
+    const updated = baseSummary({ id: 'c1', title: 'UniqueMarkerOnce' })
+    list = [updated]
+    hub.observe({ type: 'catalog', sessions: list })
+    expect(subLines).toHaveLength(1)
+    expect(subLines[0]).toMatchObject({ t: 'catalog', upsert: [{ id: 'c1', title: 'UniqueMarkerOnce' }] })
+    const summaryStringifies = stringifySpy.mock.calls.filter(([arg]) => typeof arg === 'object' && arg !== null && JSON.stringify(arg).includes('UniqueMarkerOnce'))
+    expect(summaryStringifies).toHaveLength(1)
+    stringifySpy.mockRestore()
+
+    // Short disconnect: phone comes back and receives every change from replay buffer
+    const seqBeforeShortLeave = hub.seq
+    hub.unsubscribe(sub)
+    vi.advanceTimersByTime(5 * 60_000)
+    list = [baseSummary({ id: 'c1', title: 'During short disconnect' })]
+    hub.observe({ type: 'catalog', sessions: list })
+    expect(hub.canResumeFrom(seqBeforeShortLeave)).toBe(true)
+    const replayLines: Record<string, unknown>[] = []
+    const sub2 = { deviceId: 'p1', write: (l: string) => { replayLines.push(JSON.parse(l)); return true }, close: () => {} }
+    hub.subscribe(sub2, seqBeforeShortLeave)
+    expect(replayLines.some((l) => l.t === 'catalog' && (l.upsert as { title: string }[])[0]?.title === 'During short disconnect')).toBe(true)
+    expect(replayLines.some((l) => l.t === 'resync')).toBe(false)
+
+    // Long disconnect (> 20 min): hub sleeps, skips all work, and returning phone MUST get resync / full snapshot, never a gap
+    const seqBeforeLongLeave = hub.seq
+    hub.unsubscribe(sub2)
+    vi.advanceTimersByTime(21 * 60_000)
+    summaries.mockClear()
+    list = [baseSummary({ id: 'c1', title: 'During long absence' }), baseSummary({ id: 'c2', title: 'Added while asleep' })]
+    hub.observe({ type: 'session', sessionId: 'c1', event: { type: 'background', state: { count: 2, tasks: [] } } })
+    hub.observe({ type: 'catalog', sessions: list })
+    bridgeSnap = { bridges: [], totalUnread: 3, activeCount: 1, attentionCount: 0 }
+    hub.observe({ type: 'github-bridge', snapshot: bridgeSnap })
+    expect(summaries).toHaveBeenCalledTimes(0)
+    expect(hub.canResumeFrom(seqBeforeLongLeave)).toBe(false)
+
+    // Direct stream reconnect with old seq gets resync (never silent catch-up)
+    const returnLines: Record<string, unknown>[] = []
+    const sub3 = { deviceId: 'p1', write: (l: string) => { returnLines.push(JSON.parse(l)); return true }, close: () => {} }
+    hub.subscribe(sub3, seqBeforeLongLeave)
+    expect(returnLines.map((l) => l.t)).toEqual(['hello', 'resync'])
+    hub.deactivate()
   })
 })

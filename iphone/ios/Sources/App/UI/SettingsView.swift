@@ -85,7 +85,8 @@ struct SettingsView: View {
             .confirmationDialog(L("Désappairer cet iPhone ?", "Unpair this iPhone?"), isPresented: $confirmUnpair, titleVisibility: .visible) {
                 Button(L("Désappairer", "Unpair"), role: .destructive) { dismiss(); store.unpair() }
             } message: {
-                Text(L("Il faudra scanner un nouveau QR code sur le Mac pour l’utiliser à nouveau.", "You will need to scan a new QR code on the Mac to use it again."))
+                Text(L("Il faudra scanner un nouveau QR code sur le Mac pour l’utiliser à nouveau. Pense aussi à révoquer cet iPhone dans Apex sur le Mac pour arrêter complètement les notifications.",
+                       "You will need to scan a new QR code on the Mac to use it again. Also revoke this iPhone in Apex on the Mac to stop notifications completely."))
             }
             .task { await refreshNotificationState() }
             .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshNotificationState() } } }

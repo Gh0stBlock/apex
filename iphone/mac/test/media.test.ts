@@ -28,8 +28,8 @@ describe('conversation media references', () => {
     const text = '```sh\ncat ~/secret.pdf\n```\n~~~\n![hidden](./hidden.png)\n~~~\n<img src="~/also.png">\n<div>\n[Hidden](~/secret.pdf)\n</div>\n<!--\n[Comment](~/secret.pdf)\n-->\n[Web](https://example.com/private.mp4)\n`cat ~/not-a-reference.pdf`\n[Foreign](file://evil.local/a.png)'
     expect(conversationMediaReferences(text, '/Users/alex/Claude/work')).toEqual([])
   })
-  it('deduplicates references and leaves unsupported executable/html/archive formats out', () => {
-    expect(conversationMediaReferences('[A](./one.png) `./one.png` [B](./site.html) [C](./archive.zip)', '/Users/alex/work')).toEqual(['/Users/alex/work/./one.png'])
+  it('deduplicates references and leaves unsupported executable/html/archive/svg formats out', () => {
+    expect(conversationMediaReferences('[A](./one.png) `./one.png` [B](./site.html) [C](./archive.zip) ![D](./icon.svg) [E](logo.SVG)', '/Users/alex/work')).toEqual(['/Users/alex/work/./one.png'])
   })
 })
 
@@ -123,6 +123,9 @@ describe('conversation media capabilities', () => {
     expect(await t.media.list('p', 'c', '![Fake](fake.png)', t.work)).toEqual([])
     const text = Array.from({ length: 12 }, (_, i) => { writeFileSync(join(t.work, `${i}.png`), PNG_BYTES); return `![${i}](${i}.png)` }).join('\n')
     expect(await t.media.list('p', 'c', text, t.work)).toHaveLength(8)
+    const svgPath = join(t.work, 'icon.svg')
+    writeFileSync(svgPath, '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"></svg>')
+    expect(await t.media.list('p', 'c', '![Icon](icon.svg)', t.work, [svgPath])).toEqual([])
   })
 
   it('returns a raster preview and discards an in-flight preview after reset', async () => {

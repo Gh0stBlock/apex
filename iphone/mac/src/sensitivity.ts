@@ -21,20 +21,19 @@ export function isRaise(from: { mode: PermissionMode; provider: Provider }, to: 
  */
 export const READ_ONLY_MCP = new Set<string>()
 
-/** Allowing this request needs the sensitive key. */
+/** Tools that neither run a command nor write a file: the lease may approve them without Face ID. */
+export const LEASE_ONLY_TOOLS = new Set([
+  'AskUserQuestion', 'Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite'
+])
+
+/** Allowing this request needs the sensitive key (fail closed: Face ID unless explicitly allowlisted). */
 export function approvalSensitive(req: PermissionRequest): boolean {
   // ACP describes diverse actions through a single tool name.
   if (req.provider === 'antigravity') return true
   if (req.toolName.startsWith('mcp__')) return !READ_ONLY_MCP.has(req.toolName)
-  if (req.toolName === 'ExitPlanMode') return true
   if (req.provider === 'codex' && req.toolName === 'CodexPatch') return true
-  // Shell commands and file writes act on the Mac with the user's authority: a fresh Face ID, never the lease alone.
-  if (SHELL_OR_WRITE.has(req.toolName)) return true
-  return false
+  return !LEASE_ONLY_TOOLS.has(req.toolName)
 }
-
-/** Tools whose approval runs a command or writes files on the Mac. */
-export const SHELL_OR_WRITE = new Set(['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 
 /**
  * Requests the phone may only deny. A Codex file approval carries only the granted root, not the

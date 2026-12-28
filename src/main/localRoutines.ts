@@ -71,6 +71,8 @@ export class LocalRoutines {
   /** Run code: conversation activity already read without finding a verdict. */
   private readonly read=new Map<string,number>()
   private readonly told=new Set<string>()
+  /** Run code: its routine was switched off before the prompt left. */
+  private readonly stopped=new Set<string>()
   /** Run code: its normal result was already kept out of notifications. */
   private readonly quieted=new Set<string>()
   /** Conversations whose interrupted work this process already asked Recovery to continue. */
@@ -216,6 +218,7 @@ export class LocalRoutines {
 
   /** The conversation proves the prompt never arrived: the slot becomes due again, a few times. */
   private unsent(routine:LocalRoutine,run:RoutineRun):void {
+    if(this.stopped.has(run.code)){this.errors.delete(run.code);return this.commit(()=>{routine.runs=routine.runs.filter(item=>item!==run)})}
     const tries=(this.tries.get(routine.id) ?? 0)+1,reason=this.errors.get(run.code) ?? this.say(['Apex a fermé pendant l’envoi.','Apex closed during the send.'])
     if(tries>=MAX_TRIES || dueSlot({...routine,after:run.slot-1},this.now())===undefined) {
       return this.finish(routine,run,false,this.say([`Non envoyée : ${reason}`,`Not sent: ${reason}`]).slice(0,200),false,`${routine.id}:wait`)
@@ -289,7 +292,7 @@ export class LocalRoutines {
     this.inflight.set(target,task)
   }
   private async deliver(routine:LocalRoutine,run:RoutineRun):Promise<void> {
-    const valid=()=>this.deps.alive() && this.current(routine,run) && !this.gate(routine)?.refused
+    const valid=()=>this.deps.alive() && this.current(routine,run) && !this.stopped.has(run.code) && !this.gate(routine)?.refused
     try {await this.deps.send(routine.targetId,routinePrompt(routine,run,this.deps.english()),valid)}
     catch(error) {
       this.errors.set(run.code,(error instanceof Error?error.message:String(error)).slice(0,160))
@@ -312,8 +315,6 @@ export class LocalRoutines {
 
   /** True while a routine run is open in this conversation. */
   running(targetId:string):boolean {return this.inflight.has(targetId) || this.routines.some(routine=>routine.targetId===targetId && routineOpen(routine.runs.at(-1)))}
-  /** A send is in progress: Apex must not park it for later. */
-  sending(targetId:string):boolean {return this.inflight.has(targetId)}
   /** True once per run of a routine that runs several times a day: its normal result stays in the panel. Anything else notifies. */
   quiet(targetId:string):boolean {
     const routine=this.routines.find(item=>item.targetId===targetId && routineOpen(item.runs.at(-1))),run=routine?.runs.at(-1)
@@ -330,6 +331,12 @@ export class LocalRoutines {
     return routine
   }
 
+  /** Switched off: a prompt still being prepared does not leave. One already in the conversation runs to its end. */
+  private stop(routine:LocalRoutine):void {
+    const run=routine.runs.at(-1)
+    if(run?.state==='sending')this.stopped.add(run.code)
+  }
+
   /** Creates or updates by conversation and name. The same values again change nothing, so a pending catch-up survives. */
   set(input:RoutineInput,rank:number):LocalRoutine {
     const now=this.now(),known=this.find(input.targetId,input.name)
@@ -339,7 +346,7 @@ export class LocalRoutines {
     if(cron!==undefined)parseSchedule(cron)
     const same=!!known && known.cron===cron && known.at===input.at
     if(!same && input.at!==undefined && input.at<=now)throw Error('La date « at » est déjà passée.')
-    const enabled=input.enabled ?? known?.enabled ?? true
+    const enabled=input.enabled ?? known?.enabled ?? true,off=!!known?.enabled && !enabled
     const next:LocalRoutine={id:known?.id ?? randomUUID(),name:input.name,targetId:input.targetId,prompt:input.prompt.trim(),...(cron!==undefined?{cron}:{at:input.at}),
       ...(input.until!==undefined?{until:input.until}:{}),enabled,after:same && known!.enabled===enabled?known!.after:now,rank,runs:known?.runs ?? []}
     if(cron!==undefined && nextSlot(next,now)===undefined)throw Error('Aucun passage avant la date de fin « until ».')
@@ -351,6 +358,7 @@ export class LocalRoutines {
       if(known){for(const key of ['cron','at','until'] as const)delete known[key];Object.assign(known,next)}
       else this.routines.push(next)
     })
+    if(off)this.stop(known!)
     if(!same)this.waiting.delete(next.id)
     this.publish()
     return known ?? next
@@ -362,8 +370,9 @@ export class LocalRoutines {
   }
   /** The user's own switch. Switching on confirms the conversation's current permissions and starts from the next slot. */
   toggle(id:string,on:boolean):void {
-    const routine=this.must(id),summary=this.deps.summary(routine.targetId),rank=Math.max(routine.rank,summary?this.deps.rank(summary):0)
+    const routine=this.must(id),summary=this.deps.summary(routine.targetId),rank=Math.max(routine.rank,summary?this.deps.rank(summary):0),off=routine.enabled && !on
     this.commit(()=>{if(on && !routine.enabled)routine.after=this.now();if(on)routine.rank=rank;routine.enabled=on})
+    if(off)this.stop(routine)
     this.waiting.delete(id);this.told.delete(`${id}:wait`);this.publish()
   }
   /** The conversation was deleted from Apex: nothing is left to send to. */

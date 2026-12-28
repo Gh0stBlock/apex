@@ -16,14 +16,16 @@ import {randomUUID} from 'node:crypto'
 import { providerOf, type BootState, type Effort, type ImageAttachment, type InterruptScope, type NewSessionInput, type PermissionDecision, type PermissionMode, type Prefs, type Provider, type RelaisEvent, type SessionPatch,type SessionSummary } from '../shared/types'
 import { Accounts } from './accounts'
 import { Catalog } from './catalog'
-import { catalogRescan } from './rescan'
+import { catalogRescan, createBootFlow } from './rescan'
 import { categoryPatch,conversationFolder,conversationFolderLabel,isConversationFolder,sanitizeCollapsedCategories } from '../shared/categories'
-import { claudeBin, claudeEngineVersion, claudeHome,claudeVersion, codexBin,codexEngineVersion, dataDir, HOME,refreshBinaryDiscovery, resolveUserDataDir } from './env'
+import { claudeBin, claudeEngineVersion, claudeHome,claudeVersion, codexBin,codexEngineVersion, dataDir, HOME,refreshBinaryDiscovery, resolveUserDataDir, setEngineEnv } from './env'
+import {engineTelemetryEnv} from '../shared/telemetry'
 import { SessionManager } from './sessions'
 import { Store } from './store'
+import { writeJsonAtomic } from './atomicFile'
 import { CodexAccounts } from './codexAccounts'
 import { CodexSessions } from './codexSessions'
-import { ConversationMailbox } from './conversationMailbox'
+import { ConversationMailbox, HeldMail } from './conversationMailbox'
 import { ConversationJournal } from './journal'
 import {importPendingClaudeProjects} from './claudeImport'
 import { Engines } from './engines'
@@ -53,7 +55,7 @@ import {fileToReveal} from './localFiles'
 import {registerCoreExtensions} from './registerCoreExtensions'
 import {PullRequests} from './pullRequests'
 import {GitHubBridge,attachmentOpenMode} from './githubBridge'
-import {extractAssistantReplyText, type GitHubBridgeAcceptInput, type GitHubBridgeAttachment, type GitHubBridgeAttachmentInput, type GitHubBridgeAttachRoomInput, type GitHubBridgeConfigInput, type GitHubBridgeCreateInput, type GitHubBridgeOpenThreadInput, type GitHubBridgeQuickCreateInput, type GitHubBridgeUpdateInput} from '../shared/githubBridge'
+import {extractAssistantReplyText, type GitHubBridgeAttachment, type GitHubBridgeAttachmentInput, type GitHubBridgeAttachRoomInput, type GitHubBridgeConfigInput, type GitHubBridgeQuickCreateInput, type GitHubBridgeUpdateInput} from '../shared/githubBridge'
 import {itemReferenceTexts} from '../shared/pullRequests'
 import {QuotaResumes} from './quotaResumes'
 import {LimitManager,type ReservePauseInput} from './limitManager'
@@ -85,7 +87,7 @@ import {MAX_HISTORY_ITEMS,type ConversationOpenOptions} from '../shared/history'
 import type {ProjectInput} from '../shared/projects'
 import {PullRequestOrigins} from './pullRequestOrigins'
 import {Coordination} from './coordination'
-import {coordinationDescendants,coordinationTree,sanitizeExpandedOrganizers} from '../shared/coordination'
+import {coordinationDescendants,sanitizeExpandedOrganizers} from '../shared/coordination'
 import {Orchestration} from './orchestration'
 import {LocalServers} from './localServers'
 import {snapshotsById} from './snapshotBatch'
@@ -282,7 +284,7 @@ const vaultRequests = new VaultRequests({
   resume: (request, entry) => {
     const en = store.state.prefs.language === 'en', id = request.conversationId
     const text = en ? `The login for ${request.domains[0]} is saved in the vault ("${entry.label}"). Sign in and continue.` : `L’identifiant pour ${request.domains[0]} est enregistré dans le coffre (« ${entry.label} »). Connecte-toi et continue.`
-    void engines.send(id, text, [], [], () => !quitting && !store.session(id).deleted, true).catch(error => {
+    void engines.send(id, text, [], [], () => !quitting && !store.session(id).deleted, true, false, undefined, 'typed').catch(error => {
       const failed = en ? 'Login saved, but this conversation could not continue on its own.' : 'Identifiant enregistré, mais la conversation n’a pas pu reprendre toute seule.'
       emit({ type: 'session', sessionId: id, event: { type: 'items', patches: [{ id: randomUUID(), kind: 'notice', tone: 'error', text: `${failed} ${(error as Error).message}` }] } })
       notifyConversation(id, request.conversationTitle, failed, 'attention')
@@ -308,7 +310,7 @@ const appSecretDirs=()=>[...dataEntries(store.dir),...dataEntries(app.getPath('u
 // Timelines of conversations open in a window or not idle stay in memory; the others are reread when opened.
 const liveConversation=(id:string)=>[...activeSessions.values()].includes(id) || (engines.summary(id)?.status ?? 'idle')!=='idle'
 const journal = new ConversationJournal(join(store.dir, 'conversations'),{live:liveConversation})
-const mailbox=new ConversationMailbox(new ConversationJournal(join(store.dir,'correspondence'),{live:liveConversation}))
+const mailbox=new ConversationMailbox(new ConversationJournal(join(store.dir,'correspondence'),{live:liveConversation}),journal)
 function workspaceContext(id:string):string|undefined {
   return [projects?.forConversation(id),mailbox.hint(id)].filter(Boolean).join('\n\n') || undefined
 }
@@ -332,9 +334,8 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
     return toolJson(await coordination.declare(args.conversation_id, args.pull_requests))
   }
   if (name==='read_conversation_inbox') {
-    // The inbox page is read synchronously: load a long timeline first, in slices.
-    if (typeof args.conversation_id==='string') await journal.readAsync(args.conversation_id).catch(()=>undefined)
-    const {result,received}=antigravity.inbox(args.conversation_id,args.offset)
+    if (typeof args.conversation_id==='string') await mailbox.warm(args.conversation_id)
+    const {result,received}=mailbox.inbox(args.conversation_id,args.offset)
     return {...toolJson(result),[onToolResultSent]:received}
   }
   if(['list_conversations','list_conversation_folders','create_conversation_folder','search_conversations','group_conversations','ungroup_conversations','move_conversations','list_grouped_conversations','read_grouped_conversation','read_conversation','send_conversation_message','manage_conversation','set_conversation_launch_relaunch','list_launch_relaunch_conversations','manage_routine','delete_conversation','get_conversation_options','schedule_conversation_resume','configure_conversation','create_grouped_conversation'].includes(name)) {
@@ -436,7 +437,7 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
   if (!summary || !accounts.get(scope.accountId)?.loggedIn || store.session(id).deleted || summary.accountId !== scope.accountId) return false
   if (scope.conversationId) return true
   // Shared Codex account credential: verify the claimed caller fail-closed (see sharedCredentialCaller).
-  return sharedCredentialCaller(engines.summaries().map((item: SessionSummary) => ({...item, deleted: store.session(item.id).deleted, rank: permissionRank(item.permissionMode ?? defaultAccountMode(accounts.get(item.accountId), store.state.prefs))})), scope.accountId!, id)
+  return sharedCredentialCaller(engines.summaries().map((item: SessionSummary) => ({...item, deleted: store.session(item.id).deleted, rank: permissionRank(item.permissionMode ?? defaultAccountMode(accounts.get(item.accountId), store.state.prefs)), outsideTurn: githubBridge?.isUnattendedTurn(item.id) ?? false})), scope.accountId!, id)
 }, join(store.dir, 'runtime'), () => !!testWallet, id=>antigravity.toolInboxNotice(id) ?? mailbox.hint(id,true), () => isModuleEnabled(store.state.prefs, 'githubBridge'))
 
 function emit(e: RelaisEvent): void {
@@ -445,7 +446,7 @@ function emit(e: RelaisEvent): void {
   if(e.type!=='load-manager')summariesSource?.invalidateSummaries()
   e={...e,cursor:++eventCursor}
   if(e.type==='session'){const sequence=(eventSequences.get(e.sessionId) ?? 0)+1;eventSequences.set(e.sessionId,sequence);e={...e,sequence,revision:nextViewRevision(e.sessionId)}}
-  if(e.type==='catalog'){lastCatalog=e.sessions;e={...e,sessions:e.sessions.map(versionedSummary)}}
+  if(e.type==='catalog'){lastCatalog=e.sessions;e={...e,sessions:viewRevisions.catalog(e.sessions)}}
   if(e.type==='session' && e.event.type==='items' && store.session(e.sessionId).preparedMission && e.event.patches.some(patch=>patch.kind==='user')) {
     store.patchSession(e.sessionId,{preparedMission:undefined})
     store.flush()
@@ -458,10 +459,10 @@ function emit(e: RelaisEvent): void {
   if(e.type==='session' && e.event.type==='turn-done' && !e.event.isError) {
     const id=e.sessionId
     recovery?.completed(id)
-    if(!quitting)void (orchestration?.settleSelfRoute(id) ?? Promise.resolve()).then(()=>flushHeldMail(id)).catch(error=>emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'error',text:String(error)}]}}))
+    if(!quitting)void (orchestration?.settleSelfRoute(id) ?? Promise.resolve()).then(()=>heldMail.flush(id)).catch(error=>emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'error',text:String(error)}]}}))
   }
   if(e.type==='session' && e.event.type==='turn-done')setImmediate(()=>announceReleased(e.sessionId))
-  if(e.type==='session-removed') { vaultRequests.forget(e.sessionId); recovery?.forget(e.sessionId); limitManager?.cancel(e.sessionId, false); pendingHeldMail.delete(e.sessionId); routines.forget(e.sessionId) }
+  if(e.type==='session-removed') { vaultRequests.forget(e.sessionId); recovery?.forget(e.sessionId); limitManager?.cancel(e.sessionId, false); heldMail.forget(e.sessionId); routines.forget(e.sessionId) }
   // Extracted once per items event, only if an observer needs it; no observer modifies it.
   let referenceTexts:string[]|undefined
   if (e.type==='session' && e.event.type==='items') pullRequests?.observe(e.sessionId,referenceTexts ??= itemReferenceTexts(e.event.patches))
@@ -523,7 +524,7 @@ function catalogChanged(): void {
     // Nothing a window or a phone shows changed: no full list rebuilt, cloned and sent again.
     if(previous && previous.length===sessions.length && sessions.every((summary,index)=>summary===previous[index] && viewRevisions.unchanged(summary)))recovery?.sync()
     else emit({ type: 'catalog', sessions })
-    for(const id of pendingHeldMail.keys())void flushHeldMail(id).catch(()=>undefined)
+    flushHeldMail()
   }, 200)
 }
 
@@ -569,6 +570,7 @@ accounts.runningUsage = id => sessions.runningUsage(id)
 accounts.onUsageUpdated = (accountId) => {
   sessions.onAccountUsageUpdated(accountId)
   limitManager?.onAccountsUpdated()
+  flushHeldMail()
 }
 const codexAccounts: CodexAccounts = new CodexAccounts({
   store,
@@ -632,8 +634,6 @@ function showConversation(id:string):void {
 }
 
 function pauseForQuota(input: ReservePauseInput): void {
-  // Parked, a routine prompt would leave hours later without any of its checks. It stays due instead.
-  if (input.reason === 'reserve' && input.pendingPrompt && routines.sending(input.id)) throw new Error('Quota en réserve.')
   limitManager?.pause(input)
 }
 
@@ -701,7 +701,7 @@ const antigravity: Antigravity = new Antigravity({
   forget: accountId=>{const {home}=googleProfileOf(accountId);if(home)try{removeMirrorHome(home)}catch(error){console.error('Google account profile removal',error)}},
   resumeReceipt:(id,messageId,state)=>recovery?.googleReceipt(id,messageId,state),
   connectionLost:(id,confirmed)=>recovery?.googleConnectionLost(id,confirmed),
-  accountsChanged:()=>{emitAccounts();limitManager?.onAccountsUpdated()},
+  accountsChanged:()=>{emitAccounts();limitManager?.onAccountsUpdated();flushHeldMail()},
   eventSequence:id=>eventSequences.get(id) ?? 0,
   fileContext:files=>attachments.context(files),
   imageRefs:(id,attachments)=>images.forMessage(id,attachments),
@@ -741,20 +741,20 @@ const antigravity: Antigravity = new Antigravity({
   guardConnectors:()=>store.state.prefs.guardConnectors!==false
 })
 accounts.antigravity = antigravity
-const engines: Engines = new Engines({ activeAccounts: id => engines.activeByAccount(id), mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true,
+const engines: Engines = new Engines({ activeAccounts: id => engines.activeByAccount(id), mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},claimLimitPause:(id,parking)=>limitManager?.claim(id,parking),releasingLimitPause:id=>limitManager?.releasing(id),holdsForQuota:id=>!!limitManager?.holds(id),fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true,
   summaryInputs:()=>summaryInputs(store,[catalog,codex,origins]),
   liveSummaries:()=>[...sessions.liveIds(),...codex.liveIds(),...antigravity.liveIds(),...limitManager?.pausedIds() ?? []] })
 const alerts = new ConversationAlerts({
   summary: id => engines.listed(id),
   members: id => engines.summaries().filter(item => item.coordinatorId === id),
-  expects: id => pendingHeldMail.has(id) || Object.values(store.session(id).workerStarts ?? {}).some(start => start.state === 'queued' || start.state === 'starting'),
+  expects: id => heldMail.has(id) || Object.values(store.session(id).workerStarts ?? {}).some(start => start.state === 'queued' || start.state === 'starting'),
   read: id => store.session(id).asked,
   write: (id, asked) => { store.patchSession(id, { asked }) }
 })
 summariesSource=engines
 const quotaResumes=new QuotaResumes({store,summary:id=>engines.summary(id),pending:id=>engines.hasPendingRequests(id),
   lastUser:async id=>(await engines.snapshot(id,{limit:128})).items.findLast(item=>item.kind==='user')?.id ?? null,
-  refresh:id=>accounts.refreshUsage(id),send:sendOrganizedMessage,maySteer:(source,target)=>!!orchestration?.maySteer(source,target)})
+  refresh:id=>accounts.refreshUsage(id),send:sendOrganizedMessage,maySteer:(source,target)=>!!orchestration?.maySteer(source,target),automatic:id=>limitManager?.scheduled(id)})
 limitManager = new LimitManager({
   store,
   activeAccounts: id => engines.activeByAccount(id),
@@ -764,45 +764,18 @@ limitManager = new LimitManager({
   switchAccount: async (id, accountId, routing) => {
     await engines.update(id, { accountId, accountRouting: routing }, true, undefined, true)
   },
-  resumeSend: (id, text, valid) => engines.send(id, text, [], [], valid, true),
+  resumeSend: (id, text, valid, parking) => engines.send(id, text, [], [], valid, true, false, undefined, parking),
   emit,
   changed: catalogChanged,
   notify: (id, title, body, kind) => notifyConversation(id, title, body, kind)
 })
 origins=new PullRequestOrigins({dir:store.dir,transcripts:()=>catalog.transcriptFiles(),changed:catalogChanged})
 coordination=new Coordination({store,origins,summaries:()=>engines.summaries(),exists:id=>!!engines.summary(id) && !store.session(id).deleted,changed:()=>{sessions.syncAvailability();antigravity.syncAvailability();catalogChanged()}})
-const pendingHeldMail = new Map<string, Set<string>>()
-for(const [id,record] of Object.entries(store.state.sessions))if(!record.deleted && record.pendingHeldKeys?.length)pendingHeldMail.set(id,new Set(record.pendingHeldKeys))
-function recordHeldMail(id: string, key: string): void {
-  const summary = engines.summary(id)
-  if (!summary || summary.archived || summary.heldElsewhere) return
-  const keys = pendingHeldMail.get(id) ?? new Set<string>()
-  keys.add(key)
-  pendingHeldMail.set(id, keys)
-  store.patchSession(id,{pendingHeldKeys:[...keys]})
-}
-async function flushHeldMail(id: string): Promise<void> {
-  const keys = pendingHeldMail.get(id)
-  if (!keys?.size || quitting) return
-  const summary = engines.summary(id), account = accounts.get(summary?.accountId)
-  if (!summary || summary.archived || summary.heldElsewhere || summary.status !== 'idle' || engines.isSwitching(id) || summary.scheduledAccountId || engines.hasPendingRequests(id) || !account?.loggedIn || isApiAccount(account)) return
-  const items=mailbox.records(id).filter(item=>keys.has(item.id) && !item.relayState && !item.includedInPrompt && !item.inboxRead)
-  const ids=items.map(item=>item.id)
-  // Claim before crossing the engine boundary. An interrupted submission remains inspectable.
-  mailbox.relay(id,ids,'dispatching')
-  pendingHeldMail.delete(id)
-  store.patchSession(id,{pendingHeldKeys:undefined})
-  store.flush()
-  if(!items.length)return
-  try {
-    const text=items.map(item=>item.text).join('\n\n')
-    await sendOrganizedMessage(id,text,()=>!quitting && !engines.hasPendingRequests(id) && !engines.isSwitching(id))
-    mailbox.relay(id,ids,'submitted')
-  } catch(error) {
-    mailbox.relay(id,ids,'unconfirmed')
-    emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'warn',text:String(error)}]}})
-  }
-}
+const heldMail = new HeldMail({ store, mailbox, summary: id => engines.summary(id),
+  ready: (id, summary) => { const account = accounts.get(summary.accountId); return !quitting && !engines.isSwitching(id) && !engines.hasPendingRequests(id) && !engines.quotaHeld(id) && !!account?.loggedIn && !isApiAccount(account) },
+  send: (id, text) => sendOrganizedMessage(id, text, () => !quitting && !engines.hasPendingRequests(id) && !engines.isSwitching(id)),
+  failed: (id, error) => emit({type:'session',sessionId:id,event:{type:'items',patches:[{id:randomUUID(),kind:'notice',tone:'warn',text:String(error)}]}}) })
+function flushHeldMail(): void { for (const id of heldMail.ids()) void heldMail.flush(id).catch(() => undefined) }
 async function sendOrganizedMessage(id: string, text: string, valid: () => boolean): Promise<void> {
   const initial = engines.summary(id)
   if(initial?.scheduledAccountId)throw Error('Le compte de destination change après la réponse en cours. Vérifie le nouveau compte avant l’envoi.')
@@ -818,7 +791,7 @@ async function sendOrganizedMessage(id: string, text: string, valid: () => boole
       buttons:english?['Cancel','Send using API credits']:['Annuler','Envoyer sur ce compte API']})
     if (result.response!==1) throw new Error('Envoi API annulé.')
   }
-  // Decided now: the switch this send may trigger itself writes `manual` routing.
+  // Decided now: the switch this send may trigger itself must not cancel it.
   const mayRotate = store.session(id).accountRouting === 'auto' || (store.session(id).accountRouting !== 'manual' && store.state.prefs.autoSwitch)
   const sameRoute = () => {
     const current = engines.summary(id)
@@ -829,20 +802,22 @@ async function sendOrganizedMessage(id: string, text: string, valid: () => boole
   }
   await engines.send(id,text,[],[],sameRoute,true)
 }
+const rankOf=(summary:SessionSummary)=>permissionRank(summary.permissionMode ?? defaultAccountMode(accounts.get(summary.accountId),store.state.prefs))
+const conversationRank=(id:string)=>{const summary=engines.summary(id);return summary && rankOf(summary)}
 const routines=new LocalRoutines({path:join(store.dir,'routines.json'),english:()=>store.state.prefs.language==='en',summary:id=>engines.summary(id),deleted:id=>!!store.session(id).deleted,
   locked:id=>{const record=store.session(id);return !!record.apexChat || record.locked===true},apiBilled:id=>isApiAccount(accounts.get(engines.summary(id)?.accountId)),
-  rank:summary=>permissionRank(summary.permissionMode ?? defaultAccountMode(accounts.get(summary.accountId),store.state.prefs)),
+  rank:rankOf,
   held:id=>engines.hasPendingRequests(id) || !!store.session(id).preparedMission,unavailable:id=>conversationUnavailable(id,true),reserved:id=>engines.reserved(id),online:()=>net.isOnline(),
   items:async id=>(await engines.snapshot(id,{limit:MAX_HISTORY_ITEMS})).items,send:sendOrganizedMessage,
-  recoveryPhase:id=>recovery?.phase(id),recoveryBusy:()=>!!recovery?.busy,resumeRecovery:async id=>recovery?.resume([id]),
+  recoveryPhase:id=>recovery?.phase(id),recoveryBusy:()=>!!recovery?.busy,resumeRecovery:async id=>recovery?.resumeNext([id]),
   launch:()=>launchViews(store,id=>engines.summary(id)?.title),notify:(id,title,body)=>notifyConversation(id,title,body,'attention'),
   changed:view=>emit({type:'routines',view}),alive:()=>!quitting})
 orchestration=new Orchestration({store,routines,workerRoom:()=>loadManager.room(),routineNotice:(id,text)=>savedNotice(id,'info',text),show:showConversation,unread:setConversationUnread,
   confirmDelete:(target,source,valid)=>confirmConversationRemoval(target.id,win,source.title,valid),
-  remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>journal.readAsync(id),searchText:id=>[...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n'),snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:async(input,prompt,valid,organizerAccountId)=>{const childId=await engines.start(input,prompt,[],[],valid,organizerAccountId);if(input.coordinatorId){sessions.syncAvailability(input.coordinatorId);antigravity.syncAvailability(input.coordinatorId)}return childId},send:sendOrganizedMessage,deliverHeld:(id,key,source,text)=>{
+  remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>mailbox.warm(id),searchText:id=>[...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n'),snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:async(input,prompt,valid,organizerAccountId)=>{const childId=await engines.start(input,prompt,[],[],valid,organizerAccountId,undefined,'automatic');if(input.coordinatorId){sessions.syncAvailability(input.coordinatorId);antigravity.syncAvailability(input.coordinatorId)}return childId},send:sendOrganizedMessage,quotaHeld:id=>engines.quotaHeld(id),quotaClosed:(accountId,model)=>engines.quotaClosed(accountId,model),deliverHeld:(id,key,source,text)=>{
   const note=mailbox.deliver(id,key,source,text)
-  if(note){recordHeldMail(id,key);emit({type:'session',sessionId:id,event:{type:'items',patches:[note]}});catalogChanged()}
-},relayState:(id,key)=>mailbox.records(id).find(item=>item.id===key)?.relayState,includedMessage:(id,key)=>antigravity.includedMessage(id,key) || mailbox.records(id).some(item=>item.id===key && (item.includedInPrompt===true || item.inboxRead===true)),deliverGoogle:(id,key,source,text)=>{antigravity.receiveMessage(id,key,source,text);mailbox.deliver(id,key,source,text);recordHeldMail(id,key)},hasPending:id=>engines.hasPendingRequests(id),configure:async(id,patch,valid)=>{await engines.update(id,patch,false,valid,'organizer');void flushHeldMail(id).catch(()=>undefined)},configNotice:(id,source,patch)=>{
+  if(note){heldMail.record(id,key);emit({type:'session',sessionId:id,event:{type:'items',patches:[note]}});catalogChanged()}
+},relayState:(id,key)=>mailbox.records(id).find(item=>item.id===key)?.relayState,includedMessage:(id,key)=>mailbox.given(id,key),deliverGoogle:(id,key,source,text)=>{antigravity.receiveMessage(id,key,source,text);heldMail.record(id,key)},hasPending:id=>engines.hasPendingRequests(id),configure:async(id,patch,valid)=>{await engines.update(id,patch,false,valid,'organizer');void heldMail.flush(id).catch(()=>undefined)},configNotice:(id,source,patch)=>{
   const clean=(value:string)=>plainText(value,150).replace(/\u2014/g,'-')
   const title=clean(source.title)
   const labels=[patch.accountId?`compte ${clean(accounts.get(patch.accountId)?.label ?? patch.accountId)}`:'',patch.model?`modèle ${patch.model}`:'',patch.effort?`effort ${patch.effort}`:'',patch.fastMode===undefined?'':patch.fastMode?'mode rapide activé':'mode rapide désactivé'].filter(Boolean)
@@ -871,7 +846,7 @@ const updates=new LocalUpdates({dir:join(store.dir,'updates'),currentVersion:app
   return (await messageBox(win,options)).response===1
 },quit:()=>app.quit(),changed:view=>emit({type:'updates',view})})
 recovery=new InterruptedWork({store,active:()=>engines.workingConversations(),context:id=>engines.recoveryContext(id),isArchived:id=>engines.summary(id)?.archived===true,send:(id,prompt,valid,interactive,messageId,byUser)=>{
-  const send=()=>engines.send(id,prompt,[],[],valid,false,interactive,messageId)
+  const send=()=>engines.send(id,prompt,[],[],valid,false,interactive,messageId,'continuation')
   // A whole batch resumed by the user: workers still report to their organizer.
   return byUser && !engines.listed(id)?.coordinatorId?alerts.during(id,send):send()
 },changed:view=>emit({type:'recovery',view}),unavailable:conversationUnavailable})
@@ -914,10 +889,10 @@ function savedNotice(id:string,tone:'info'|'warn',text:string):void {
   if(store.session(id).provider==='antigravity')journal.append(id,[notice])
   emit({type:'session',sessionId:id,event:{type:'items',patches:[notice]}})
 }
-const launchRelaunch=new LaunchRelaunch({store,unavailable:conversationUnavailable,
+const launchRelaunch=new LaunchRelaunch({store,rank:conversationRank,unavailable:id=>conversationUnavailable(id) ?? (engines.quotaHeld(id)?{code:'account_limited'}:undefined),
   apiBilled:id=>isApiAccount(accounts.get(engines.summary(id)?.accountId)),
-  recoveryPhase:id=>recovery?.phase(id),recoveryBusy:()=>!!recovery?.busy,
-  resumeRecovery:ids=>recovery?recovery.resume(ids):Promise.reject(Error('Recovery unavailable.')),
+  recoveryPhase:id=>recovery?.phase(id),
+  resumeRecovery:ids=>recovery?recovery.resumeNext(ids):Promise.reject(Error('Recovery unavailable.')),
   send:sendOrganizedMessage,
   notice:(id,text)=>savedNotice(id,'warn',text),lastActivity:id=>engines.summary(id)?.lastActivityAt,
   unread:id=>setConversationUnread(id,true),changed:()=>{catalogChanged();routines.publish()},alive:()=>!quitting})
@@ -984,7 +959,12 @@ function syncGitHubBridgeInstructions(): void {
   }
 }
 
-githubBridge=new GitHubBridge({
+// Read by the bridge before each automatic wake: what Recovery knows, and whether a prompt could reach the engine now.
+const bridgeGuards={
+  recoveryPhase:(id:string)=>recovery?.phase(id),
+  blocked:(id:string)=>{const summary=engines.summary(id);return engines.quotaHeld(id) || engines.isSwitching(id) || !!summary?.scheduledAccountId || !!summary?.pendingMessages?.queued}
+}
+githubBridge=new GitHubBridge({...bridgeGuards,
   dir:store.dir,
   enabled:()=>isModuleEnabled(store.state.prefs,'githubBridge'),
   summary:id=>engines.summary(id),
@@ -1040,8 +1020,9 @@ githubBridge=new GitHubBridge({
   // A plugged router interrupted by Apex closing is relaunched through Apex's own recovery path.
   interruptedWork:id=>recovery?.isPending(id) ?? false,
   resumeInterrupted:async id=>{
-    const result=await recovery!.resume(id)
-    if(!result.started && !result.awaiting)throw new Error('La reprise de l’agent branché n’a pas démarré. Ouvre sa conversation.')
+    const result=await recovery!.resumeNext([id])
+    // Uncertain: it may be running, so Agent Chat reads the phase and never wakes it with a second prompt.
+    if(!result.started && !result.awaiting && !result.uncertain)throw new Error('La reprise de l’agent branché n’a pas démarré. Ouvre sa conversation.')
     return result
   },
   notify:(bridge,comment)=>{
@@ -1080,8 +1061,8 @@ localServers=new LocalServers({dir:store.dir,source:id=>{
   const source=conversationReferenceSource(id),summary=engines.summary(id)
   return source && summary?{...source,title:summary.title,cwd:summary.cwd,texts:[...source.texts,...browser.state(id).tabs.map(tab=>tab.url)]}:undefined
 },processOwners:()=>sessions.processOwners(),related:id=>{
-  const tree=coordinationTree(engines.summaries())
-  return coordinationDescendants(tree.children,id).map(summary=>summary.id)
+  if(!engines.listed(id))return []
+  return coordinationDescendants(engines.list.coordinationTree(true).children,id).map(summary=>summary.id)
 }})
 const deliveries=new Deliveries({enabled:()=>isModuleEnabled(store.state.prefs,'delivery'),sources:()=>[
   ...engines.summaries().map(summary=>({id:summary.id,title:summary.title,cwd:summary.cwd,at:summary.lastActivityAt,working:conversationActivity(summary).running})),
@@ -1102,9 +1083,8 @@ const groupStatus=new GroupStatus({
   latestReply:id=>conversationSearch.latestReply(id),
   plan:id=>Object.values(store.session(id).plansByPrompt ?? {}).at(-1),
   members:id=>{
-  const summaries=engines.summaries()
-  if(!summaries.some(summary=>summary.id===id))return undefined
-  return coordinationDescendants(coordinationTree(summaries).children,id)
+  if(!engines.listed(id))return undefined
+  return coordinationDescendants(engines.list.coordinationTree(true).children,id)
 },shipRequested:id=>/(?:^|\s)\/ship\b/.test(`${store.session(id).firstPrompt ?? ''}\n${engines.summary(id)?.provider==='claude'?catalog.searchText(id):''}`),
 shipRoot:process.env.APEX_SHIP_ROOT || join(dataDir(),'runs')})
 
@@ -1224,11 +1204,9 @@ remote = new RemoteController({
   onEnabledChange: (enabled) => { if (enabled) startWatchdog(); else stopWatchdog() }
 })
 
-const catalogRefresh = catalogRescan({ scans: () => [catalog.scan(), codex.scan()], held: () => sessions.refreshHeld(), changed: catalogChanged, active: () => engines.busyCount() > 0, after: refreshOrigins })
-function rescan(force = false): Promise<void> {
-  // Also a safety net: the list is computed from scratch, whatever did not say it changed.
-  engines.list.reset()
-  return catalogRefresh(force)
+const catalogRefresh = catalogRescan({ scans: () => [catalog.scan(), codex.scan()], held: () => sessions.refreshHeld(), reset: () => engines.list.reset(), changed: catalogChanged, active: () => engines.busyCount() > 0, after: refreshOrigins })
+function rescan(mode: boolean | 'start' = false): Promise<void> {
+  return catalogRefresh(mode)
 }
 let lastOriginRefresh = 0
 /** Only once an organizer exists: users who never coordinate conversations pay no transcript indexing. */
@@ -1347,26 +1325,43 @@ function objArg<T>(value: T, message: string): NonNullable<T> {
   return value
 }
 
-ipcMain.handle('boot', async (event): Promise<BootState> => {
+const bootFlow = createBootFlow({
+  updateView: () => updates.view(),
+  bootstrapAccounts: () => Promise.all([accounts.bootstrap(), codexAccounts.bootstrap()]).then(() => undefined),
+  rescan: () => rescan('start'),
+  checkUpdates: () => updates.check(),
+  discoverClaudeVersion: () => claudeVersion(),
+  discoverBinaries: () => Promise.all([claudeBin(), codexBin()]).then(() => undefined),
+  onClaudeVersion: (version) => emit({ type: 'engine', claudeVersion: version }),
+  afterAccounts: () => {
+    quotaResumes.start()
+    orchestration?.resumeQueue()
+    void accounts.refreshAllUsage()
+  },
+  resumeAfterUpdate: () => resumeAfterUpdate(),
+  startLaunchRelaunch: () => launchRelaunch.start(),
+  startRoutines: () => routines.start(),
+  quitting: () => quitting
+})
+
+ipcMain.handle('boot', (event): BootState => {
   assertUiSender(event)
-  await accounts.bootstrap()
-  await codexAccounts.bootstrap()
-  await rescan(true)
-  if(!quitting){quotaResumes.start();orchestration?.resumeQueue();void Promise.race([Promise.all([launchRelaunch.start(),resumeAfterUpdate()]),new Promise(resolve=>setTimeout(resolve,5*60_000))]).then(()=>routines.start())}
-  try { writeFileSync(join(store.dir, 'runtime', 'health.json'), JSON.stringify({pid: process.pid, version: app.getVersion(), uiBootAt: new Date().toISOString()}), {mode: 0o600}) }
+  try { writeJsonAtomic(join(store.dir, 'runtime', 'health.json'), {pid: process.pid, version: app.getVersion(), uiBootAt: new Date().toISOString()}, {mkdir: true}) }
   catch { /* Optional local diagnostics must not prevent the UI from opening. */ }
-  void accounts.refreshAllUsage()
-  const [nativeVersion,nativeBin,openaiBin]=await Promise.all([claudeVersion(),claudeBin(),codexBin()])
-  const updateView=await updates.check()
   if (pendingOpen) {
     const id = pendingOpen
     pendingOpen = null
     setTimeout(() => emit({ type: 'open-session', sessionId: id }), 300)
   }
-  const listed=engines.summaries().map(versionedSummary)
+  const rawListed=engines.summaries()
+  // Only the first window: a later one must not hide a change the others still wait for.
+  lastCatalog??=rawListed
+  const listed=rawListed.map(versionedSummary)
+  const cursor=eventCursor
   windowFeed.booted(event.sender,listed)
+  const {updates:updateView,claudeVersion:nativeVersion}=bootFlow.start()
   return {
-    eventCursor,
+    eventCursor: cursor,
     projects:projects!.list(),
     recovery:recovery!.view(),
     routines:routines.view(),
@@ -1377,8 +1372,8 @@ ipcMain.handle('boot', async (event): Promise<BootState> => {
     prefs: store.state.prefs,
     sessions: listed,
     claudeVersion: nativeVersion,
-    claudeBin: nativeBin,
-    codexBin: openaiBin,
+    claudeBin: null,
+    codexBin: null,
     dataDir: dataDir(),
     newConversationCwd: newConversationCwd(HOME, existsSync, store.state.prefs.lastCwd),
     commonRulesPath: commonRulesPath(),
@@ -1418,7 +1413,6 @@ handle('setup:installEngine',async(engine:EngineKind)=>{if(engine!=='claude' && 
 handle('setup:cancelEngine',(engine:EngineKind)=>{if(engine!=='claude' && engine!=='codex' && engine!=='antigravity')throw Error('Moteur inconnu.');runtimes.cancel(engine)})
 handle('setup:inspect',(id:string)=>onboarding.inspect(id))
 handle('setup:cloud',(id:string)=>onboarding.selectCloud(id))
-handle('setup:cloudCancel',(id:string)=>onboarding.cancelCloud(id))
 handle('setup:complete',(cwd:string,mode?:PermissionMode,accountId?:string)=>{if(accountId!==undefined && typeof accountId!=='string')throw Error('Compte invalide.');onboarding.complete(cwd,mode,accountId);emitPrefs();catalogChanged()})
 ipcMain.handle('recovery:resume',(event,target?:string | string[],interactive=false,allowMissing=false)=>{
   assertUiSender(event)
@@ -1439,7 +1433,7 @@ handle('updates:install',(version?:unknown)=>updates.install(optIdArg(version,'V
 handle('sessions:unread',(id:string,unread:boolean)=>setConversationUnread(id,unread))
 handle('sessions:launchRelaunch',(id:string,enabled:boolean)=>{
   if(typeof id!=='string' || !engines.summary(id) || store.session(id).deleted)throw Error('Conversation introuvable.')
-  setLaunchRelaunch(store,[id],enabled===true)
+  setLaunchRelaunch(store,[id],enabled===true,conversationRank(id) ?? 0)
   catalogChanged()
 })
 handle('routines:action',(id:unknown,action:unknown)=>{
@@ -1506,7 +1500,6 @@ handle('recurrences:cloud', (id: string, refresh: boolean) => recurrences.cloud(
 handle('recurrences:options', (id: string) => recurrences.options(String(id)))
 handle('recurrences:create', (input: import('../shared/routines').RoutineCreateInput) => recurrences.create(input))
 handle('pullRequests:batch', (ids: unknown) => snapshotsById(ids, id => pullRequests!.get(id)))
-handle('githubBridge:state', () => githubBridge!.snapshot())
 // Every other Agent Chat channel refuses to act while the module is off (renderer state can be stale or forged).
 function bridgeHandle(channel:string,fn:(...args:any[])=>unknown):void {
   handle(channel,(...args:any[])=>{
@@ -1558,23 +1551,6 @@ bridgeHandle('githubBridge:askAgent', (instruction: string, files?: GitHubBridge
   if (files !== undefined && (!Array.isArray(files) || files.length > 6)) throw new Error('Pièces jointes invalides.')
   if (!instruction.trim() && (!files || !files.length)) throw new Error('Consigne vide.')
   return githubBridge!.askRoomAgent(instruction, rendererBridgeFiles(files), optStrArg(attentionId, 40, 'Élément invalide.'))
-})
-bridgeHandle('githubBridge:setDefaultRepo', (repo: string) => {
-  if (typeof repo !== 'string' || repo.length > 200) throw new Error('Dépôt GitHub invalide.')
-  return githubBridge!.setDefaultRepo(repo)
-})
-bridgeHandle('githubBridge:listThreads', (repo?: unknown) => githubBridge!.listThreads(optStrArg(repo, 200, 'Dépôt GitHub invalide.')))
-bridgeHandle('githubBridge:acceptIncoming', (input: GitHubBridgeAcceptInput) => {
-  if (!input || typeof input !== 'object' || typeof input.url !== 'string' || (input.mode !== 'new' && input.mode !== 'current')) throw new Error('Paramètres invalides.')
-  return githubBridge!.acceptIncoming(input)
-})
-bridgeHandle('githubBridge:openThread', (input: GitHubBridgeOpenThreadInput) => {
-  if (!input || typeof input !== 'object' || typeof input.repo !== 'string' || typeof input.title !== 'string' || typeof input.sessionId !== 'string') throw new Error('Paramètres du nouveau fil invalides.')
-  return githubBridge!.openThread(input)
-})
-bridgeHandle('githubBridge:create', (input: GitHubBridgeCreateInput) => {
-  if (!input || typeof input !== 'object' || typeof input.url !== 'string' || typeof input.sessionId !== 'string') throw new Error('Paramètres du bridge GitHub invalides.')
-  return githubBridge!.create(input)
 })
 bridgeHandle('githubBridge:update', (id: unknown, patch: GitHubBridgeUpdateInput) => {
   return githubBridge!.update(idArg(id, 'Bridge GitHub invalide.', 64), objArg(patch, 'Bridge GitHub invalide.'))
@@ -1706,6 +1682,7 @@ function composerMessageId(id: unknown): string | undefined {
   return id
 }
 handle('start', async (input: NewSessionInput, text: string, images: ImageAttachment[],files:MessageFile[]=[],messageId?:string) => {
+  await bootFlow.accountsReady()
   if (!input || typeof input.cwd !== 'string' || typeof input.accountId !== 'string') throw new Error('Paramètres invalides')
     const clean = sanitizePatch({ categoryOverride: input.categoryOverride, accountRouting: input.accountRouting, model: input.model, effort: input.effort, permissionMode: input.permissionMode, fastMode:input.fastMode })
   const id = typeof input.id === 'string' ? input.id : randomUUID()
@@ -1737,6 +1714,7 @@ handle('apexChat', (target: unknown, preferredAccountId?: string) => {
 })
 // This window's messages are the user's own, spoken ones too; only a real click or key counts as `interactive`.
 handle('send', async (id: string, text: string, images: ImageAttachment[],files:MessageFile[]=[],interactive=false,messageId?:string) => {
+  await bootFlow.accountsReady()
   await alerts.during(id, () => engines.send(id, text, validateImages(images),files,undefined,false,interactive===true || 'phone',composerMessageId(messageId)))
   recovery?.markManualContinuation(id)
 })
@@ -1751,7 +1729,7 @@ handle('attachments:preview',async(id:string)=>{
 handle('interrupt', (id: string, scope?: InterruptScope) => { alerts.cancel(id); return engines.interrupt(id, scope === 'local' ? 'local' : 'foreground') })
 handle('pendingRequests', (id: unknown) => engines.pendingRequests(idArg(id, 'Conversation invalide.')))
 handle('respond', (id: string, requestId: string, decision: PermissionDecision) => { engines.respond(id, requestId, decision); alerts.asked(id) })
-handle('update', async (id: string, patch: SessionPatch) => { await engines.update(id, sanitizePatch(patch), false, undefined, true); void flushHeldMail(id).catch(() => undefined) })
+handle('update', async (id: string, patch: SessionPatch) => { await engines.update(id, sanitizePatch(patch), false, undefined, true); void heldMail.flush(id).catch(() => undefined) })
 handle('continueOn', (id: string, accountId: string) => alerts.during(id, () => engines.continueOn(id, accountId)))
 // Validated before the optional chain, which would otherwise skip evaluating the argument.
 handle('limit:cancel', (id: unknown) => { const checked = idArg(id, 'Conversation invalide.'); limitManager?.cancel(checked) })
@@ -2015,6 +1993,8 @@ const coreExtensions = registerCoreExtensions({
   getRemoteStatus: () => ({ enabled: remote?.view().enabled === true, paired: (remote?.view().devices.length ?? 0) > 0 }), getAgentChatPeopleCount: () => (githubBridge?.snapshot().room ? 1 : 0),
   emitModuleEvent: (moduleId, payload) => { for (const w of windows) if (!w.isDestroyed()) w.webContents.send('mod:event', moduleId, payload) }
 })
+setEngineEnv(() => engineTelemetryEnv(coreExtensions.telemetry.getState().prefs))
+codexAccounts.silenceTelemetry = () => coreExtensions.telemetry.getState().prefs.silenceEngineTelemetry
 
 handle('appearance:set', (value: unknown): boolean => {
   if (!isAppearance(value)) throw new Error('Apparence invalide.')
@@ -2198,7 +2178,6 @@ handle('vault:copy', async (id: string, field: 'username' | 'password' | 'totp' 
   copyVaultSecret(value, 45_000)
   return { copied: true, autoClearSeconds: 45 }
 })
-handle('vault:totp', (id: string) => passwordVault.currentTotp(id))
 handle('vault:importCsv', async () => {
   if (!win) return null
   const picked = await dialog.showOpenDialog(win, {
@@ -2258,12 +2237,15 @@ function refreshDueUsage(): Promise<void> {
   return accounts.refreshAllUsage(false, account => usagePace.due(account, { working: working.has(account.id), cheap: sessions.canReadUsage(account.id) }))
 }
 
+/** Something leaves by itself when the quota reopens: gauges must stay fresh even with every window hidden. */
+const quotaAwaited = (): boolean => !!limitManager?.hasPaused() || heldMail.ids().some(id => engines.quotaHeld(id)) || !!orchestration?.awaitsQuota()
+
 /** Gauges: every 5 minutes, every 45s for active accounts, and right after any limit window reopens (see usagePace.ts). */
 function scheduleUsage(): void {
   const hasLoggedInAccount = (): boolean => accounts.list().some((a) => a.loggedIn)
   setInterval(() => {
     if (!hasLoggedInAccount()) return
-    if (limitManager?.hasPaused()) void accounts.refreshAllUsage()
+    if (quotaAwaited()) void accounts.refreshAllUsage()
     else if (hasVisibleUi()) void refreshDueUsage()
   }, 5 * 60 * 1000)
   // Keep reserve gauges fresh while long turns run, even when Apex is in the background.
@@ -2277,7 +2259,7 @@ function scheduleUsage(): void {
   }, 45 * 1000)
   setInterval(() => {
     if (!hasLoggedInAccount()) return
-    if (!hasVisibleUi() && !limitManager?.hasPaused()) return
+    if (!hasVisibleUi() && !quotaAwaited()) return
     for (const a of accounts.list()) if (a.loggedIn && usagePace.resetDue(a)) void accounts.refreshUsage(a.id).catch(() => undefined)
   }, 30 * 1000)
 }
@@ -2340,7 +2322,7 @@ app.whenReady().then(() => {
   }
   setTimeout(checkEngines,2*60*1000)
   setInterval(checkEngines,6*60*60*1000)
-  setInterval(() => { if (hasVisibleUi()) void rescan() }, 45 * 1000)
+  setInterval(() => { if (hasVisibleUi() || remote?.hasActiveStreams()) void rescan() }, 45 * 1000)
   void remote?.start()
   app.on('activate', () => {
     if (!win) createWindow()
@@ -2407,6 +2389,7 @@ function shutDown(): void {
     browserMcp.close()
     store.close()
     catalog.flushIndex()
+    origins?.flush()
     try {await updates.launchHelper(join(process.resourcesPath,'apply-update.sh'))}
     catch {
       // Not a blocking error box: Apex must still exit. Shown for up to two minutes, then quit anyway.

@@ -69,14 +69,17 @@ clock changes on either side.
 - **Bind:** the Mac's own Tailscale IPv4, port 47390. Never `0.0.0.0`, `::`, loopback or LAN; never
   Tailscale Serve or Funnel. Binding limits the destination only; it does not prove Tailscale ingress.
 - **Tailscale health monitor** (only while remote access is on): `tailscale status --json
-  --peers=false` every 3 s, each call with a 2 s deadline (v3.2: tighter than 5 s, so an unhealthy
-  state is acted on within 5 s including the call). Healthy = backend running, same tailnet and same own node as when access
-  was enabled. Unhealthy or unreadable: refuse new connections and close existing remote connections
-  within 5 s; caches are invalidated. A changed own address is rebound, keeping the TLS identity.
+  --peers=false` every 3 s (single-flight), each call with a 4 s deadline. Healthy = backend
+  running, same tailnet and same own node as when access was enabled. A real answer saying not
+  running or another identity/tailnet fails closed at once (refuses new connections, closes
+  existing remote connections and invalidates caches). One failed or timed-out CLI call while
+  healthy is tolerated for one extra poll so transient load does not drop sessions (about 13 s if
+  the CLI hangs continuously); a second consecutive failure fails closed at once. A changed own
+  address is rebound, keeping the TLS identity.
 - **Per-connection check before TLS** (raw TCP accept, socket paused, then handed to TLS):
-  `tailscale whois --json <ip>`, deadline 2 s, cached 30 s per address and only while healthy;
+  `tailscale whois --json <ip>`, deadline 4 s, cached 30 s per address and only while healthy;
   failures are never cached. (v3.2) The frontend asks the core through the link (`admit` message,
-  2.5 s overall including the channel) and the core runs `whois` and decides: identity and
+  4.2 s overall including the channel) and the core runs `whois` and decides: identity and
   admission stay in the main process, and any error, timeout or malformed answer refuses the
   connection. Only the IP is queried; the answer is bound to the node by requiring that IP among the
   node's own addresses.
@@ -88,13 +91,13 @@ clock changes on either side.
   Mac on 47390 (grants are additive: a broad allow-all rule must be removed for it to matter).
 - **Limits:** (v3.3) socket inactivity 200 s while a request is answered (dictation on a busy Mac),
   `handshakeTimeout` 10 s, `headersTimeout` 10 s, `requestTimeout` 60 s,
-  `maxHeaderSize` 8 KiB, `keepAliveTimeout` 5 s, `connectionsCheckingInterval` 1 s,
-  `maxConnections` 16, at most 4 concurrent requests per device. (v3.2) The HTTPS server never
-  listens itself (sockets reach it after admission), so Node does not apply its own header and
-  request deadlines: the frontend enforces them. Headers must arrive within 10 s of the connection
-  and of the end of each response (keep-alive requests included); bodies within the request
-  deadline. Request budgets (per node, large bodies, queued bytes) are reserved before admission is
-  awaited and released when the request ends. Request bodies use identity
+  `maxHeaderSize` 8 KiB, `keepAliveTimeout` 65 s (idle sockets of admitted phones only),
+  `connectionsCheckingInterval` 1 s, `maxConnections` 16, at most 8 concurrent requests per device.
+  (v3.2) The HTTPS server never listens itself (sockets reach it after admission), so Node does not
+  apply its own header and request deadlines: the frontend enforces them. Headers must arrive within
+  10 s of the connection and of the first incoming byte of each kept-alive request; bodies within
+  the request deadline. Request budgets (per node, large bodies, queued bytes) are reserved before
+  admission is awaited and released when the request ends. Request bodies use identity
   encoding only (gzip applies to responses only). Body limits by route: pairing 4 KiB, diagnostics
   200 KiB, dictation 25 MiB, `start`/`send` with images 28 MiB, `start`/`send` text only 1 MiB,
   everything else 64 KiB.
@@ -104,9 +107,8 @@ clock changes on either side.
   reservation of the nonce. At most 2 large-body admissions at once and 64 MiB of queued request
   bytes in total; beyond that, `503`. The core then verifies the actual body digest.
 - **Output:** per-stream queues bounded in bytes; drafts are coalesced and may be dropped (the next
-  one supersedes them). (v3.2) A stream whose queued output exceeds 2 MiB is closed at once (stricter
-  than "over budget for 10 s"); the app reconnects and resyncs. Lines on the internal channel are not
-  acknowledged.
+  one supersedes them). A stream whose queued output exceeds 4 MiB is closed at once; the app
+  reconnects and resyncs. Lines on the internal channel are not acknowledged.
 - **Local processes and browsers** can reach the socket address: the protection is authentication.
   No cookies, no Basic auth, no CORS headers, no state-changing GET; requests with `Origin` or
   `Sec-Fetch-*` are refused; exactly one `Host`, equal to `<magicdns>:47390`.
@@ -276,8 +278,10 @@ Logs never contain bodies, signatures, nonces, keys or pairing secrets.
   ID), needs no existing lease and returns a fresh `leaseId`, replacing any previous one. The app
   opens it when the user unlocks the app with Face ID (one Face ID for both).
 - **Lease-gated** (body carries `leaseId`): `start`, `send`, `continueOn`, `update` (every change;
-  a mode raise also needs `K_sens`), `delete` (v3.12), every `respond` with `allow` (approvals,
-  plan approvals, answers to questions), and every `respond` `deny` that carries a message.
+  a mode raise also needs `K_sens`), `delete` (also needs `K_sens`), `fundingDecision` (`allow` also
+  needs `K_sens`), `agentChat` (`clearAttention`; `askAgent` and `reply` also need `K_sens`), every
+  `respond` with `allow` (approvals, plan approvals, answers to questions), and every `respond`
+  `deny` that carries a message.
 - **Accepted without a lease** (`K_use` only): `hello` (unauthenticated), `bootstrap`, `events`,
   `conv`, `item`, `request`, `dirs`, `setActive`, `interrupt`, a `deny` without message (Claude
   receives the Mac's fixed refusal text, Codex a `decline`), `refresh`, `accounts:refreshUsage`,
@@ -320,16 +324,23 @@ enters the window table.
 the core from its own approval records and engine state, never from a client field, whatever the
 connector-guard preference says:
 
-- allowing any Claude `mcp__` approval except a read-only list kept next to `src/shared/guard.ts`
-  (at least every `isGuardedTool` name is sensitive);
-- allowing `ExitPlanMode`;
-- allowing any Codex file approval (v1; may be relaxed later only for changes proven inside the
-  conversation folder);
+- allowing any tool approval except the explicit lease-only allowlist (`AskUserQuestion`, `Read`,
+  `Glob`, `Grep`, `LS`, `NotebookRead`, `WebSearch`, `WebFetch`, `TodoWrite`), which neither runs
+  commands nor writes files;
+- allowing any Antigravity approval (ACP describes diverse actions through one tool name; only
+  single `allow_once` grants may be allowed remotely, others are Mac-only);
+- allowing any Claude `mcp__` approval except a read-only list (`READ_ONLY_MCP`, empty in v1;
+  at least every `isGuardedTool` name is sensitive);
+- allowing any Codex `CodexPatch` file approval (Mac-only: remote `allow` is refused);
 - any change to a less restrictive **effective** mode, through `update` or a provider change
   (order `plan`, `default`, `acceptEdits`, `auto`, `bypassPermissions`; Codex `auto` counts as
   `default`, matching the engine's shared normalization, so a Codex `auto` conversation moving to
   Codex `acceptEdits` or Claude `auto` is a raise);
-- `start` with an effective mode less restrictive than the Mac's default mode;
+- `start` in `bypassPermissions` mode or with an effective mode less restrictive than the Mac's
+  default mode;
+- `delete` (removing a conversation);
+- `agentChat` actions `askAgent` (waking the router) and `reply` (posting externally);
+- `fundingDecision` with `behavior: 'allow'` (test-wallet funding approval, digest-bound);
 - opening a lease.
 
 **Connector guard.** Remote access can be enabled only while `prefs.guardConnectors` is on; turning
@@ -388,7 +399,8 @@ Common rules:
 | `setActive` | `conversationId or null, foreground, leaseId?`; presence, lease heartbeat and release only. |
 | `organize` | (v3.11) `operationId, issuedEpoch, conversationId, action` and exactly the action's fields: `read` and `unread` (none), `folder` (`folder`: a built-in category or an existing Mac custom folder, by membership), `move` (`targetId`: another catalog conversation, `placement`: `before` or `after`), `group` (`organizerId`: another catalog conversation, or `null` to leave the group); (v3.12) `pin`, `unpin`, `archive`, `unarchive`, `autoFolder` (none), and `rename` (`title`: 1 to 200 characters, no control or bidi characters). Apex applies its own sidebar functions (`setConversationUnread`, folder placement, `moveConversationOrder`, `Coordination.place`, session metadata patch), which refuse a move outside one folder or group, a cycle or a deleted conversation; any refusal is reported as `organize_refused`, without detail. Serialized per conversation, idempotent by operation id; no lease, no Face ID. Grouping gives an organizer conversation no more than Apex agents' own `group_conversations` tool already can. |
 | `folders` | (v3.12) `operationId, issuedEpoch, action` and exactly the action's fields: `create` (`name`: 1 to 64 characters via `conversationFolderName`), `rename` (`folderId`: existing Mac custom folder by membership, `name`), `remove` (`folderId`: existing Mac custom folder by membership), `resetOrder` (`folderId`: built-in or existing custom folder by membership, `archived`: boolean). Sidebar folder metadata only (max 50 custom folders, unique names); never touches files on disk and never deletes or stops conversations (`remove` restores affected conversations to automatic categorization). Serialized on one folder queue, idempotent by operation id; no lease, no Face ID. Errors return fixed codes (`folder_name`, `folder_exists`, `folder_limit`, `not_found`, `folder_refused`). |
-| `delete` | (v3.12) `operationId, issuedEpoch, leaseId, conversationId`; lease-gated, serialized per conversation, idempotent by operation id; refuses while an engine switch is in progress (`switching`). Runs Apex's `engines.remove(id)` (stops local work and removes Apex history and inbox for that conversation) after explicit confirmation on the phone. |
+| `delete` | (v3.12) `operationId, issuedEpoch, leaseId, conversationId`; lease + fresh Face ID (`K_sens`), serialized per conversation, idempotent by operation id; refuses while an engine switch is in progress (`switching`). Runs Apex's `engines.remove(id)` (stops local work and removes Apex history and inbox for that conversation) after explicit confirmation on the phone. |
+| `fundingDecision` | `operationId, issuedEpoch, leaseId, conversationId, approvalId, digest, behavior` (`allow` or `deny`); when the test-wallet module is enabled (`capabilities.fundingApprovals`), decides a pending funding request bound to the SHA-256 digest of its displayed JSON. `allow` requires a fresh Face ID (`K_sens`), and the granted authorization stays valid only while the device's lease and remote access stay active. |
 | `refresh` | At most once per 30 s per device, merged with a scan in progress. |
 | `accounts:refreshUsage` | At most once per 60 s per device. |
 
@@ -434,12 +446,14 @@ Other routes:
   `projects` are `{id, name, folder?}`, never the shared notes or memories; a `projects` event carries
   the same projection) (v3.2: `wallet`
   is `{address}` of the local test wallet, an EVM address checked against `^0x[0-9a-fA-F]{40}$`, or
-  null; never a key, a balance or a funding control), each projected
+  null; never a key or a balance), plus `agentChat` when enabled and `capabilities`, each projected
   (section 9).
+- `GET /v1/funding/<id>`: when the test-wallet module is enabled, returns pending funding approvals
+  for conversation `<id>` as `{approvals: [{digest, display}]}` (no lease; read-only list).
 - `GET /v1/events`: section 7.
-- `GET /v1/conv/<id>?cursor=<Mac-issued>&limit=<1..100>`: pages and full-item reads share one budget
-  of 2 per second per device; pages cached per cursor; concurrent loads of one conversation
-  coalesced.
+- `GET /v1/conv/<id>?cursor=<Mac-issued>&limit=<1..100>`: pages, full-item reads and text searches
+  share one budget (burst 12, refill 4 per second per device); pages cached per cursor; concurrent
+  loads of one conversation coalesced.
 - (v3.3) Pages (`GET /v1/conv/<id>`, first or by cursor) start at the user message that opens their
   turn, reaching back at most 340 items beyond `limit`: an answer never arrives without its question.
 - (v3.3) `GET /v1/conv/<id>/image/<sha256>` (no query, no lease, own budget of 8 then 2 per second):
@@ -497,8 +511,9 @@ Other routes:
 - `POST /v1/diag`: at most 200 KiB, 400 lines of 500 characters, control characters removed.
 
 Never reachable remotely: account management, preferences, fork, recurrences, folder dialog, Finder,
-opening URLs, clipboard, wallet, windows, integrated browser, and any IPC handler added later unless
-this section lists it.
+opening URLs, clipboard, wallet keys/balances/unapproved transfers (only explicit digest-bound
+funding approval decisions when the test-wallet module is enabled), windows, integrated browser, and
+any IPC handler added later unless this section lists it.
 
 ## 9. Data minimization
 
@@ -604,10 +619,12 @@ assert the input objects are unchanged.
   locked. No automatic key wipe or authentication fallback is introduced for an unavailable key.
 - `ThisDeviceOnly` means the item never migrates to another device; backups are handled by the
   exclusion flags above.
-- No web view, no URL scheme, no universal link, no share extension in v1, no third-party dependency.
-  Copy to clipboard is local only; (v3.2) system text selection is not offered (it would bypass the
-  local-only pasteboard). Links in model output open only as `https`. System logs mark dynamic
-  values private.
+- No URL scheme, no universal link, no share extension in v1, no third-party dependency. Interactive
+  rich views (`apex-view`) render in a sandboxed `WKWebView` with no origin, network, storage or
+  navigation (external links require explicit confirmation and open in Safari). Copy to clipboard is
+  local only; (v3.2) system text selection is not offered on conversation content (it would bypass
+  the local-only pasteboard), except on test-wallet funding addresses so they can be verified. Links
+  in model output and rich views open only as `https`. System logs mark dynamic values private.
 - Mode labels are per provider (Codex `auto` is not a classifier).
 
 ## 11. Push notifications
@@ -654,7 +671,7 @@ assert the input objects are unchanged.
 
 - A compromised Mac or a compromised iOS (jailbreak).
 - During an open command lease, a person holding the unlocked phone with Apex in the foreground can
-  run commands on the Mac. (v3.3) Also within 5 minutes of leaving the app, if Apex stayed suspended
+  run commands on the Mac. (v3.4) Also within 15 minutes of leaving the app, if Apex stayed suspended
   while the iPhone locked and was unlocked again (a suspended app is not told about the lock; the
   iPhone's own unlock is then the gate). A cold launch always asks Face ID.
 - Sensitive-request Face ID protects explicit approvals; it does not constrain equivalent actions an
@@ -675,8 +692,9 @@ physical-device list.
 
 Transport and network:
 1. Connection from a non-allowed node, a tagged node, the Mac itself, a routed address, an unpaired
-   node outside a pairing session: closed before TLS. Tailscale unhealthy: existing connections
-   closed within 5 s.
+   node outside a pairing session: closed before TLS. Tailscale unhealthy: a "not running" or
+   changed-identity answer closes existing connections at once; two consecutive failed or timed-out
+   CLI calls do the same.
 2. Wrong or duplicate `Host`; `Origin` or `Sec-Fetch-*` present: refused.
 3. TLS 1.2 client: refused. App pinned to another key: refused by the app.
 4. Slow headers, slow body, oversized headers or body, compressed body, a third concurrent large
@@ -699,14 +717,16 @@ Requests:
     key reused after an app-server restart), `updatedInput` attempt, answers with extra keys,
     `remember` present, sensitive allow without `X-Apex-Sig-Sens` or signed by `K_use`: refused.
 13. Lease: lease-gated request (including `update`) without lease, with a stale `leaseId`, after 1
-    hour idle, after 12 hours, 6 minutes after the last lease heartbeat, after a release, after epoch
-    rotation: refused; a deny without message works without lease; a deny with message does not; a
-    delayed release naming a superseded lease leaves the current lease open; a heartbeat without
-    `leaseId` does not renew a lease; a repeated operation whose lease has since expired returns its
-    stored result without dispatching.
-14. Mode raise (including Codex `auto` to Claude `auto`), `ExitPlanMode` allow, any Codex file
-    approval, provider change without `confirmHandover`: refused without the required signature or
-    field.
+    hour idle, after 12 hours, 16 minutes after the last lease heartbeat, after a release, after
+    epoch rotation: refused; a deny without message works without lease; a deny with message does
+    not; a delayed release naming a superseded lease leaves the current lease open; a heartbeat
+    without `leaseId` does not renew a lease; a repeated operation whose lease has since expired
+    returns its stored result without dispatching.
+14. Mode raise (including Codex `auto` to Claude `auto`), `start` in bypass mode, `delete`,
+    `agentChat` `askAgent`/`reply`, `fundingDecision` allow, any tool outside the lease-only
+    allowlist (including `ExitPlanMode`, shell/write tools, `Monitor` and unknown names), any
+    Antigravity or `CodexPatch` file approval, provider change without `confirmHandover`: refused
+    without the required signature or field.
 15. Guard off: remote access cannot be enabled; a conversation whose process lacks guard rules
     refuses remote `send`, `continueOn` and `respond`.
 15b. Approvals: first page carries pending approvals and limit; an expired record of a still-pending

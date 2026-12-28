@@ -1,4 +1,4 @@
-import {mkdtempSync,mkdirSync,realpathSync,rmSync,writeFileSync,readFileSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,realpathSync,rmSync,symlinkSync,writeFileSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {afterEach,expect,it,vi} from 'vitest'
@@ -108,4 +108,12 @@ it('skips OS polling completely when idle with 0 known servers and 0 referenced 
   const result=await t.service.get('a')
   expect(result).toMatchObject({servers:[],unavailable:false})
   expect(t.readSystem).not.toHaveBeenCalled()
+})
+it('writes observations atomically without following a planted .tmp symlink',async()=>{
+  const t=setup(),canary=join(t.dir,'canary.txt')
+  writeFileSync(canary,'untouched')
+  symlinkSync(canary,join(t.dir,'local-server-observations.v1.json.tmp'))
+  await t.service.get('a')
+  expect(readFileSync(canary,'utf8')).toBe('untouched')
+  expect((await new LocalServers(t.deps).get('a')).servers).toHaveLength(1)
 })

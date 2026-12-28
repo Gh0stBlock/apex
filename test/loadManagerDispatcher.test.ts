@@ -265,3 +265,25 @@ it('the command that ran alone is counted, an old note about another program is 
   processes.get(100)!.started=at(60_000);note(100)
   expect((await start()).view().jobs).toEqual([])
 })
+
+it('does not broadcast a new view when only the measurement timestamp changes',async()=>{
+  let busy:number|null=null
+  const {views}=await start({tick:50,readings:list({cores:()=>busy===null?null:{busy}})},state({active:0}))
+  // Cold state: wait for initial memory/disk publication, then stay quiet across clock ticks.
+  await until(()=>views.at(-1)?.mac.memory==='normal' && views.at(-1)?.mac.freeDiskBytes!==null)
+  const coldViews=views.length
+  for(let i=0;i<3;i++){clock+=6000;await pause(70)}
+  expect(views).toHaveLength(coldViews)
+  // First measurement broadcasts once.
+  busy=1.5;clock+=6000
+  await until(()=>views.at(-1)?.mac.busy===1.5)
+  const afterFirst=views.length
+  // Subsequent ticks with the same load only move measuredAt: no broadcast.
+  for(let i=0;i<5;i++){clock+=6000;await pause(70)}
+  expect(views).toHaveLength(afterFirst)
+  // A real load change broadcasts again with the fresh timestamp.
+  busy=2.5;clock+=6000
+  await until(()=>views.at(-1)?.mac.busy===2.5)
+  expect(views).toHaveLength(afterFirst+1)
+  expect(views.at(-1)?.mac.measuredAt).toBe(clock)
+})

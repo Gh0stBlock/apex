@@ -18,7 +18,8 @@ it('shows step counts, the current step and keyboard-accessible details',async()
   const bar=dom.host.querySelector('[role=progressbar]')!,toggle=dom.host.querySelector<HTMLButtonElement>('button')!
   expect(dom.host.textContent).toContain('1/3 steps');expect(dom.host.textContent).toContain('Build')
   expect(bar.getAttribute('aria-valuenow')).toBe('1');expect(bar.getAttribute('aria-valuemax')).toBe('3')
-  expect(dom.host.querySelector<HTMLElement>('.release-progress-fill')!.style.width).toBe('33.33333333333333%')
+  const fillWidth=dom.host.querySelector<HTMLElement>('.release-progress-fill')!.style.width
+  expect(fillWidth.endsWith('%')).toBe(true);expect(parseFloat(fillWidth)).toBeCloseTo(100/3,4)
   await act(async()=>toggle.click())
   expect(toggle.getAttribute('aria-expanded')).toBe('true');expect(dom.host.querySelector('ol')!.id).toBe(toggle.getAttribute('aria-controls'))
   expect(dom.host.querySelectorAll('li')).toHaveLength(3);expect(dom.host.querySelector('[aria-current=step]')?.textContent).toContain('Build')

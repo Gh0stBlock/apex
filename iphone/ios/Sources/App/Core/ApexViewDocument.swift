@@ -80,18 +80,29 @@ Chart.register({id:"apexPalette",beforeUpdate:function(c){c.data.datasets.forEac
         return "<!doctype html><html><head>" + head + "</head>" + source
     }
 
-    /// The URL a view asked to open, if Apex may offer it: http(s) with a host, at most 2048 characters.
+    /// Injected at document start into every frame (including about:blank/srcdoc iframes) so no child frame
+    /// can recover WebRTC or network constructors via a fresh window object.
+    static let frameHardeningScript = #"""
+(function(){
+["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","RTCIceCandidate","RTCSessionDescription","WebSocket","EventSource","XMLHttpRequest","fetch"].forEach(function(n){try{Object.defineProperty(window,n,{value:undefined,writable:false,configurable:false})}catch(e){}});
+try{if(window.navigator)Object.defineProperty(window.navigator,"sendBeacon",{value:undefined,writable:false,configurable:false})}catch(e){}
+})();
+"""#
+
+    /// The URL a view asked to open, if Apex may offer it: https with a host, at most 2048 characters.
     /// The view never opens it itself; the user taps Apex's button under the view.
     static func linkTarget(_ text: String) -> URL? {
         guard text.utf16.count <= 2048, let url = URL(string: text), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty else { return nil }
+              scheme == "https", let host = url.host, !host.isEmpty else { return nil }
         return url
     }
 
-    /// "host/path" for the open button, the path shortened so the button stays on one line.
+    /// "host/path" for the open button, the path shortened so the button stays on one line, with "?…" when a query exists.
     static func linkLabel(_ url: URL) -> String {
         let host = url.host ?? ""
         let path = url.path == "/" ? "" : url.path
-        return host + (path.count > 28 ? String(path.prefix(27)) + "…" : path)
+        let shortPath = path.count > 28 ? String(path.prefix(27)) + "…" : path
+        let queryMark = url.query != nil ? "?…" : ""
+        return host + shortPath + queryMark
     }
 }

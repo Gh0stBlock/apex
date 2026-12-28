@@ -1,11 +1,51 @@
 import { randomUUID } from 'node:crypto'
 import { RESUME_INTERRUPTED_PROMPT } from '../shared/recovery'
-import { isFullQuotaActive, providerReserveStatus, supportsAutoRouting, type AutoRoutedProvider, type ProviderReserveStatus } from '../shared/quota'
+import { conversationBusy } from '../shared/orchestration'
+import { isFullQuotaActive, providerReserveStatus, quotaResetPassed, supportsAutoRouting, type AutoRoutedProvider, type ProviderReserveStatus } from '../shared/quota'
 import { providerOf, type LimitInfo, type RelaisEvent, type SessionSummary } from '../shared/types'
+import { parseUserMessage } from '../shared/userMessage'
 import type { ConversationNotificationKind } from './notificationText'
 import type { Store } from './store'
 
 type LimitPauseReason = 'reserve' | 'limit'
+
+/**
+ * What becomes of a send that could only wait for quota. `typed`: the user's prompt, kept in order. `held`: what this
+ * manager sends itself, put back first; `next`: the ones after it, kept in order. `continuation`: a resume of interrupted
+ * work, covered by any wait already there. `automatic`: refused before anything changes; whoever sends it keeps it and
+ * tries again.
+ */
+export type Parking = 'typed' | 'held' | 'next' | 'continuation' | 'automatic'
+
+/** An automatic prompt was refused because its conversation waits for quota. It never reached an engine. */
+export class QuotaHeldError extends Error {
+  constructor() { super('Quota en réserve : la conversation attend la réouverture des crédits.') }
+}
+
+/**
+ * What waited is leaving. What is typed meanwhile leaves after it, once `over`. A Stop sets `cancelled`: what has not left
+ * by then never does.
+ */
+export interface LimitRelease { cancelled: boolean; over: Promise<void> }
+/**
+ * A wait taken out by a prompt about to leave: `prompts` go first, `done` says whether they left, or which did not
+ * (`parked`: the quota closed again, they wait behind the one it stopped), and `end` that the prompt itself left or failed.
+ */
+export interface LimitClaim { prompts: string[]; release: LimitRelease; done: (sent: boolean | 'parked', left?: string[]) => void; end: () => void }
+
+const typed = (text: string): boolean => ['plain', 'long'].includes(parseUserMessage(text).kind)
+const waitingParts = (row: Pick<LimitPause, 'pendingPrompt' | 'pendingParts'> | undefined): string[] => row?.pendingParts ?? (row?.pendingPrompt ? [row.pendingPrompt] : [])
+/** What the user typed waits as one message. A message Apex wrote stays on its own: the thread knows it by its exact text. */
+function inOrder(prompts: (string | undefined)[]): Pick<LimitPause, 'pendingPrompt' | 'pendingParts'> {
+  const parts: string[] = []
+  for (const prompt of prompts) {
+    if (!prompt) continue
+    const last = parts.at(-1)
+    if (last !== undefined && typed(last) && typed(prompt)) parts[parts.length - 1] = `${last}\n\n${prompt}`
+    else parts.push(prompt)
+  }
+  return { pendingPrompt: parts.join('\n\n') || undefined, pendingParts: parts.length > 1 ? parts : undefined }
+}
 
 export interface ReservePauseInput {
   id: string
@@ -21,9 +61,13 @@ export interface ReservePauseInput {
   /** Accounts that returned a live rate limit before their cached usage refreshed. */
   failedAccounts?: string[]
   dueAt: number | null
+  /** Absent: `held`. */
+  parking?: Parking
 }
 
-export interface LimitPause extends ReservePauseInput {
+export interface LimitPause extends Omit<ReservePauseInput, 'parking'> {
+  /** The messages `pendingPrompt` is made of, when they leave one by one. */
+  pendingParts?: string[]
   pausedAt: number
   nextCheckAt: number
   attempts: number
@@ -36,7 +80,7 @@ interface Deps {
   pending: (id: string) => boolean
   refresh: (accountId: string) => Promise<void>
   switchAccount: (id: string, accountId: string, routing: 'auto' | 'manual') => Promise<void>
-  resumeSend: (id: string, text: string, valid: () => boolean) => Promise<void>
+  resumeSend: (id: string, text: string, valid: () => boolean, parking: Parking) => Promise<unknown>
   emit: (event: RelaisEvent) => void
   changed: () => void
   notify?: (id: string, title: string, body: string, kind: ConversationNotificationKind) => void
@@ -49,9 +93,6 @@ const DEFAULT_RESET_BUFFER_MS = 5_000
 const DEFAULT_RETRY_DELAYS_MS = [15_000, 30_000, 60_000, 120_000, 300_000] as const
 const UNKNOWN_RESET_POLL_MS = 60_000
 const STALE_REFRESH_MS = 20_000
-
-const isBusy = (s: SessionSummary): boolean =>
-  s.status === 'running' || s.status === 'starting' || s.status === 'waiting' || !!s.background?.count || !!s.pendingMessages?.queued
 
 const canWakeStatus = (
   status: ProviderReserveStatus,
@@ -106,7 +147,9 @@ export function savedLimitPauses(input: unknown): Record<string, LimitPause> {
       ...(typeof r.windowLabel === 'string' ? { windowLabel: r.windowLabel.slice(0, 80) } : {}),
       ...(typeof r.usedPercent === 'number' && Number.isFinite(r.usedPercent) ? { usedPercent: r.usedPercent } : {}),
       ...(typeof r.limitPercent === 'number' && Number.isFinite(r.limitPercent) ? { limitPercent: r.limitPercent } : {}),
-      ...(typeof r.pendingPrompt === 'string' && r.pendingPrompt.length <= 64_000 ? { pendingPrompt: r.pendingPrompt } : {}),
+      ...(typeof r.pendingPrompt === 'string' ? { pendingPrompt: r.pendingPrompt } : {}),
+      // An earlier version only rewrites `pendingPrompt`: parts that no longer match it are void.
+      ...(Array.isArray(r.pendingParts) && r.pendingParts.every(part => typeof part === 'string' && part) && r.pendingParts.join('\n\n') === r.pendingPrompt ? { pendingParts: r.pendingParts } : {}),
       ...(Array.isArray(r.failedAccounts) ? { failedAccounts: r.failedAccounts.filter((v): v is string => typeof v === 'string' && v.length > 0 && v.length <= 256).slice(0, 32) } : {}),
       pausedAt: r.pausedAt as number,
       dueAt: r.dueAt as number | null,
@@ -128,6 +171,7 @@ export class LimitManager {
   private running = false
   private stopped = true
   private pendingCheck = false
+  private releases = new Map<string, LimitRelease & { users: number; finish: () => void }>()
 
   constructor(private deps: Deps) {}
 
@@ -193,7 +237,63 @@ export class LimitManager {
     }
   }
 
+  /** The conversation waits for quota, or is being resumed after it. */
+  holds(id: string): boolean { return !!this.records[id] || this.releases.has(id) }
+  releasing(id: string): LimitRelease | undefined { return this.releases.get(id) }
+  private release(id: string): { release: LimitRelease; end: () => void } {
+    let release = this.releases.get(id)
+    if (!release) {
+      let finish!: () => void
+      const over = new Promise<void>(resolve => { finish = resolve })
+      this.releases.set(id, release = { cancelled: false, over, users: 0, finish })
+    }
+    const open = release
+    open.users++
+    return { release: open, end: () => { if (--open.users) return; this.releases.delete(id); open.finish() } }
+  }
+  /** The resume already planned for a conversation: nothing else may plan or send a second one. */
+  scheduled(id: string): Pick<LimitPause, 'accountId' | 'model' | 'dueAt' | 'nextCheckAt'> | undefined { return this.records[id] }
+
+  /**
+   * Asked once for every prompt about to leave. A typed one takes the wait out, with the prompt waiting in it. Nothing is
+   * saved before `done`, except along with a sent message: closed in between, Apex still finds the wait.
+   */
+  claim(id: string, parking: Parking): LimitClaim | 'parked' | undefined {
+    const row = this.records[id]
+    if (!row || parking === 'held') return undefined
+    if (parking === 'automatic') throw new QuotaHeldError()
+    if (parking === 'continuation') {
+      if (row.state === 'paused') { row.nextCheckAt = Date.now(); this.arm() }
+      return 'parked'
+    }
+    if (row.state !== 'paused') return undefined
+    delete this.records[id]
+    const { release, end } = this.release(id)
+    return {
+      prompts: waitingParts(row),
+      release, end,
+      done: (sent, left = waitingParts(row)) => {
+        const next = this.records[id]
+        if (sent === 'parked') {
+          if (left.length && !release.cancelled) this.records[id] = { ...(next ?? row), ...inOrder([...waitingParts(next), ...left]) }
+        } else if (!sent && !release.cancelled) this.records[id] = next?.state === 'paused' ? { ...next, ...inOrder([...left, ...waitingParts(next)]) } : { ...row, ...inOrder(left) }
+        // The prompt has left or not, whatever the disk says: a failed write is tried again, never reported as a failed send.
+        try { this.deps.store.flush() } catch { this.deps.store.save() }
+        this.limitEvent(id, this.limitInfo(id) ?? null)
+        this.deps.changed()
+        this.arm()
+      }
+    }
+  }
+
   pause(input: ReservePauseInput): LimitPause {
+    if (input.parking === 'automatic') throw new QuotaHeldError()
+    const before = this.records[input.id]
+    if (input.parking === 'continuation' && before) return before
+    const waiting = before?.state === 'paused' ? waitingParts(before) : []
+    // The generic resume is what a pause without a prompt already does; a prompt the user typed replaces it.
+    const own = input.pendingPrompt === RESUME_INTERRUPTED_PROMPT ? undefined : input.pendingPrompt
+    const pending = inOrder(input.parking === 'typed' || input.parking === 'next' ? [...waiting, own] : [own, ...waiting])
     const now = Date.now()
     const dueAt = input.dueAt && input.dueAt > now ? input.dueAt : null
     const nextCheckAt = dueAt ? dueAt + this.resetBufferMs() : now + UNKNOWN_RESET_POLL_MS
@@ -206,7 +306,7 @@ export class LimitManager {
       ...(input.windowLabel ? { windowLabel: input.windowLabel } : {}),
       ...(typeof input.usedPercent === 'number' ? { usedPercent: input.usedPercent } : {}),
       ...(typeof input.limitPercent === 'number' ? { limitPercent: input.limitPercent } : {}),
-      ...(input.pendingPrompt !== undefined ? { pendingPrompt: input.pendingPrompt } : {}),
+      ...(pending.pendingPrompt !== undefined ? pending : {}),
       ...(input.failedAccounts?.length ? { failedAccounts: [...new Set(input.failedAccounts)].slice(0, 32) } : {}),
       pausedAt: now,
       dueAt,
@@ -215,7 +315,11 @@ export class LimitManager {
       state: 'paused'
     }
     this.records[input.id] = row
-    this.deps.store.flush()
+    // Not saved: the send fails and its author keeps the text, so it must not wait here as well.
+    try { this.deps.store.flush() } catch (error) {
+      if (before) this.records[input.id] = before; else delete this.records[input.id]
+      throw error
+    }
     const info = this.limitInfo(input.id)!
     this.deps.emit({ type: 'session', sessionId: input.id, event: { type: 'status', status: 'idle' } })
     this.limitEvent(input.id, info)
@@ -225,6 +329,8 @@ export class LimitManager {
   }
 
   cancel(id: string, clearBanner = true): boolean {
+    const release = this.releases.get(id)
+    if (release) release.cancelled = true
     if (this.records[id]?.state !== 'paused') return false
     delete this.records[id]
     this.deps.store.flush()
@@ -240,7 +346,6 @@ export class LimitManager {
     if (!row) return
     const summary = this.deps.summary(id)
     if (!summary) { this.cancel(id); return }
-    const prompt = row.pendingPrompt ?? RESUME_INTERRUPTED_PROMPT
     const accountId = summary.accountId ?? row.accountId
     delete this.records[id]
     this.deps.store.flush()
@@ -248,7 +353,32 @@ export class LimitManager {
     this.deps.changed()
     this.arm()
     await this.deps.switchAccount(id, accountId, 'manual')
-    await this.deps.resumeSend(id, prompt, () => !this.stopped && !this.deps.store.session(id).deleted)
+    await this.sendWaiting(id, row, this.alive(id))
+  }
+
+  private alive(id: string): () => boolean {
+    return () => { const rec = this.deps.store.session(id); return !this.stopped && !rec.deleted && !this.deps.summary(id)?.archived }
+  }
+
+  /** One message after the other. The first may start a turn, the next ones queue behind it. What was never tried waits again. */
+  private async sendWaiting(id: string, row: LimitPause, valid: () => boolean): Promise<void> {
+    const left = waitingParts(row).slice(), alive = this.alive(id), { release, end } = this.release(id)
+    try {
+      let outcome = await this.deps.resumeSend(id, left.shift() ?? RESUME_INTERRUPTED_PROMPT, valid, 'held')
+      // `parked`: the quota closed again, the rest waits behind the prompt it stopped.
+      while (left.length && outcome !== 'parked' && !release.cancelled && alive()) outcome = await this.deps.resumeSend(id, left.shift()!, alive, 'next')
+    } finally {
+      end()
+      if (left.length && !release.cancelled) {
+        // The quota may have closed again meanwhile, with a wait of its own.
+        const next = this.records[id] === row ? undefined : this.records[id]
+        this.records[id] = { ...(next ?? { ...row, state: 'paused', nextCheckAt: Date.now() + UNKNOWN_RESET_POLL_MS }), ...inOrder([...waitingParts(next), ...left]) }
+        try { this.deps.store.flush() } catch { this.deps.store.save() }
+        this.limitEvent(id, this.limitInfo(id) ?? null)
+        this.deps.changed()
+        this.arm()
+      }
+    }
   }
 
   /**
@@ -333,7 +463,7 @@ export class LimitManager {
     if (rec.accountRouting !== 'auto' && !this.deps.store.state.prefs.autoSwitch) return undefined
     if (rec.preparedMission) return undefined
     if (!supportsAutoRouting(summary.provider ?? 'claude') || (summary.provider ?? 'claude') !== row.provider) return undefined
-    if (isBusy(summary) || this.deps.pending(row.id)) return undefined
+    if (conversationBusy(summary) || this.deps.pending(row.id)) return undefined
     return summary
   }
 
@@ -361,15 +491,7 @@ export class LimitManager {
       if (staleFailed?.has(account.id)) return true
       const u = account.usage
       if (!u) return true
-      const resets = [
-        u.fiveHour?.resetsAt,
-        u.sevenDay?.resetsAt,
-        ...(u.scoped?.map(w => w.resetsAt) ?? []),
-        u.resetsAt
-      ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t) && t > 0)
-      const resetPassed = resets.some(t => t * 1000 <= now && t * 1000 > (u.updatedAt ?? 0))
-      const stale = !u.updatedAt || now - u.updatedAt > STALE_REFRESH_MS
-      return resetPassed || stale
+      return !u.updatedAt || now - u.updatedAt > STALE_REFRESH_MS || quotaResetPassed(u, now)
     })
     for (const account of candidates) {
       if (this.stopped) return
@@ -423,6 +545,8 @@ export class LimitManager {
     const targetAccount = status.available.account
     row.state = 'resuming'
     this.deps.store.flush()
+    // From here on, changing account included: what is typed meanwhile must not pass in front.
+    const { end } = this.release(id)
     const valid = (): boolean => {
       if (this.stopped) return false
       const current = this.deps.summary(id)
@@ -442,8 +566,7 @@ export class LimitManager {
       const lang = this.deps.store.state.prefs.language === 'en' ? 'en' : 'fr'
       this.limitEvent(id, null)
       this.notice(id, 'info', lang === 'en' ? `Credits available again on ${targetAccount.label}: resuming automatically.` : `Crédits de nouveau disponibles sur ${targetAccount.label} : reprise automatique.`)
-      const prompt = row.pendingPrompt ?? RESUME_INTERRUPTED_PROMPT
-      await this.deps.resumeSend(id, prompt, valid)
+      await this.sendWaiting(id, row, valid)
       if (this.records[id] === row) {
         delete this.records[id]
         this.deps.store.flush()
@@ -459,7 +582,7 @@ export class LimitManager {
       const lang = this.deps.store.state.prefs.language === 'en' ? 'en' : 'fr'
       this.notice(id, 'warn', lang === 'en' ? 'Automatic resume after reserve pause was not confirmed. Check the thread before sending again.' : 'Reprise automatique après pause réserve non confirmée. Vérifie le fil avant de relancer.')
       this.deps.changed()
-    }
+    } finally { end() }
   }
 
   async runDue(): Promise<void> {

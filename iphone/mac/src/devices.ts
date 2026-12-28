@@ -42,6 +42,7 @@ function validRecord(r: unknown): r is DeviceRecord {
 export class DeviceRegistry {
   private records: DeviceRecord[] = []
   private keys = new Map<string, { use: KeyObject; sens: KeyObject }>()
+  private unsavedRevoked = new Set<string>()
 
   /** `pin` is the Mac's current pin: devices paired under another pin are ignored. */
   constructor(private file: string, private pin: string, private now: () => number = Date.now) {}
@@ -51,16 +52,19 @@ export class DeviceRegistry {
     const raw = readPrivateFile(this.file)
     if (!raw) {
       this.records = []
+      this.unsavedRevoked.clear()
       return
     }
     const parsed = JSON.parse(raw.toString('utf8')) as FileShape
     if (parsed?.version !== 1 || !Array.isArray(parsed.devices) || !parsed.devices.every(validRecord)) throw new Error('Invalid device registry')
     this.records = parsed.devices
     this.keys.clear()
+    this.unsavedRevoked.clear()
   }
 
   private save(): void {
     writePrivateFile(this.file, JSON.stringify({ version: 1, devices: this.records } satisfies FileShape, null, 2))
+    this.unsavedRevoked.clear()
   }
 
   private active(r: DeviceRecord): boolean {
@@ -81,9 +85,14 @@ export class DeviceRegistry {
     return { record, ...keys }
   }
 
-  /** Active devices, for the Apex window. */
-  list(): DeviceRecord[] {
-    return this.records.filter((r) => this.active(r)).map((r) => ({ ...r }))
+  /** Active devices (plus unsaved revocations when requested for the Apex window so a retry can save them). */
+  list(includeUnsavedRevoked = false): DeviceRecord[] {
+    return this.records.filter((r) => this.active(r) || (includeUnsavedRevoked && r.pin === this.pin && this.unsavedRevoked.has(r.id))).map((r) => ({ ...r }))
+  }
+
+  /** A device revoked in memory whose removal could not be persisted yet. */
+  unsavedRevocation(id: string): DeviceRecord | undefined {
+    return this.unsavedRevoked.has(id) ? this.records.find((r) => r.id === id) : undefined
   }
 
   /** Whether a node belongs to an active device (connection filter, section 3). */
@@ -107,9 +116,12 @@ export class DeviceRegistry {
   }
 
   revoke(id: string): boolean {
-    const r = this.records.find((x) => x.id === id && !x.revokedAt)
+    const r = this.records.find((x) => x.id === id && (!x.revokedAt || this.unsavedRevoked.has(id)))
     if (!r) return false
-    r.revokedAt = this.now()
+    if (!r.revokedAt) {
+      r.revokedAt = this.now()
+      this.unsavedRevoked.add(id)
+    }
     this.keys.delete(id)
     this.save()
     return true
@@ -117,7 +129,7 @@ export class DeviceRegistry {
 
   revokeAll(): void {
     const at = this.now()
-    for (const r of this.records) if (!r.revokedAt) r.revokedAt = at
+    for (const r of this.records) if (!r.revokedAt) { r.revokedAt = at; this.unsavedRevoked.add(r.id) }
     this.keys.clear()
     this.save()
   }

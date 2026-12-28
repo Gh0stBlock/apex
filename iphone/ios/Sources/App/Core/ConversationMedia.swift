@@ -47,7 +47,16 @@ struct ConversationMedia: Codable, Hashable, Identifiable, Sendable {
 
 struct ConversationMediaManifest: Codable, Sendable {
     var items: [ConversationMedia]
+    var serverEpoch: String? = nil
     var isValid: Bool { items.count <= 8 && Set(items.map(\.id)).count == items.count && items.allSatisfy(\.isValid) }
+
+    /// Returns items only when valid and matching `currentEpoch` (when non-empty).
+    /// Offline callers pass `nil` to keep viewing locally cached media.
+    func usableItems(forEpoch currentEpoch: String?) -> [ConversationMedia]? {
+        guard isValid else { return nil }
+        if let currentEpoch, !currentEpoch.isEmpty, serverEpoch != currentEpoch { return nil }
+        return items
+    }
 }
 
 struct RemoteCapabilities: Codable, Sendable {

@@ -50,6 +50,7 @@ export class PushService implements PushPort {
   private regs: Record<string, Registration> = {}
   /** Conservative persisted floor for each device's send count (always >= in-memory count after save). */
   private persistedCounts = new Map<string, number>()
+  private dirty = false
   private file: string
   private session: ClientHttp2Session | null = null
   private token: { value: string; at: number; keyId: string } | null = null
@@ -82,9 +83,12 @@ export class PushService implements PushPort {
   }
 
   unregister(deviceId: string): void {
-    if (!this.regs[deviceId]) return
-    delete this.regs[deviceId]
-    this.persistedCounts.delete(deviceId)
+    if (!this.regs[deviceId] && !this.dirty) return
+    if (this.regs[deviceId]) {
+      delete this.regs[deviceId]
+      this.persistedCounts.delete(deviceId)
+      this.dirty = true
+    }
     this.save()
   }
 
@@ -95,6 +99,7 @@ export class PushService implements PushPort {
       out[id] = { ...reg, count: persisted }
     }
     writePrivateFile(this.file, JSON.stringify(out))
+    this.dirty = false
   }
 
   send(deviceId: string, m: { conversationId: string; title: string; excerpt: string }): void {

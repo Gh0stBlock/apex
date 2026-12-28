@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { PermissionRequest } from '../../../src/shared/types'
 import { APPROVAL_TTL_MS, Approvals } from '../src/approvals'
 import { projectApproval } from '../src/hub'
+import { approvalSensitive } from '../src/sensitivity'
 
 function setup() {
   const pending = new Map<string, PermissionRequest>()
@@ -106,5 +107,22 @@ describe('approvals', () => {
     const { approvals, ask } = setup()
     ask('m1', 'mcp__claude_ai_Gmail__send_message', { to: 'x' })
     expect(approvals.pending('conv')[0].sensitive).toBe(true)
+  })
+
+  it('requires Face ID for every tool outside the read-only/question allowlist', () => {
+    const req = (toolName: string, provider?: PermissionRequest['provider']): PermissionRequest => ({ requestId: 'r', toolName, input: {}, ...(provider ? { provider } : {}) })
+    for (const tool of ['AskUserQuestion', 'Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'TodoWrite']) {
+      expect(approvalSensitive(req(tool))).toBe(false)
+    }
+    for (const tool of ['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'ExitPlanMode', 'Monitor', 'PowerShell', 'Workflow', 'CronCreate', 'RemoteTrigger', 'UnknownFutureTool', '']) {
+      expect(approvalSensitive(req(tool))).toBe(true)
+    }
+    // Connector tools, Antigravity and Codex rules stay unchanged
+    expect(approvalSensitive(req('mcp__claude_ai_Gmail__read_email'))).toBe(true)
+    expect(approvalSensitive(req('Read', 'antigravity'))).toBe(true)
+    expect(approvalSensitive(req('AskUserQuestion', 'antigravity'))).toBe(true)
+    expect(approvalSensitive(req('CodexPatch', 'codex'))).toBe(true)
+    expect(approvalSensitive(req('Bash', 'codex'))).toBe(true)
+    expect(approvalSensitive(req('AskUserQuestion', 'codex'))).toBe(false)
   })
 })

@@ -15,6 +15,8 @@ export class CodexNotSent extends Error {}
 export interface CodexRpc {
   readonly alive: boolean
   readonly pid?: number
+  /** Requests still waiting for their answer. */
+  readonly waiting?: number
   start(): Promise<void>
   call(method: string, params?: unknown, timeoutMs?: number): Promise<any>
   respond(id: number | string, result: unknown): void
@@ -36,6 +38,8 @@ export class CodexServer extends EventEmitter implements CodexRpc {
 
   get alive(): boolean { return !!this.child && !this.closed && !this.stopping }
   get pid(): number | undefined { return this.closed ? undefined : this.child?.pid }
+
+  get waiting(): number { return this.pending.size }
 
   start(): Promise<void> {
     if (!this.ready) this.ready = this.launch()
