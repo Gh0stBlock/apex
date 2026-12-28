@@ -2,13 +2,13 @@ import {existsSync,readdirSync,readFileSync,statSync} from 'node:fs'
 import {join} from 'node:path'
 import {afterAll,describe,expect,vi} from 'vitest'
 import {removeBundle,until} from './loadManagerFixture'
-import {clean,live} from './loadManagerLiveHelper'
+import {clean,LIVE,live} from './loadManagerLiveHelper'
 
-vi.setConfig({testTimeout:120_000,maxConcurrency:6})
+vi.setConfig(LIVE)
 afterAll(removeBundle)
 
 describe('the module is switched off while engines run',()=>{
-  live('arguments never reach the disk, with no queue as with the module off',{busy:10,aloneAfter:2},async it=>{
+  live('arguments never reach the disk, with no queue as with the module off',{busy:10,aloneAfter:5},async it=>{
     const secret='--token=invented-token-42',onDisk=()=>readdirSync(it.dir).filter(name=>statSync(join(it.dir,name)).isFile() && readFileSync(join(it.dir,name),'utf8').includes(secret))
     const one=it.vitest('one',{ms:3000}),args={args:[secret]}
     await until('it waits',()=>it.waiting()===1)

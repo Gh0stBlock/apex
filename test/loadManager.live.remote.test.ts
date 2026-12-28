@@ -3,9 +3,9 @@ import {existsSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {afterAll,describe,expect,vi} from 'vitest'
 import {alive,removeBundle,until} from './loadManagerFixture'
-import {away,clean,HERE,live} from './loadManagerLiveHelper'
+import {away,clean,HERE,LIVE,live} from './loadManagerLiveHelper'
 
-vi.setConfig({testTimeout:120_000,maxConcurrency:8})
+vi.setConfig(LIVE)
 afterAll(removeBundle)
 
 describe('what leaves this Mac',()=>{

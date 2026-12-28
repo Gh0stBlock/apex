@@ -2,10 +2,10 @@ import {mkdirSync,symlinkSync,writeFileSync} from 'node:fs'
 import {join,resolve} from 'node:path'
 import {afterAll,describe,expect,vi} from 'vitest'
 import {removeBundle,until} from './loadManagerFixture'
-import {clean,live} from './loadManagerLiveHelper'
+import {clean,LIVE,live} from './loadManagerLiveHelper'
 import {writeWrappers} from '../src/main/loadManager/wrappers'
 
-vi.setConfig({testTimeout:120_000,maxConcurrency:8})
+vi.setConfig(LIVE)
 afterAll(removeBundle)
 
 describe('a command gives the same result as without Apex',()=>{

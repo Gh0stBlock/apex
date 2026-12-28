@@ -1,8 +1,8 @@
 import {afterAll,describe,expect,vi} from 'vitest'
 import {pause,removeBundle,until} from './loadManagerFixture'
-import {clean,live,peak} from './loadManagerLiveHelper'
+import {clean,LIVE,live,peak} from './loadManagerLiveHelper'
 
-vi.setConfig({testTimeout:120_000,maxConcurrency:8})
+vi.setConfig(LIVE)
 afterAll(removeBundle)
 
 describe('the queue of this Mac',()=>{

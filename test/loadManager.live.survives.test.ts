@@ -1,8 +1,8 @@
 import {afterAll,describe,expect,vi} from 'vitest'
 import {alive,pause,removeBundle,until} from './loadManagerFixture'
-import {away,clean,HERE,live,LOST_FOR_GOOD,peak} from './loadManagerLiveHelper'
+import {away,clean,HERE,LIVE,live,LOST_FOR_GOOD,peak} from './loadManagerLiveHelper'
 
-vi.setConfig({testTimeout:120_000,maxConcurrency:16})
+vi.setConfig(LIVE)
 afterAll(removeBundle)
 
 describe('what survives what',()=>{
@@ -36,7 +36,7 @@ describe('what survives what',()=>{
     await until('its end',()=>it.view().finished[0])
     expect(it.view()).toMatchObject({jobs:[],finished:[{place:'machine:m1',end:'seen',exit:6}]})
   })
-  live('no queue any more: one at a time, at the size the project gives, and the next queue counts the one that runs',{busy:10,aloneAfter:2},async it=>{
+  live('no queue any more: one at a time, at the size the project gives, and the next queue counts the one that runs',{busy:10,aloneAfter:5},async it=>{
     const waiting=['a','b','c'].map(name=>it.vitest(name,{ms:700}))
     // On a slow machine the first may already run alone.
     await until('all of them asked',()=>it.waiting()+it.starts().length>=3)
@@ -52,7 +52,7 @@ describe('what survives what',()=>{
     clean(await it.vitest('next').done);clean(await late.done)
     expect(Number(it.starts('next')[0].env.VITEST_MAX_THREADS)).toBeLessThanOrEqual(4)
   })
-  live('a queue that hangs is the same as no queue',{busy:10,aloneAfter:2},async it=>{
+  live('a queue that hangs is the same as no queue',{busy:10,aloneAfter:5},async it=>{
     const run=it.tsc('a',{exit:3})
     await until('it waits',()=>it.waiting()===1)
     it.queueSignal('SIGSTOP')
@@ -70,12 +70,12 @@ describe('what survives what',()=>{
     for(const run of runs)clean(await run.done)
   })
   for(const [engine,conversation] of [['its engine','conversation-1'],['the engine of several conversations','']]) {
-    live(`Apex and ${engine} killed: what waited never runs`,{busy:2,aloneAfter:2},async it=>{
+    live(`Apex and ${engine} killed: what waited never runs`,{busy:2,aloneAfter:5},async it=>{
       const parent=it.engine(conversation,it.argv('vitest','one',{ms:60_000}),it.argv('vitest','two',{ms:60_000}))
       await until('one runs and one waits',()=>it.starts().length===1 && it.waiting()===1)
       const other=it.starts()[0].name==='one'?'two':'one'
       parent.kill('SIGKILL');await it.queueKill()
-      await pause(6000)
+      await pause(9000)
       expect(it.starts(other)).toEqual([])
     })
     live(`Apex and ${engine} killed: what still runs is stopped at the next start, with its children`,{},async it=>{

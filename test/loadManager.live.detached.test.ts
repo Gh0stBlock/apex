@@ -1,8 +1,8 @@
 import {afterAll,describe,expect,vi} from 'vitest'
 import {alive,LoadRig,pause,removeBundle,until} from './loadManagerFixture'
-import {live} from './loadManagerLiveHelper'
+import {LIVE,live} from './loadManagerLiveHelper'
 
-vi.setConfig({testTimeout:120_000,maxConcurrency:6})
+vi.setConfig(LIVE)
 afterAll(removeBundle)
 
 describe('a command detached from its conversation, whose engine Apex stops because it is idle',()=>{
