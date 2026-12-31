@@ -116,6 +116,14 @@ const DEFAULTS = {
     cliPath: '',
     pushUrl: '',
   },
+  openai: {
+    model: '',
+    effort: '',
+    environmentsFile: '',
+    cliPath: '',
+    codexHome: '',
+    quotaStop: 98,
+  },
   orchestrate: {
     humanReview: false,
   },
@@ -188,6 +196,10 @@ function loadConfig(env = process.env) {
     ? path.resolve(expandHome(cfg.google.accountsFile))
     : path.join(cfg.stateDir, 'google-accounts.json')
   cfg.google.cliPath = expandHome(cfg.google.cliPath)
+  cfg.openai.environmentsFile = cfg.openai.environmentsFile
+    ? path.resolve(expandHome(cfg.openai.environmentsFile))
+    : path.join(cfg.stateDir, 'openai-environments.json')
+  cfg.openai.cliPath = expandHome(cfg.openai.cliPath)
   cfg.merge.allowedBase = cfg.merge.allowedBase || cfg.baseBranch
   cfg.baseRef = `${cfg.remote}/${cfg.baseBranch}`
   cfg.configFile = fs.existsSync(file) ? file : ''

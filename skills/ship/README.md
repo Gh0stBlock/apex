@@ -36,6 +36,7 @@ Gemini conversation, with no Claude dependency at all).
 | `scripts/cloud-install.sh` | First command of a cloud round: moves the round's files out of the tree and installs dependencies. |
 | `scripts/wait-cloud-report.py` | Waits for a cloud session outside the conversation and prints only its report. |
 | `scripts/mission-in-cloud.sh` | A whole development task in a cloud session, its commits brought back and checked (not used by `/ship`). |
+| `scripts/codex-cloud.cjs`, `codex-thread-model.py`, `codex-saved-report.py` | A task in the OpenAI cloud: launch, wait, report or commits back, with the real model read in the thread (not used by `/ship`). |
 | `scripts/account-config.cjs`, `account.sh` | Which Claude profile and cloud environment a round uses. |
 | `scripts/ptyrun.py` | Gives `claude --cloud` a terminal when it runs in the background. |
 | `scripts/google/verify-in-google-cloud.py`, `run-in-google-cloud.py`, `vt_screen.py` | Google path launcher, Antigravity CLI driver and terminal screen reader. |
@@ -56,6 +57,7 @@ Gemini conversation, with no Claude dependency at all).
   claude.ai/code). See "Claude Code cloud" below.
 - **Google path**: the Google Antigravity CLI with remote agents enabled, a Google account whose Antigravity project
   is connected to the repository, and an accounts registry (see "Google Antigravity" below).
+- **OpenAI tasks** (optional): the Codex CLI 0.175.0 or later, signed in with a ChatGPT plan (see "OpenAI (Codex Cloud)").
 - A GitHub repository with CI on pull requests: the merge guard reads its check runs and commit statuses.
 
 ## Install
@@ -95,6 +97,7 @@ The keys most projects change:
 | `merge.authorEmail` | none | An author email for squash merges, if your host requires one. |
 | `claude.environmentId` | the CLI's `remote.defaultEnvironmentId` | Your cloud environment id (`env_...`). |
 | `google.accountsFile`, `google.project` | `<stateDir>/google-accounts.json`, the only project | Your Antigravity registry. |
+| `openai.cliPath`, `openai.codexHome` | `codex` on the `PATH`, `~/.codex` | Your Codex CLI and profile, for `codex-cloud.cjs`. |
 
 State (round files, reports, the ledger, consultations, the known-issues file) lives in `stateDir` (`~/.ship`), never
 in the repository. The branch under review never supplies its own settings, so it cannot loosen the checks that
@@ -179,13 +182,46 @@ mission-in-cloud.sh collect [--into <worktree>] [--keep-remote] <mission-file>
    (`refs/ship-review/...`, never a branch or a tag) and deletes it on exit. The push URL is `SHIP_REVIEW_PUSH_URL`,
    else `google.pushUrl`, else `https://github.com/<githubRepo>.git`.
 
+## OpenAI (Codex Cloud)
+
+`codex-cloud.cjs` hands a task to the OpenAI cloud on a ChatGPT plan and brings back its report or its commits. `/ship`
+rounds do not run there: it is for research, calculations, reviews and tasks that commit.
+
+```bash
+codex-cloud.cjs check
+codex-cloud.cjs launch --no-repo --prompt-file <file>                                        # no code: research, public data
+codex-cloud.cjs launch --repo <dir> --ref origin/dev [--branch <name>] --prompt-file <file>  # read-only, or commits with --branch
+codex-cloud.cjs wait --request-id <id>
+codex-cloud.cjs collect --request-id <id> [--into <worktree>]
+```
+
+1. Sign in with the official CLI (`codex login`). An API key login is refused, because it bills per token.
+2. In the profile's `config.toml`, set `model` and `model_reasoning_effort`. `codex exec --cloud` has no effort option, and with
+   `--model` it was seen to run at low (CLI 0.178.0): the launcher takes both from there, reads the real pair in the
+   thread, and exits 5 with `STATUS=WRONG_MODEL` when they differ.
+3. For a task on a repository: give the ChatGPT GitHub app access to it (an organization owner may have to approve it),
+   create and publish an environment in the Codex Cloud settings, with your git identity and no secret, then
+   `configure --repo <dir> --env <id>`. Run one read-only task, read its report, then `configure` again with `--verified`:
+   tasks that commit need it. `--no-repo` needs none of this.
+
+- **How**: the prompt leaves only once the cloud has opened a thread, so `NOT_STARTED`, `NO_ACCESS` and `LIMIT` mean that
+  nothing was sent; `UNKNOWN` means a thread may be running, so read it before any new launch. The same `--request-id` never
+  sends twice. Receipts, prompts and reports are in `<stateDir>/tasks/codex/`.
+- **The machine may sleep**: the task goes on at OpenAI. `LOST` means that only the local client is gone; `wait` finds the
+  thread and its report again.
+- **Commits** come back like those of `mission-in-cloud.sh`, through a throwaway branch and the same `collect` checks: the
+  identity set in the environment must be the repository's `user.name` and `user.email`.
+- **No cap on how many run at once**: the quota of the account decides, and no task starts from `openai.quotaStop` percent.
+- Reading the real model opens the thread in a hidden terminal without sending anything. The CLI may save its own
+  first-run interface settings in `config.toml` at that moment.
+
 ## Tests
 
 All offline (fixture repositories in temporary folders, no network, no cloud):
 
 ```bash
 cd skills/ship/scripts
-node --test *.test.mjs *.test.cjs
+node --test *.test.mjs *.test.cjs      # codex-cloud included
 python3 -I wait-cloud-report.test.py
 python3 -I verify-in-cloud.test.py
 python3 -I mission-in-cloud.test.py

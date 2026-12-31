@@ -180,6 +180,21 @@
     "pushUrl": ""
   },
 
+  "openai": {
+    "_model": "Model of a Codex Cloud task (codex-cloud.cjs). Empty = model in the profile's config.toml. The cloud takes its effort from there only, so another model or effort is refused, low excepted.",
+    "model": "",
+    "_effort": "Reasoning effort of a Codex Cloud task. Empty = model_reasoning_effort in the profile's config.toml.",
+    "effort": "",
+    "_environmentsFile": "Codex Cloud environments per account and repository, written by codex-cloud.cjs configure. Empty = <stateDir>/openai-environments.json.",
+    "environmentsFile": "",
+    "_cliPath": "Codex CLI binary, 0.175.0 or later (one * folder allowed: the highest version wins). Empty = CODEX_BIN, else codex on the PATH.",
+    "cliPath": "",
+    "_codexHome": "Profile folder of the Codex CLI. Empty = CODEX_HOME, else ~/.codex.",
+    "codexHome": "",
+    "_quotaStop": "Percentage of the account's fullest quota window from which no new task is launched.",
+    "quotaStop": 98
+  },
+
   "orchestrate": {
     "_humanReview": "true = the orchestrate skill stops at PR ready and requests a human review instead of merging.",
     "humanReview": false
