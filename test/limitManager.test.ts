@@ -25,7 +25,7 @@ function setup() {
   store.state.prefs.autoSwitch = true
   store.patchSession('s1', { provider: 'claude', accountId: 'a', accountRouting: 'auto', model: 'claude-opus-5-5', createdInRelais: true })
   const events: RelaisEvent[] = []
-  const switched: { id: string; accountId: string; routing: 'auto' | 'manual' }[] = []
+  const switched: { id: string; accountId: string; routing?: 'auto' | 'manual' }[] = []
   const sent: { id: string; text: string }[] = []
   const notified: { id: string; title: string; body: string }[] = []
   const refreshed: string[] = []
@@ -61,7 +61,7 @@ function setup() {
     refresh: (id) => refreshImpl(id),
     switchAccount: async (id, accountId, routing) => {
       switched.push({ id, accountId, routing })
-      store.patchSession(id, { accountId, accountRouting: routing })
+      store.patchSession(id, { accountId, ...(routing ? { accountRouting: routing } : {}) })
     },
     resumeSend: async (id, text, valid) => {
       if (!valid()) throw new Error('Cancelled')
@@ -304,6 +304,27 @@ describe('LimitManager', () => {
     t.store.patchPrefs({ fullQuotaUntil: now + 3_600_000 })
     t.mgr.onAccountsUpdated()
     await vi.waitFor(() => expect(t.sent).toEqual([{ id: 's1', text: 'After the reset' }]))
+    t.mgr.dispose()
+  })
+
+  it('resumes a hard-limit pause on a manually pinned chat while prefs.autoSwitch is on, without resuming reserve pauses on manual chats', async () => {
+    const t = setup()
+    const now = Date.now(), future = Math.ceil(now / 1000) + 3600
+    t.store.patchSession('s1', { accountRouting: 'manual' })
+    t.store.patchAccount('a', { usage: { status: 'rejected', resetsAt: future, updatedAt: now, fiveHour: { utilization: 1, resetsAt: future } } })
+    t.store.patchAccount('b', { usage: { status: 'rejected', resetsAt: future + 600, updatedAt: now, fiveHour: { utilization: 1, resetsAt: future + 600 } } })
+    t.mgr.start()
+    t.mgr.pause({ id: 's1', provider: 'claude', accountId: 'a', model: 'claude-opus-5-5', reason: 'limit', failedAccounts: ['a'], pendingPrompt: 'Retry manual chat', dueAt: future * 1000 })
+    t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now() + 1, fiveHour: { utilization: 0.1, resetsAt: future + 600 }, sevenDay: { utilization: 0.2, resetsAt: future + 86400 } } })
+    t.mgr.onAccountsUpdated()
+    await vi.waitFor(() => expect(t.sent).toEqual([{ id: 's1', text: 'Retry manual chat' }]))
+    expect(t.switched).toEqual([{ id: 's1', accountId: 'b', routing: undefined }])
+    expect(t.store.session('s1').accountRouting).toBe('manual')
+    // A reserve pause on a manual chat is cancelled instead of resuming.
+    t.mgr.pause({ id: 's1', provider: 'claude', accountId: 'b', model: 'claude-opus-5-5', reason: 'reserve', pendingPrompt: 'No reserve auto-resume', dueAt: future * 1000 })
+    t.mgr.onAccountsUpdated()
+    await vi.waitFor(() => expect(t.mgr.hasPaused()).toBe(false))
+    expect(t.sent).toHaveLength(1)
     t.mgr.dispose()
   })
 })

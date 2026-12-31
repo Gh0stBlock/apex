@@ -79,7 +79,7 @@ interface Deps {
   summary: (id: string) => SessionSummary | undefined
   pending: (id: string) => boolean
   refresh: (accountId: string) => Promise<void>
-  switchAccount: (id: string, accountId: string, routing: 'auto' | 'manual') => Promise<void>
+  switchAccount: (id: string, accountId: string, routing?: 'auto' | 'manual') => Promise<void>
   resumeSend: (id: string, text: string, valid: () => boolean, parking: Parking) => Promise<unknown>
   emit: (event: RelaisEvent) => void
   changed: () => void
@@ -455,12 +455,17 @@ export class LimitManager {
     this.timer.unref()
   }
 
+  private allowsRouting(row: LimitPause, routing: 'auto' | 'manual' | undefined): boolean {
+    if (routing === 'auto') return true
+    if (routing === 'manual') return row.reason === 'limit' && this.deps.store.state.prefs.autoSwitch === true
+    return this.deps.store.state.prefs.autoSwitch === true
+  }
+
   private isEligibleTarget(row: LimitPause): SessionSummary | undefined {
     const summary = this.deps.summary(row.id)
     const rec = this.deps.store.session(row.id)
     if (!summary || rec.deleted || summary.archived || summary.heldElsewhere || summary.transition || summary.scheduledAccountId) return undefined
-    if (rec.accountRouting === 'manual') return undefined
-    if (rec.accountRouting !== 'auto' && !this.deps.store.state.prefs.autoSwitch) return undefined
+    if (!this.allowsRouting(row, rec.accountRouting)) return undefined
     if (rec.preparedMission) return undefined
     if (!supportsAutoRouting(summary.provider ?? 'claude') || (summary.provider ?? 'claude') !== row.provider) return undefined
     if (conversationBusy(summary) || this.deps.pending(row.id)) return undefined
@@ -506,7 +511,7 @@ export class LimitManager {
       // Remove stale pauses for deleted, archived, manual, provider-changed or already active chats.
       const currentSummary = this.deps.summary(id)
       const rec = this.deps.store.session(id)
-      if (!currentSummary || rec.deleted || rec.archived || rec.accountRouting === 'manual' || (currentSummary.provider ?? 'claude') !== row.provider) {
+      if (!currentSummary || rec.deleted || rec.archived || !this.allowsRouting(row, rec.accountRouting) || (currentSummary.provider ?? 'claude') !== row.provider) {
         this.cancel(id, false)
       } else {
         this.scheduleRetry(row, row.dueAt)
@@ -537,7 +542,7 @@ export class LimitManager {
     // Re-verify target eligibility after async refresh.
     const live = this.isEligibleTarget(row)
     if (!live) {
-      if (!this.deps.summary(id) || this.deps.store.session(id).deleted || this.deps.store.session(id).archived || this.deps.store.session(id).accountRouting === 'manual') {
+      if (!this.deps.summary(id) || this.deps.store.session(id).deleted || this.deps.store.session(id).archived || !this.allowsRouting(row, this.deps.store.session(id).accountRouting)) {
         this.cancel(id, false)
       }
       return
@@ -551,11 +556,12 @@ export class LimitManager {
       if (this.stopped) return false
       const current = this.deps.summary(id)
       const rec = this.deps.store.session(id)
-      return !!current && !rec.deleted && !current.archived && !current.heldElsewhere && rec.accountRouting !== 'manual' && !this.deps.pending(id)
+      return !!current && !rec.deleted && !current.archived && !current.heldElsewhere && this.allowsRouting(row, rec.accountRouting) && !this.deps.pending(id)
     }
     try {
       if (live.accountId !== targetAccount.id) {
-        await this.deps.switchAccount(id, targetAccount.id, 'auto')
+        const routing = this.deps.store.session(id).accountRouting === 'manual' ? undefined : 'auto'
+        await this.deps.switchAccount(id, targetAccount.id, routing)
       }
       if (!valid()) {
         delete this.records[id]

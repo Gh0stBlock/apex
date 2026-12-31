@@ -1,4 +1,5 @@
 [
+  "Automatic failover now moves pinned Claude conversations to another connected Claude account when they hit a hard usage limit, resumes work interrupted during background tasks when you click Continue on another account, and resets new conversations back to Auto routing.",
   "Long conversations open about seven times faster and stay smooth while a reply is being written: Apex draws the turns you read first and the older ones as you scroll. In a very long thread, Load earlier messages can show until they are drawn.",
   "Lighter in the background: far fewer disk writes, a faster start, the conversation list no longer read again every minute, and the engine of a conversation left idle is released. A Codex server stops after 30 idle minutes and starts again at your next message.",
   "One owner for automatic resumes: updates, quota resets, routines and relaunch at start share one queue. A resume never leaves twice, never replaces what you typed, and one blocked conversation no longer holds back the others.",
@@ -9,6 +10,5 @@
   "Calmer sidebar: a folder with no conversation is one line instead of an empty box. Network retry notices leave the thread once the answer went on.",
   "Orchestrator conversations on both Claude and Google Antigravity now keep a persistent background worker underneath for checking workers, relays and routines, so their main thread stays free to answer you in seconds.",
   "When a site uses a password you already keep in the Vault for another address, the agent no longer asks you to type it: the pop-up names the login and the site, and one click is enough. You can still type another password, and the agent never sees either.",
-  "Agents can now add logins to the Vault themselves: one you already gave them in the chat, or a new account whose password Apex creates and never shows them. They never change a login of yours, and the password stays hidden in the conversation.",
-  "Use full quota: a switch under Accounts, in the sidebar, for the days you want every last point. Apex goes past its 90% / 95% margins and resumes what they had paused, for 24 hours at most. Included quota only: it never moves on to paid extra usage."
+  "Agents can now add logins to the Vault themselves: one you already gave them in the chat, or a new account whose password Apex creates and never shows them. They never change a login of yours, and the password stays hidden in the conversation."
 ]

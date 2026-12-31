@@ -680,7 +680,7 @@ export class SessionManager {
       this.setStatus(r, 'idle')
       throw new Error('Envoi annulé')
     }
-    if(automatic && (r.autoEpoch!==epoch || r.manuallyInterrupted || this.closing || !this.canAutoSwitch(id))) {
+    if(automatic && (r.autoEpoch!==epoch || r.manuallyInterrupted || this.closing || !this.canFailoverOnLimit(id))) {
       if(r.status==='starting' && !r.outstanding.length) this.setStatus(r,'idle')
       throw new Error('Reprise automatique annulée.')
     }
@@ -1283,6 +1283,11 @@ export class SessionManager {
     if(routing==='manual')return false
     return routing==='auto' || this.deps.store.state.prefs.autoSwitch
   }
+  /** Real hard limits honor global autoSwitch even on a manually pinned Claude conversation. */
+  private canFailoverOnLimit(id:string):boolean {
+    const routing=this.deps.store.session(id).accountRouting
+    return routing==='auto' || this.deps.store.state.prefs.autoSwitch
+  }
   private fullQuota(now=Date.now()):boolean {return isFullQuotaActive(this.deps.store.state.prefs,now)}
   private lang():'fr'|'en' {return this.deps.store.state.prefs.language==='en'?'en':'fr'}
 
@@ -1409,13 +1414,14 @@ export class SessionManager {
   }
 
   private tryAutomaticResume(r:Runtime):void {
-    if(providerOf(this.deps.accounts.get(r.procAccountId))!=='claude')return
-    if(this.closing || !r.autoPending || r.autoInFlight || r.reservePausing || (!r.failedPrompt && !r.autoResumeInterrupted) || !this.canAutoSwitch(r.id) || r.manuallyInterrupted || this.isBusy(r) || r.outstanding.length || r.pending.size) return
+    const procAccount=this.deps.accounts.get(r.procAccountId)
+    if(providerOf(procAccount)!=='claude' || isApiAccount(procAccount))return
+    if(this.closing || !r.autoPending || r.autoInFlight || r.reservePausing || (!r.failedPrompt && !r.autoResumeInterrupted) || !this.canFailoverOnLimit(r.id) || r.manuallyInterrupted || this.isBusy(r) || r.outstanding.length || r.pending.size) return
     const failed=r.failedPrompt,resumeInterrupted=r.autoResumeInterrupted===true,accountId=r.procAccountId,epoch=r.autoEpoch
     if(!accountId) return
     r.autoPending=false
     r.autoResumeInterrupted=false
-    const valid=()=>!this.closing && !r.manuallyInterrupted && r.autoEpoch===epoch && this.canAutoSwitch(r.id)
+    const valid=()=>!this.closing && !r.manuallyInterrupted && r.autoEpoch===epoch && this.canFailoverOnLimit(r.id)
     const task=(async()=>{
       const model=this.meta(r.id).model ?? 'default'
       const next=this.deps.accounts.alternative(accountId,r.failedAccounts,model,this.deps.activeAccounts?.(r.id))
@@ -1547,7 +1553,7 @@ export class SessionManager {
     }
     this.ev(r.id, { type: 'limit', limit: r.limit })
     void this.deps.accounts.refreshUsage(accountId).catch(() => undefined)
-    if (providerOf(account)==='claude' && this.canAutoSwitch(r.id)) {
+    if (providerOf(account)==='claude' && !isApiAccount(account) && this.canFailoverOnLimit(r.id)) {
       if (prompt) r.autoPending=true
       else if (this.deps.onReservePause) { r.autoResumeInterrupted=true; r.autoPending=true }
     }
@@ -1795,7 +1801,7 @@ export class SessionManager {
     this.deps.catalogChanged()
   }
 
-  /** After a limit: move the conversation to another account and send the failed prompt there. */
+  /** After a limit: move the conversation to another account and resend or resume the interrupted turn there. */
   async continueOn(id: string, accountId: string,automatic=false): Promise<void> {
     const acc = this.deps.accounts.get(accountId)
     if (!acc?.loggedIn) throw new Error('Ce compte n’est pas connecté')
@@ -1804,11 +1810,15 @@ export class SessionManager {
     const epoch=r.autoEpoch
     if(!automatic) {r.autoPending=false;r.autoResumeInterrupted=false;r.autoEpoch++;this.deps.onCancelLimitPause?.(id)}
     const failed = r.failedPrompt
+    const interruptedByLimit = !failed && !!r.limit
     await this.update(id, { accountId })
-    if(automatic && (r.manuallyInterrupted || r.autoEpoch!==epoch || this.closing)) return
+    if(automatic && (r.manuallyInterrupted || r.autoEpoch!==epoch || this.closing || !this.canFailoverOnLimit(id))) return
+    if(this.closing) return
     if (failed) {
       r.failedPrompt = null
       await this.send(id, failed.text, failed.images,automatic,failed.files ?? [])
+    } else if (interruptedByLimit) {
+      await this.send(id, RESUME_INTERRUPTED_PROMPT, [], automatic)
     }
   }
 

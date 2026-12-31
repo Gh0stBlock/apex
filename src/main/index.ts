@@ -762,7 +762,7 @@ limitManager = new LimitManager({
   pending: id => engines.hasPendingRequests(id),
   refresh: id => accounts.refreshUsage(id),
   switchAccount: async (id, accountId, routing) => {
-    await engines.update(id, { accountId, accountRouting: routing }, true, undefined, true)
+    await engines.update(id, { accountId, ...(routing ? { accountRouting: routing } : {}) }, true, undefined, true)
   },
   resumeSend: (id, text, valid, parking) => engines.send(id, text, [], [], valid, true, false, undefined, parking),
   emit,

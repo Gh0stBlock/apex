@@ -593,10 +593,14 @@ export function newSession(categoryOverride?: ConversationFolderId): void {
   const category = newConversationCategory(categoryOverride, active, state.prefs.customFolders)
   const projectId = categoryOverride ? undefined : state.workspace === 'projects' ? state.activeProjectId ?? undefined : active?.projectId
   const project = state.projects.find(p => p.id === projectId)
-  set(s => ({
-    newDraft: resolveDraftRoute({ ...s.newDraft, projectId: project?.id, cwd: project?.cwd ?? s.defaultCwd ?? s.newDraft.cwd, categoryOverride: category, fastMode: false }, s.accounts, draftActive(s.prefs, s.sessions, s.statuses)),
-    draftError: null, projectHome: false, workspace: project ? 'projects' : 'conversations', showArchived: false, search: ''
-  }))
+  set(s => {
+    const account = accountById(s.accounts, s.newDraft.accountId)
+    const accountRouting: AccountRouting = account && supportsAutoRouting(providerOf(account)) ? 'auto' : 'manual'
+    return {
+      newDraft: resolveDraftRoute({ ...s.newDraft, accountRouting, projectId: project?.id, cwd: project?.cwd ?? s.defaultCwd ?? s.newDraft.cwd, categoryOverride: category, fastMode: false }, s.accounts, draftActive(s.prefs, s.sessions, s.statuses)),
+      draftError: null, projectHome: false, workspace: project ? 'projects' : 'conversations', showArchived: false, search: ''
+    }
+  })
   if (category && state.prefs.collapsedCategories?.[category]) void setCategoryCollapsed(category, false)
   void select(null)
 }
@@ -628,6 +632,9 @@ export function setNewDraft(patch: Partial<NewDraft>): void {
       if (!sameProvider || (account?.provider === 'antigravity' && account.models?.length && !account.models.some(o => o.value === next.model))) {
         next.model = patch.model ?? accountModel(account, s.prefs.defaultModel)
         next.effort = patch.effort ?? account?.defaultEffort ?? s.prefs.defaultEffort
+      }
+      if (patch.accountRouting === undefined && account && supportsAutoRouting(providerOf(account)) && (!prev || !supportsAutoRouting(providerOf(prev)))) {
+        next.accountRouting = 'auto'
       }
       next.fastMode = false
     }
@@ -668,7 +675,9 @@ export async function sendMessage(text: string, images: ImageAttachment[], files
       set(s => {
         const account = accountById(s.accounts, d.accountId)
         const resetGoogleMode = account?.provider === 'antigravity' && s.newDraft.accountId === d.accountId && s.newDraft.permissionMode === d.permissionMode
-        return { newDraft: { ...s.newDraft, fastMode: false, ...(resetGoogleMode ? { permissionMode: defaultAccountMode(account, s.prefs) } : {}) } }
+        const resetManual = !!account && supportsAutoRouting(providerOf(account)) && s.newDraft.accountId === d.accountId && s.newDraft.accountRouting === 'manual'
+        const base = { ...s.newDraft, fastMode: false, ...(resetGoogleMode ? { permissionMode: defaultAccountMode(account, s.prefs) } : {}), ...(resetManual ? { accountRouting: 'auto' as const } : {}) }
+        return { newDraft: resetManual ? resolveDraftRoute(base, s.accounts, draftActive(s.prefs, s.sessions, s.statuses)) : base }
       })
       return true
     } catch (e) {

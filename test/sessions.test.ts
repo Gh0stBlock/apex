@@ -1082,7 +1082,7 @@ describe('SessionManager', () => {
     await t.sm.shutdown()
   })
 
-  it('defers switching a busy Claude thread into auto mode until idle, respects model changes and keeps manual pins fixed', async () => {
+  it('defers switching a busy Claude thread into auto mode until idle, respects model changes and keeps manual pins fixed during reserve', async () => {
     const future = Math.ceil(Date.now() / 1000) + 3600
     t.store.patchAccount('a', {
       models: [{ value: 'opus', label: 'Opus 5.5', resolvedModel: 'claude-opus-5-5' }, { value: 'fable', label: 'Fable 5.2' }],
@@ -1092,15 +1092,22 @@ describe('SessionManager', () => {
       models: [{ value: 'opus', label: 'Opus 5.5', resolvedModel: 'claude-opus-5-5' }, { value: 'fable', label: 'Fable 5.2' }],
       usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.2, resetsAt: future + 1800 }, sevenDay: { utilization: 0.2, resetsAt: future + 86400 }, scoped: [{ label: 'Fable', utilization: 0.1, resetsAt: future + 86400, sharePercent: 50 }] }
     })
-    // Manual pin stays fixed even if prefs.autoSwitch is true.
+    // Manual pin stays fixed at 91% reserve even when prefs.autoSwitch is true, and stays fixed on a hard limit when prefs.autoSwitch is false.
     t.store.state.prefs.autoSwitch = true
     await t.sm.update('s1', { accountId: 'a', accountRouting: 'manual' })
     await t.sm.send('s1', 'Pinned work')
+    expect(t.store.session('s1').accountId).toBe('a')
+    expect(t.procs).toHaveLength(1)
+    t.sm.onAccountUsageUpdated('a')
+    await tick(30)
+    expect(t.procs[0].requests.some(r => r.subtype === 'interrupt')).toBe(false)
+    t.store.state.prefs.autoSwitch = false
     t.procs[0].say(limitMsg)
     t.procs[0].say(limitResult)
     await tick(80)
     expect(t.store.session('s1').accountId).toBe('a')
     expect(t.procs).toHaveLength(1)
+    t.store.state.prefs.autoSwitch = true
     // Enabling auto while busy defers the handover until the turn completes.
     await t.sm.send('s1', 'Busy work')
     await expect(t.sm.update('s1', { accountId: 'b', accountRouting: 'auto' })).resolves.toBeUndefined()
@@ -1117,6 +1124,69 @@ describe('SessionManager', () => {
     expect(t.store.session('s1').accountId).toBe('a')
     await t.sm.update('s1', { model: 'fable' })
     expect(t.store.session('s1').accountId).toBe('b')
+    await t.sm.shutdown()
+  })
+
+  it('auto-switches a manually pinned Claude thread on hard rate limits when prefs.autoSwitch is on, never to API accounts, and manual continueOn resumes background limits', async () => {
+    const future = Math.ceil(Date.now() / 1000) + 3600
+    const pauses: any[] = []
+    ;(t.sm as any).deps.onReservePause = (input: any) => pauses.push(input)
+    t.store.state.prefs.autoSwitch = true
+    t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.92, resetsAt: future }, sevenDay: { utilization: 0.2, resetsAt: future + 86400 } } })
+    t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.2, resetsAt: future + 1800 }, sevenDay: { utilization: 0.2, resetsAt: future + 86400 } } })
+    // API account is present too: automatic failover must never move to it.
+    t.store.state.accounts.push({ id: 'api', provider: 'abliteration', label: 'API', letter: 'P', color: '#444', kind: 'profile', configDir: null, loggedIn: true, models: [{ value: 'abliterated-model-large-v2', label: 'Large' }] })
+    await t.sm.update('s1', { accountId: 'a', accountRouting: 'manual' })
+
+    // 1. Foreground hard rate limit on a manual thread with prefs.autoSwitch = true switches to subscription account B and resends failed prompt.
+    await t.sm.send('s1', 'Foreground work')
+    expect(t.store.session('s1').accountId).toBe('a')
+    t.procs[0].say(limitMsg)
+    t.procs[0].say(limitResult)
+    await vi.waitFor(() => expect(t.procs).toHaveLength(2))
+    expect(t.store.session('s1').accountId).toBe('b')
+    expect(t.procs[1].sent).toEqual(['Foreground work'])
+    t.procs[1].say(ok)
+    await tick(30)
+
+    // 2. Background-task wake-up hard rate limit (prompt === null) on a manual thread with prefs.autoSwitch = true switches to A and sends RESUME_INTERRUPTED_PROMPT.
+    t.store.patchAccount('a', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.1, resetsAt: future }, sevenDay: { utilization: 0.2, resetsAt: future + 86400 } } })
+    t.procs[1].say(limitMsg)
+    t.procs[1].say(limitResult)
+    await vi.waitFor(() => expect(t.procs).toHaveLength(3))
+    expect(t.store.session('s1').accountId).toBe('a')
+    expect(t.procs[2].sent[0]).toContain('Continue the unfinished task')
+    t.procs[2].say(ok)
+    await tick(30)
+
+    // 3. When every other subscription Claude account is rejected, hard-limit failover parks in LimitManager and never moves to an API-billed account.
+    t.store.patchAccount('b', { usage: { status: 'rejected', resetsAt: future, updatedAt: Date.now(), fiveHour: { utilization: 1, resetsAt: future } } })
+    t.procs[2].say(limitMsg)
+    t.procs[2].say(limitResult)
+    await vi.waitFor(() => expect(pauses).toHaveLength(1))
+    expect(t.store.session('s1').accountId).toBe('a')
+    expect(t.procs).toHaveLength(3)
+    expect(pauses[0]).toMatchObject({ id: 's1', provider: 'claude', accountId: 'a', reason: 'limit' })
+
+    // 4. With prefs.autoSwitch = false, manual continueOn after a background-task rate limit (prompt === null) switches account and resumes automatically.
+    t.store.state.prefs.autoSwitch = false
+    t.store.patchAccount('b', { usage: { status: 'allowed', updatedAt: Date.now(), fiveHour: { utilization: 0.1, resetsAt: future }, sevenDay: { utilization: 0.2, resetsAt: future + 86400 } } })
+    t.procs[2].say(limitMsg)
+    t.procs[2].say(limitResult)
+    await tick(50)
+    expect(t.store.session('s1').accountId).toBe('a')
+    expect(t.procs).toHaveLength(3)
+    await t.sm.continueOn('s1', 'b')
+    expect(t.store.session('s1').accountId).toBe('b')
+    expect(t.procs).toHaveLength(4)
+    expect(t.procs[3].sent[0]).toContain('Continue the unfinished task')
+    t.procs[3].say(ok)
+    await tick(30)
+
+    // 5. Manual continueOn without an active limit (e.g. SignInBanner switch) only switches account and sends nothing.
+    await t.sm.continueOn('s1', 'a')
+    expect(t.store.session('s1').accountId).toBe('a')
+    expect(t.procs).toHaveLength(4)
     await t.sm.shutdown()
   })
 

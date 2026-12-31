@@ -495,3 +495,34 @@ it('stores live load-manager events and starts unread before any snapshot arrive
   event({type:'load-manager',view})
   expect(s.getState().loadManager).toEqual(view)
 })
+
+it('restores Auto routing when returning from Codex or starting a new conversation, while keeping an explicit manual pick on the current draft', async () => {
+  const s=await import('../src/renderer/src/store')
+  await s.boot()
+  const future=Math.ceil(Date.now()/1000)+3600
+  const claudeBusy:Account={id:'cli',kind:'cli',configDir:null,label:'Busy',letter:'B',color:'#000',loggedIn:true,usage:{status:'allowed',updatedAt:Date.now(),fiveHour:{utilization:0.95,resetsAt:future},sevenDay:{utilization:0.2,resetsAt:future+86400}}}
+  const claudeFree:Account={id:'free',kind:'profile',configDir:'/free',label:'Free',letter:'F',color:'#111',loggedIn:true,usage:{status:'allowed',updatedAt:Date.now(),fiveHour:{utilization:0.1,resetsAt:future+600},sevenDay:{utilization:0.1,resetsAt:future+86400}}}
+  const codex:Account={id:'codex-cli',provider:'codex',kind:'cli',configDir:'/cx',label:'ChatGPT',letter:'O',color:'#222',loggedIn:true,models:[{value:'gpt-test',label:'GPT'}]}
+  event({type:'accounts',accounts:[claudeBusy,claudeFree,codex]})
+
+  // Switching to Codex forces manual routing; returning to Claude without an explicit manual pick restores auto routing.
+  s.setNewDraft({accountId:'codex-cli'})
+  expect(s.getState().newDraft).toMatchObject({accountId:'codex-cli',accountRouting:'manual'})
+  s.setNewDraft({accountId:'cli'})
+  expect(s.getState().newDraft).toMatchObject({accountId:'free',accountRouting:'auto'})
+
+  // Explicitly picking a specific Claude account pins manual for this draft only.
+  s.setNewDraft({accountId:'cli',accountRouting:'manual',cwd:'/fixture'})
+  expect(s.getState().newDraft).toMatchObject({accountId:'cli',accountRouting:'manual'})
+
+  // Starting a new conversation resets draft routing back to auto and routes to the free account.
+  s.newSession()
+  expect(s.getState().newDraft).toMatchObject({accountId:'free',accountRouting:'auto'})
+
+  // Sending a one-off manually pinned draft also resets the next draft back to auto.
+  s.setNewDraft({accountId:'cli',accountRouting:'manual',cwd:'/fixture'})
+  window.relais.start=vi.fn(async()=>'started-id')
+  expect(await s.sendMessage('One-off pinned prompt',[])).toBe(true)
+  expect(window.relais.start).toHaveBeenCalledWith(expect.objectContaining({accountId:'cli',accountRouting:'manual'}),'One-off pinned prompt',[],[],expect.any(String))
+  expect(s.getState().newDraft).toMatchObject({accountId:'free',accountRouting:'auto'})
+})
