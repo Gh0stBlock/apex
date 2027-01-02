@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 30
     env:
       APEX_TELEMETRY: '0'
@@ -28,7 +28,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm run test
+      - run: npx vitest run --maxWorkers=2 && node --test telemetry-worker/test.mjs
       - name: iPhone bridge
         # Its tests already ran with the others.
         run: npm run typecheck:iphone
