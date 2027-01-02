@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom'
 import { ABLITERATION_CONSOLE } from '../../../shared/abliteration'
 import { ACTIVITY_LABELS, conversationActivity } from '../../../shared/activity'
 import { EXPERIENTIAL_CONSOLE } from '../../../shared/experiential'
+import { GROK_CONSOLE } from '../../../shared/grok'
 import { knownFileIndex, knownMediaPaths } from '../../../shared/knownFiles'
 import { isModuleEnabled } from '../../../shared/modules'
 import type { ReceiptEngine } from '../../../shared/pendingMessages'
@@ -75,7 +76,7 @@ function LimitBanner({ sessionId, limit, accounts }: { sessionId: string; limit:
         </div>
       </div>
       <div className="banner-actions">
-        {isApiAccount(from) && <button type="button" className="btn" onClick={() => void api.openExternal(from?.provider === 'experiential' ? EXPERIENTIAL_CONSOLE : ABLITERATION_CONSOLE)}>{t('Gérer les crédits', 'Manage credits')} ↗</button>}
+        {isApiAccount(from) && <button type="button" className="btn" onClick={() => void api.openExternal(from?.provider === 'experiential' ? EXPERIENTIAL_CONSOLE : from?.provider === 'grok-api' ? GROK_CONSOLE : ABLITERATION_CONSOLE)}>{t('Gérer les crédits', 'Manage credits')} ↗</button>}
         {others.map(a => <button type="button" key={a.id} className="btn primary" onClick={() => void continueOn(sessionId, a.id)}><Badge account={a} size={15} /> {t('Continuer sur', 'Continue on')} {a.label}</button>)}
         {limit.reserve && limit.autoResume && <button type="button" className="btn" onClick={() => void overrideReserve(sessionId)}>{t('Continuer quand même (marge)', 'Use reserve now')}</button>}
         {limit.autoResume && <button type="button" className="btn" onClick={() => void cancelLimitPause(sessionId)}>{t('Annuler la reprise auto', 'Cancel auto-resume')}</button>}

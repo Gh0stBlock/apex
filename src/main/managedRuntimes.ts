@@ -138,7 +138,7 @@ export class ManagedRuntimes {
         if(controller.signal.aborted)throw Error('Préparation annulée.')
         if(verifyMain) {
           if(this.deps.verify)await this.deps.verify(binary,engine,spec.version)
-          else await new Promise<void>((resolve,reject)=>execFile(binary,['--version'],{timeout:20000,maxBuffer:8192,signal:controller.signal,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:directory,CLAUDE_CONFIG_DIR:directory,CODEX_HOME:directory,AGY_CLI_DISABLE_AUTO_UPDATE:'true',DISABLE_AUTOUPDATER:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}},(error,stdout)=>!error && new RegExp(`(?:^|\\s)${spec.version.replace(/\./g,'\\.')}(?:\\s|$)`).test(stdout)?resolve():reject(Error('La version du moteur n’a pas pu être vérifiée.'))))
+          else await new Promise<void>((resolve,reject)=>execFile(binary,['--version'],{timeout:20000,maxBuffer:8192,signal:controller.signal,env:{PATH:'/usr/bin:/bin:/usr/sbin:/sbin',HOME:directory,CLAUDE_CONFIG_DIR:directory,CODEX_HOME:directory,GROK_HOME:directory,GROK_DISABLE_AUTOUPDATER:'1',AGY_CLI_DISABLE_AUTO_UPDATE:'true',DISABLE_AUTOUPDATER:'1',CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1'}},(error,stdout)=>!error && new RegExp(`(?:^|\\s)${spec.version.replace(/\./g,'\\.')}(?:\\s|$)`).test(stdout)?resolve():reject(Error('La version du moteur n’a pas pu être vérifiée.'))))
         }
         if(controller.signal.aborted)throw Error('Préparation du moteur annulée.')
         renameSync(binary,dest)

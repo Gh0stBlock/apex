@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { accountMode, accountModel, defaultAccountMode, permissionModesFor } from '../../../shared/accountModels'
+import { isGrokProvider } from '../../../shared/grok'
 import { primaryAccountUsage } from '../../../shared/accountUsage'
 import { accountReserveState, isFullQuotaActive, parseActiveAccountCounts, providerReserveStatus, routeProviderAccount, supportsAutoRouting, type AutoRoutedProvider } from '../../../shared/quota'
 import { currentUtilization, DEFAULT_MODEL, EFFORTS, FALLBACK_MODELS, isApiAccount, PERMISSION_MODES, PROVIDER_NAMES, providerOf, type Account, type AccountRouting, type Effort, type PermissionMode, type Prefs, type Provider } from '../../../shared/types'
@@ -187,11 +188,13 @@ export function buildAccountPickerData({
   const claudeAccounts = accounts.filter(a => providerOf(a) === 'claude')
   const codexAccounts = accounts.filter(a => providerOf(a) === 'codex')
   const googleAccounts = accounts.filter(a => providerOf(a) === 'antigravity')
+  const grokAccounts = accounts.filter(a => providerOf(a) === 'grok')
   const apiAccounts = accounts.filter(a => isApiAccount(a))
   const accountOptions: MenuOption<string>[] = [
     ...(claudeAccounts.length ? [providerGroupOption('claude', 'Claude', claudeAccounts)] : []),
     ...codexAccounts.map(a => directAccountOption(a)),
     ...(googleAccounts.length ? [providerGroupOption('antigravity', 'Google', googleAccounts)] : []),
+    ...grokAccounts.map(a => directAccountOption(a)),
     ...apiAccounts.map(a => directAccountOption(a, t('Comptes API', 'API accounts')))
   ]
   const anyAccountEnabled = accountOptions.some(o => !o.disabled || o.children?.some(c => !c.disabled))
@@ -259,7 +262,7 @@ export function useAgentPickers({ accounts, prefs, activeKey, rawAccountId, rawA
     ? routeProviderAccount(accounts, rawProvider, model, { preferredId: rawAccountId, includeBlocked: true, active, stayOnPreferred: hasSession, fullQuota })
     : undefined
   const account = accountRouting === 'auto' && (!hasSession || !held) ? route?.account ?? rawAccount : rawAccount
-  const google = rawProvider === 'antigravity', isCodex = providerOf(account) === 'codex', apiAccount = isApiAccount(account)
+  const google = rawProvider === 'antigravity', isCodex = providerOf(account) === 'codex', isGrok = isGrokProvider(providerOf(account)), apiAccount = isApiAccount(account)
   const mode = accountMode(account, permissionMode ?? defaultAccountMode(account, prefs ?? { defaultMode: 'default' }))
   const modelOptions = useMemo(() => buildModelOptions(account, model, prefs?.defaultModel, t, currentHint), [account, model, language, prefs?.defaultModel])
   const accountPicker = useMemo(
@@ -268,12 +271,12 @@ export function useAgentPickers({ accounts, prefs, activeKey, rawAccountId, rawA
   )
   return {
     ...accountPicker, route, account, accountId: account?.id ?? rawAccountId, google,
-    efforts: isCodex || google || apiAccount ? account?.models?.find(m => m.value === model)?.efforts ?? [] : EFFORTS,
+    efforts: isCodex || google || isGrok || apiAccount ? account?.models?.find(m => m.value === model)?.efforts ?? [] : EFFORTS,
     mode, modes: permissionModesFor(providerOf(account)), modeLabel: t(PERMISSION_MODES.find(o => o.value === mode)?.label ?? mode),
     ModeIcon: mode === 'plan' ? IconPen : mode === 'bypassPermissions' ? IconShieldOff : IconShield,
     modelPicker: {
       className: 'composer-model', value: model, options: modelOptions, valueLabel: modelLabel(model, account),
-      title: google ? t('Modèles Gemini', 'Gemini models') : account?.provider === 'experiential' ? t('Modèles Experiential', 'Experiential models') : apiAccount ? t('Modèles Abliteration', 'Abliteration models') : isCodex ? t('Modèles OpenAI', 'OpenAI models') : t('Modèles Claude', 'Claude models'),
+      title: google ? t('Modèles Gemini', 'Gemini models') : isGrok ? t('Modèles Grok', 'Grok models') : account?.provider === 'experiential' ? t('Modèles Experiential', 'Experiential models') : apiAccount ? t('Modèles Abliteration', 'Abliteration models') : isCodex ? t('Modèles OpenAI', 'OpenAI models') : t('Modèles Claude', 'Claude models'),
       trigger: <span className="trigger-content"><span className="composer-picker-label">{modelLabel(model, account)}</span></span>
     },
     /** A model that does not take the current effort comes with its own. */

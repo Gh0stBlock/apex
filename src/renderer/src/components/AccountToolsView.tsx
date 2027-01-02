@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ANTIGRAVITY_HELP, ANTIGRAVITY_REMOTE } from '../../../shared/antigravity'
 import { ABLITERATION_CONSOLE } from '../../../shared/abliteration'
 import { EXPERIENTIAL_CONSOLE } from '../../../shared/experiential'
+import { GROK_CONSOLE, GROK_HELP, isGrokProvider } from '../../../shared/grok'
 import { mergeConnectedTools, type AccountLocalTools, type AccountSetupCheck } from '../../../shared/onboarding'
 import { isApiAccount, providerOf, PROVIDER_LABELS, type Account } from '../../../shared/types'
 import { useI18n } from '../i18n'
@@ -31,11 +32,11 @@ export function AccountToolsView({ account, check, localInfo, mode, busy = false
   const [open, setOpen] = useState(mode === 'inline')
   const [scanning, setScanning] = useState(false)
   const provider = providerOf(account)
-  const claude = provider === 'claude', codex = provider === 'codex', google = provider === 'antigravity', apiAccount = isApiAccount(account)
+  const claude = provider === 'claude', codex = provider === 'codex', google = provider === 'antigravity', grok = isGrokProvider(provider), apiAccount = isApiAccount(account)
   const tools = mergeConnectedTools(check?.connectors, check?.localTools ?? localInfo?.localTools)
   const mcpPath = check?.mcpConfigPath ?? localInfo?.mcpConfigPath
   const cloudReady = claude && (check?.cloudAccess === 'verified' || !!account.cloudEnvId)
-  const portal = google ? ANTIGRAVITY_REMOTE : provider === 'experiential' ? EXPERIENTIAL_CONSOLE : provider === 'abliteration' ? ABLITERATION_CONSOLE : claude ? CLAUDE_CLOUD_URL : CODEX_CLOUD_URL
+  const portal = google ? ANTIGRAVITY_REMOTE : provider === 'grok-api' ? GROK_CONSOLE : grok ? GROK_HELP : provider === 'experiential' ? EXPERIENTIAL_CONSOLE : provider === 'abliteration' ? ABLITERATION_CONSOLE : claude ? CLAUDE_CLOUD_URL : CODEX_CLOUD_URL
 
   const scan = async () => {
     if (scanning || busy) return
@@ -58,7 +59,12 @@ export function AccountToolsView({ account, check, localInfo, mode, busy = false
             { label: t('Google Remote Agents', 'Google Remote Agents'), url: ANTIGRAVITY_REMOTE, requireLogin: true },
             { label: t('Docs outils & ACP', 'Tools & ACP docs'), url: ANTIGRAVITY_HELP }
           ]
-        : [{ label: t('Ouvrir la configuration officielle', 'Open official configuration'), url: portal, requireLogin: true }]
+        : grok
+          ? [
+              { label: t('Console xAI', 'xAI Console'), url: GROK_CONSOLE },
+              { label: t('Documentation Grok', 'Grok docs'), url: GROK_HELP }
+            ]
+          : [{ label: t('Ouvrir la configuration officielle', 'Open official configuration'), url: portal, requireLogin: true }]
 
   const actions = (
     <div className={mode === 'inline' ? 'setup-service-actions' : 'account-tools-actions'}>
@@ -72,7 +78,7 @@ export function AccountToolsView({ account, check, localInfo, mode, busy = false
       )}
       {mcpPath && typeof api.reveal === 'function' && (
         <button type="button" className="btn small" disabled={busy} onClick={() => runAction(api.reveal(mcpPath))}>
-          {google ? 'mcp_config.json' : codex ? 'config.toml' : t('Config MCP locale', 'Local MCP config')}
+          {google ? 'mcp_config.json' : codex || grok ? 'config.toml' : t('Config MCP locale', 'Local MCP config')}
         </button>
       )}
       {mode === 'drawer' && (
@@ -140,7 +146,9 @@ export function AccountToolsView({ account, check, localInfo, mode, busy = false
               ? t('Connecte le cloud Claude (GitHub) et tes connecteurs (Slack, Gmail, Notion, Drive) sur ton compte, puis actualise ici.', 'Connect Claude cloud (GitHub) and your connectors (Slack, Gmail, Notion, Drive) on your account, then scan here.')
               : codex
                 ? t('Configure les environnements Codex (GitHub), tes connecteurs ChatGPT ou tes serveurs MCP locaux dans config.toml.', 'Configure Codex cloud environments (GitHub), ChatGPT connectors, or local MCP servers in config.toml.')
-                : t('Configure tes projets Google Remote Agents dans le cloud et tes serveurs MCP locaux dans mcp_config.json.', 'Configure Google Remote Agents projects in the cloud and local MCP servers in mcp_config.json.')}
+                : grok
+                  ? t('Configure tes serveurs MCP locaux Grok dans config.toml.', 'Configure local Grok MCP servers in config.toml.')
+                  : t('Configure tes projets Google Remote Agents dans le cloud et tes serveurs MCP locaux dans mcp_config.json.', 'Configure Google Remote Agents projects in the cloud and local MCP servers in mcp_config.json.')}
           </p>
           {actions}
           {check?.cloudError && <div className="muted small">{t(check.cloudError)}</div>}

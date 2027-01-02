@@ -8,7 +8,8 @@ export const PREF_MODULE_IDS = [
   'jarvis',
   'design',
   'loadManager',
-  'apexChats'
+  'apexChats',
+  'jarvisAccess'
 ] as const
 
 export type PrefModuleId = (typeof PREF_MODULE_IDS)[number]
@@ -129,6 +130,19 @@ export const APEX_MODULES: readonly ModuleDefinition[] = [
     where: { fr: 'Haut barre latérale', en: 'Sidebar header' },
     requirement: { fr: 'Source locale Apex', en: 'Local Apex source' },
     showInSetup: false,
+    developerOnly: true
+  },
+  {
+    id: 'jarvisAccess',
+    name: { fr: 'Accès de Jarvis', en: 'Jarvis access' },
+    tagline: {
+      fr: 'Laisse l’app vocale Jarvis chercher, ouvrir et lire tes conversations, écrans et quotas. Écrire, lancer, arrêter ou ranger demande une touche. Jamais d’autorisation, de compte ni de suppression.',
+      en: 'Lets the Jarvis voice app find, open and read your conversations, screens and quotas. Writing, starting, stopping or tidying up needs a key press. Never an approval, an account or a deletion.'
+    },
+    where: { fr: 'App vocale Jarvis', en: 'Jarvis voice app' },
+    requirement: { fr: 'App Jarvis sur ce Mac', en: 'Jarvis app on this Mac' },
+    showInSetup: false,
+    sensitive: true,
     developerOnly: true
   }
 ] as const

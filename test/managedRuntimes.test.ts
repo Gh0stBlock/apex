@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os'
 import {join,dirname} from 'node:path'
 import {afterEach,expect,it,vi} from 'vitest'
 import {ManagedRuntimes,binaryWithPreparation,installedManagedRuntime,installedManagedRuntimes,managedRuntimePath,missingManagedCompanions,runningManagedVersions} from '../src/main/managedRuntimes'
-import type {RuntimeArtifact} from '../src/shared/managedRuntimes'
+import {RUNTIME_ARTIFACTS,type RuntimeArtifact} from '../src/shared/managedRuntimes'
 const roots:string[]=[]
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true})})
 function fixture(){const root=mkdtempSync(join(tmpdir(),'apex-managed-runtime-'));roots.push(root);const bytes=Buffer.from('fixture native runtime'),spec:RuntimeArtifact={version:'2.1.281',publishedAt:'2026-09-23T02:33:18Z',url:'https://downloads.claude.ai/fixture/claude',sha256:createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length},fetcher=vi.fn<typeof fetch>().mockImplementation(async()=>new Response(bytes)),verify=vi.fn(async()=>{}),service=new ManagedRuntimes(root,{artifact:()=>spec,fetch:fetcher,verify});return{root,bytes,spec,fetcher,verify,service}}
@@ -142,4 +142,15 @@ it('installs verified companion binaries beside Codex and repairs a missing comp
   await service.install('codex',spec)
   expect(fetched).toEqual([spec.companions![0].url])
   expect(readFileSync(compPath)).toEqual(compPayload)
+})
+it('pins an official reviewed Grok binary for arm64 and x64 from an allowlisted host',()=>{
+  for(const arch of ['arm64','x64'] as const) {
+    const spec=RUNTIME_ARTIFACTS.grok[arch]
+    expect(spec.version).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(new URL(spec.url).hostname).toBe('storage.googleapis.com')
+    expect(spec.sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(spec.bytes).toBeGreaterThan(100_000_000)
+    expect(Date.now()-Date.parse(spec.publishedAt)).toBeGreaterThanOrEqual(14*86_400_000)
+  }
+  expect(managedRuntimePath('/fixture/data','grok','arm64')).toBe(`/fixture/data/engines/grok/${RUNTIME_ARTIFACTS.grok.arm64.version}/arm64/grok`)
 })

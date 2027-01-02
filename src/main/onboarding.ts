@@ -11,6 +11,8 @@ import {childEnv,claudeBin,codexBin,HOME,cliGlobalConfigPath,refreshBinaryDiscov
 import type {ManagedRuntimes} from './managedRuntimes'
 import {accountMode} from '../shared/accountModels'
 import {antigravityProfile} from './antigravityProfiles'
+import {isGrokProvider} from '../shared/grok'
+import {grokProfileDir} from './grokRpc'
 import {writeFileAtomic,writeJsonAtomic} from './atomicFile'
 
 const quote=(value:string)=>`'${value.replace(/'/g,`'\\''`)}'`
@@ -83,6 +85,13 @@ export function readAccountLocalTools(account:Account,dirs:{home?:string;storeDi
     const mcpFile=join(configDir,'mcp_config.json')
     const names=readJsonMcpServerNames(mcpFile)
     const reveal=existsSync(mcpFile)?mcpFile:existsSync(configDir)?configDir:existsSync(profileDir)?profileDir:undefined
+    return {localTools:names,...(reveal?{mcpConfigPath:reveal}:{})}
+  }
+  if(isGrokProvider(provider)){
+    const dir=account.configDir ?? (() => { try { return grokProfileDir(dirs.storeDir,account.id) } catch { return join(home,'.grok') } })()
+    const toml=join(dir,'config.toml')
+    const names=readCodexTomlMcpServerNames(toml)
+    const reveal=existsSync(toml)?toml:existsSync(dir)?dir:undefined
     return {localTools:names,...(reveal?{mcpConfigPath:reveal}:{})}
   }
   return {localTools:[]}

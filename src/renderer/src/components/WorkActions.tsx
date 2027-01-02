@@ -194,7 +194,8 @@ function AccountField({
         )}
         {!items.length && <option value="">{t('Aucun compte disponible', 'No available account')}</option>}
         {items.map((a) => {
-          const provider = providerOf(a) === 'antigravity' ? 'Gemini' : providerOf(a) === 'codex' ? 'Codex' : 'Claude'
+          const p = providerOf(a)
+          const provider = p === 'antigravity' ? 'Gemini' : p === 'codex' ? 'Codex' : p === 'grok' || p === 'grok-api' ? 'Grok' : 'Claude'
           return <option key={a.id} value={a.id}>{a.label.toLowerCase() === provider.toLowerCase() ? a.label : a.label + ' · ' + provider}</option>
         })}
       </select>

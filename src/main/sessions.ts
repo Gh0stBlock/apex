@@ -58,6 +58,7 @@ import {fastModeAvailable, nativeFastMode, supportsFastMode, type FastModeStatus
 import {confirmedMessageReceipts,type MessageReceipt} from '../shared/pendingMessages'
 import {promptWithFiles,type MessageFile,type LocalMessageFile} from '../shared/fileAttachments'
 import {historyLimit,MAX_HISTORY_ITEMS,type ConversationOpenOptions} from '../shared/history'
+import {isGrokProvider} from '../shared/grok'
 import {abliterationCliModel} from '../shared/abliteration'
 import {experientialCliModel} from '../shared/experiential'
 import {modelEffort} from '../shared/accountModels'
@@ -266,7 +267,7 @@ export class SessionManager {
     this.envFor = deps.envFor ?? childEnv
     this.holders = deps.holders ?? ((own,maxAgeMs) => foreignHolders(own,maxAgeMs))
     this.reaper = setInterval(() => this.reapIdle(), 60 * 1000)
-    for(const [id,record] of Object.entries(deps.store.state.sessions))if(!record.deleted && record.provider!=='codex' && record.provider!=='antigravity' && record.outgoingMessages?.length)this.rt(id)
+    for(const [id,record] of Object.entries(deps.store.state.sessions))if(!record.deleted && record.provider!=='codex' && record.provider!=='antigravity' && !isGrokProvider(record.provider) && record.outgoingMessages?.length)this.rt(id)
   }
 
   // ---- runtime bookkeeping ----
@@ -910,7 +911,11 @@ export class SessionManager {
       if(apiAccount && !option)throw Error('Modèle API indisponible. Vérifie ce compte dans Réglages.')
       const spawnedMode = meta.permissionMode ?? this.deps.store.state.prefs.defaultMode
       let env=await this.envFor(account.configDir)
-      if(apiAccount)env=this.deps.accounts.apiService(account)!.environment(account,spawnedModel!,env)
+      if(apiAccount) {
+        const claudeApi=account.provider==='experiential'?this.deps.accounts.experiential:account.provider==='abliteration'?this.deps.accounts.abliteration:undefined
+        if(!claudeApi)throw Error('Compte API incompatible avec le moteur Claude.')
+        env=claudeApi.environment(account,spawnedModel!,env)
+      }
       Object.assign(env,this.deps.loadEnv?.(r.id))
       // The CLI needs both this variable and the initialize option below.
       const suggestions=!apiAccount && this.deps.store.state.prefs.promptSuggestions!==false

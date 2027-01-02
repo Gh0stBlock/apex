@@ -377,9 +377,15 @@ esac
       await click('Routines', byText('.sidebar-shortcuts button', 'Routines'))
       await until('the routine and its state', `['Weekly backup check', 'Not run yet'].every((text) => document.querySelector('.recurrences-modal .routines')?.innerText.includes(text))`)
     })
-    await step('change a setting', async () => {
+    await step('add account providers include xAI Grok', async () => {
       await click('Close', `document.querySelector('.recurrences-modal .modal-head .icon-button')`)
       await click('Settings', `document.querySelector('.settings-button')`)
+      await click('Add account', `document.querySelector('[data-testid="add-account-toggle"]')`)
+      await until('xAI Grok providers', `['xAI · Grok', 'xAI · Grok API'].every((text) => document.querySelector('.add-account .provider-tabs')?.innerText.includes(text))`)
+      await click('xAI · Grok', byText('.add-account .provider-tabs button', 'xAI · Grok'))
+      await until('Grok sign-in button', `document.querySelector('.add-account .btn.primary')?.innerText.includes('Grok')`)
+    })
+    await step('change a setting', async () => {
       await click('General', `document.querySelector('[data-settings-tab="general"]')`)
       const toggle = `${byText('label.toggle-row', 'Only what matters')}?.querySelector('input')`
       await until('the notification choice', `${toggle}?.checked === true`)

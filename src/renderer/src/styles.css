@@ -713,7 +713,10 @@ input, textarea { font: inherit; color: inherit; }
   border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px;
 }
 .provider-tabs button[aria-pressed='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.provider-tab-icon { width: 14px; height: 14px; object-fit: contain; flex-shrink: 0; }
+.provider-tab-icon { width: 14px; height: 14px; object-fit: contain; flex-shrink: 0; filter: brightness(0); opacity: 0.78; }
+@media (prefers-color-scheme: dark) {
+  .provider-tab-icon { filter: none; opacity: 0.92; }
+}
 
 .recurrences-button { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 8px; text-align: left; }
 .recurrences-button:hover { background: var(--hover); }

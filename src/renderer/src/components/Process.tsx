@@ -1,5 +1,6 @@
 import { memo,useEffect,useMemo, useState } from 'react'
 import type { Item,Provider } from '../../../shared/types'
+import { isGrokProvider } from '../../../shared/grok'
 import { ItemView, toolSummary } from './Items'
 import { Markdown } from './Markdown'
 import { IconChevron } from './icons'
@@ -49,19 +50,25 @@ export const Process = memo(function Process({items, active,waiting=false,starti
   const tools = items.filter((item): item is Extract<Item, {kind: 'tool'}> => item.kind === 'tool')
   const errors = tools.filter((item) => item.isError).length
   const google = provider === 'antigravity'
+  const grok = isGrokProvider(provider)
   const liveGoogle = active && google
+  const liveGrok = active && grok
   const currentTool = tools.findLast(tool => !tool.done)
   const action = (tool: typeof tools[number]) => {
     const {label, detail} = toolSummary(tool.name, tool.input, tool.toolKind, tool.location)
     return [t(label), detail].filter(Boolean).join(' · ')
   }
-  const lastPublicUpdate = liveGoogle ? draft?.trim().split(/\n\s*\n/).at(-1)?.trim() : undefined
+  const lastPublicUpdate = (liveGoogle || liveGrok) ? draft?.trim().split(/\n\s*\n/).at(-1)?.trim() : undefined
   const current = active && !waiting && currentTool ? action(currentTool) : undefined
   const liveState = waiting ? t('En attente de ta réponse','Waiting for your response')
     : current ?? (liveGoogle ? starting ? t('Connexion à Antigravity…','Connecting to Antigravity…')
       : lastPublicUpdate ? t('Gemini rédige sa réponse…','Gemini is writing…')
       : thinking ? t('Gemini réfléchit…','Gemini is thinking…')
       : t('En attente de la suite de Gemini…','Waiting for Gemini…')
+    : liveGrok ? starting ? t('Connexion à Grok…','Connecting to Grok…')
+      : lastPublicUpdate ? t('Grok rédige sa réponse…','Grok is writing…')
+      : thinking ? t('Grok réfléchit…','Grok is thinking…')
+      : t('Grok travaille…','Grok is working…')
     : t(thinking ? 'Réflexion…' : 'En cours…', thinking ? 'Thinking…' : 'Working…'))
   const lastTool = tools.at(-1)
   const progressLabel = progress && `${t(progress.source==='tasks'?'Tâches suivies':'Étapes',progress.source==='tasks'?'Tracked tasks':'Steps')} ${progress.completed}/${progress.total}`
@@ -92,7 +99,7 @@ export const Process = memo(function Process({items, active,waiting=false,starti
     </div>}
     {lastPublicUpdate && !open && <div className="process-live-text">{lastPublicUpdate.slice(0,500)}</div>}
     {liveGoogle && !starting && !waiting && !lastTool && !progress && !draft && <AwaitingGoogleAction startedAt={startedAt} acknowledged={acknowledged}/>}
-    {open && google && progress && <ol className="todos process-plan">{progress.steps.map((step,index)=><li key={index} className={step.status} aria-current={step.status==='in_progress'?'step':undefined}>
+    {open && (google || grok) && progress && <ol className="todos process-plan">{progress.steps.map((step,index)=><li key={index} className={step.status} aria-current={step.status==='in_progress'?'step':undefined}>
       <span className="todo-box">{step.status==='completed'?'✓':step.status==='in_progress'?'◐':''}</span>{step.label}
     </li>)}</ol>}
     {open && <div className="process-body">{usage && <><div className="process-token-detail">{detail}</div><ApiCost provider={provider} usage={usage} simulationModel={simulationModel}/></>}{items.filter((item) => item.kind !== 'usage' && item.kind!=='plan').map((item) => <div key={item.id} data-message-id={item.id} tabIndex={-1} className={searchItemId===item.id?'search-message-highlight':undefined}><ItemView item={item} /></div>)}{draft && <div className="msg assistant streaming"><Markdown text={draft} streaming /></div>}</div>}

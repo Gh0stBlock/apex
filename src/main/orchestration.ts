@@ -10,6 +10,7 @@ import {automaticTitle} from '../shared/titles'
 import {conversationLink} from '../shared/conversationLinks'
 import {conversationBusy,REQUEST_ID,MAX_WORKER_STARTS,MAX_CONVERSATION_MESSAGES,MAX_CONVERSATION_MESSAGES_PER_HOUR,MAX_CONVERSATION_CONFIGS,orchestrationExcerpt,orchestrationHistory,orchestrationMatch,orchestrationQuery,orchestrationSummary,orchestrationText,type WorkerMission,type WorkerStartReceipt,type ConversationMessageReceipt,type ConversationConfigReceipt} from '../shared/orchestration'
 import {providerOf,isApiAccount,type Account,type ConversationSnapshot,type Effort,type NewSessionInput,type SessionPatch,type SessionSummary} from '../shared/types'
+import {isGrokProvider} from '../shared/grok'
 import {effortChoices,modelChoices} from '../shared/jarvis/plan'
 import {conversationQuota,quotaWindows,modelQuota,sharedQuota} from '../shared/quota'
 import {fastModeAvailable} from '../shared/fastMode'
@@ -43,6 +44,7 @@ interface Deps {
   /** Loads a conversation's timeline without blocking, before the synchronous correspondence checks read it. */
   warmMessages?:(id:string)=>Promise<unknown>
   deliverGoogle?:(id:string,messageId:string,sourceId:string,text:string)=>void
+  deliverGrok?:(id:string,messageId:string,sourceId:string,text:string)=>void
   send?:(id:string,text:string,valid:()=>boolean)=>Promise<unknown>
   hasPending?:(id:string)=>boolean
   configure?:(id:string,patch:SessionPatch,valid:()=>boolean)=>Promise<void>
@@ -615,7 +617,7 @@ export class Orchestration {
     if(permissionRank(this.effectivePermissionMode(source))<permissionRank(this.effectivePermissionMode(target)))throw Error('Une conversation restreinte ne peut pas piloter automatiquement une conversation avec moins de garde-fous.')
     const unavailable=target.archived || target.heldElsewhere || target.transition==='switching' || !!target.scheduledAccountId || !this.deps.store.account(target.accountId)?.loggedIn
     const held=unavailable || target.status==='waiting' || this.deps.hasPending(targetId) || !!this.deps.quotaHeld?.(targetId)
-    const deliver=target.provider==='antigravity'?(this.deps.deliverGoogle ?? this.deps.deliverHeld):this.deps.deliverHeld
+    const deliver=target.provider==='antigravity'?(this.deps.deliverGoogle ?? this.deps.deliverHeld):isGrokProvider(target.provider)?(this.deps.deliverGrok ?? this.deps.deliverHeld):this.deps.deliverHeld
     if(held && !deliver)throw Error('La destination est indisponible ou attend une réponse de l’utilisateur.')
     if(Object.keys(this.deps.store.session(id).conversationMessages ?? {}).length>=MAX_CONVERSATION_MESSAGES)throw Error('Cette conversation a atteint sa limite de reçus d’envoi.')
     if(Object.values(this.deps.store.session(id).conversationMessages ?? {}).filter(item=>item.createdAt>Date.now()-3_600_000).length>=MAX_CONVERSATION_MESSAGES_PER_HOUR)throw Error('Limite de 30 messages entre conversations par heure atteinte pour ce fil.')

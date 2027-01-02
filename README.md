@@ -4,7 +4,7 @@
 
 # Apex
 
-**Claude Code, OpenAI Codex and Google Antigravity in one native Mac &amp; iPhone app.**<br/>
+**Claude Code, OpenAI Codex, Google Antigravity and xAI Grok in one native Mac &amp; iPhone app.**<br/>
 One workspace, multi-account failover, built-in agent browser, and private iPhone companion.
 
 <p>
@@ -43,7 +43,7 @@ One workspace, multi-account failover, built-in agent browser, and private iPhon
         <ol>
           <li>Download <code>Apex-*-mac-arm64.zip</code> from <a href="https://github.com/Gh0stBlock/apex/releases/latest">Latest Release</a>.</li>
           <li>Unzip and drag <strong>Apex</strong> into <strong>Applications</strong>.</li>
-          <li>Open it and sign in to Claude, ChatGPT, or Google.</li>
+          <li>Open it and sign in to Claude, ChatGPT, Google, or Grok.</li>
         </ol>
       </div>
       <p><sub>Terminal install (from a clone): <code>./scripts/install-apex.sh</code></sub></p>

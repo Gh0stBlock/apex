@@ -1046,7 +1046,8 @@ final class AppStore {
         do {
             var query: [(String, String)] = [("limit", "60")]
             let clientEpoch = client.epoch
-            if !force, supportsConditionalConv, !m.items.isEmpty, let syncedSeq = m.syncedSeq, !clientEpoch.isEmpty, m.syncedEpoch == clientEpoch {
+            let accepted = m.acceptedOutgoingIds
+            if !force, accepted.isEmpty, supportsConditionalConv, !m.items.isEmpty, let syncedSeq = m.syncedSeq, !clientEpoch.isEmpty, m.syncedEpoch == clientEpoch {
                 query.append(("ifSeq", String(syncedSeq)))
             }
             let target = Wire.target(["conv", id], query: query)
@@ -1058,18 +1059,21 @@ final class AppStore {
             // The newest page shows at once. When it stops inside a long agent turn, that turn's opening
             // message is fetched afterwards: waiting for it cost up to 6 sequential round trips (seconds
             // after a notification) before the new reply appeared.
-            let hadOutgoing = !m.outgoing.isEmpty
+            let beforeOutgoing = m.outgoing.count
             m.replace(with: page, epoch: clientEpoch.isEmpty ? nil : clientEpoch)
+            m.settleAccepted(accepted, shownBy: page.items ?? [])
             if presentAtRequest, connection == connectionID, id == selected, presenceConversationId == id { liveCoverage.begin(id, connection: connection) }
             if let s = page.status { updateSessionStatus(id, s) }
             lastPageAt[id] = Date()
             for ev in m.takeBufferedEvents(after: page.seq ?? 0) { handle(ev) }
             noteNotificationOpenShown(id)
-            if page.unchanged != true {
+            if page.unchanged != true || m.outgoing.count != beforeOutgoing {
                 saveConversation(id, m)
-                if hadOutgoing && m.outgoing.isEmpty { Cache.saveStateAsync(cachedStateSnapshot()) }
+                if beforeOutgoing > 0 && m.outgoing.isEmpty { Cache.saveStateAsync(cachedStateSnapshot()) }
+            }
+            if page.unchanged != true {
                 if let first = page.items?.first, first.kind != "user", page.cursor != nil, !m.hasTurnStart(atOrBefore: first.id) {
-                    await backfillTurnStart(id, m, from: page.cursor, client: client, generation: gen, pageToken: token)
+                    await backfillTurnStart(id, m, from: page.cursor, accepted: accepted, client: client, generation: gen, pageToken: token)
                 }
             }
             return true
@@ -1140,7 +1144,7 @@ final class AppStore {
 
     /// Prepends, in one go, the older part of the newest turn above a page already on screen (at most
     /// 6 pages, like `completeTurn`). The top shows "Loading…" meanwhile; "Earlier messages" waits.
-    private func backfillTurnStart(_ id: String, _ m: ConversationModel, from cursor: String?, client: ApexClient,
+    private func backfillTurnStart(_ id: String, _ m: ConversationModel, from cursor: String?, accepted: Set<String>, client: ApexClient,
                                    generation gen: Int, pageToken: UUID) async {
         guard !m.loadingOlder else { return }
         let owner = olderLoads.begin(id), started = Date()
@@ -1159,6 +1163,7 @@ final class AppStore {
         }
         guard !items.isEmpty, isCurrent(client, gen: gen), olderLoads.owns(id, owner), pageLoads.owns(id, pageToken), !Task.isCancelled else { return }
         m.prepend(Page(items: items, cursor: next))
+        m.settleAccepted(accepted, shownBy: items)
         saveConversation(id, m)
         note("turn completed with \(pages) older page(s) after display, \(Int(Date().timeIntervalSince(started) * 1000)) ms")
     }
@@ -1291,11 +1296,13 @@ final class AppStore {
             let r = try await performWithSensitiveRetry(prepared, client: client, gen: gen, reason: L("Démarrer avec un mode plus permissif", "Start with a looser mode"))
             guard self.client === client else { return .recorded }
             usedLease(); Haptics.light(); Cache.deleteBody(prepared.operationId)
-            let text = pendingStart?.text ?? "", images = pendingStart?.images ?? 0
+            let text = pendingStart?.text ?? "", images = pendingStart?.images ?? 0, imageIds = pendingStart?.imageIds
             pendingStart = nil; newDraft.category = nil
             if let id = r["conversationId"] as? String {
-                conv(id).enqueue(Outgoing(id: prepared.operationId, text: text, images: images, state: .accepted, prepared: nil))
-                if isCurrent(client, gen: gen), selected == nil { selected = id; await sendHeartbeat(); await loadFirstPage(id) }
+                var accepted = Outgoing(id: prepared.operationId, text: text, images: images, imageIds: imageIds, state: .accepted, prepared: nil)
+                accepted.precedingUserIds = []
+                conv(id).enqueue(accepted)
+                if isCurrent(client, gen: gen), selected == nil { selected = id; await sendHeartbeat(); await loadFirstPage(id, force: true) }
             }
             saveCache(); return .sent
         } catch let e as ApexError where e.noAnswer {
@@ -1362,6 +1369,15 @@ final class AppStore {
             try await client.perform(prepared, preflight: commandGate(gen, client))
             guard self.client === client else { return }
             usedLease(); Haptics.light(); Cache.deleteBody(opId); m.acknowledge(opId)
+            // If SSE missed the echoed user item (e.g. sent right after reconnect/unlock), force a reconciliation read shortly after.
+            if m.outgoing.contains(where: { $0.id == opId && $0.state == .accepted }) {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard let self, self.isCurrent(client, gen: gen), self.online,
+                          self.convs[id]?.outgoing.contains(where: { $0.id == opId && $0.state == .accepted }) == true else { return }
+                    _ = await self.loadFirstPage(id, force: true)
+                }
+            }
         } catch ApexError.server(_, "lease") where leaseRetry {
             guard self.client === client else { return }
             lease = nil

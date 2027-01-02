@@ -8,6 +8,7 @@ import { applyCatalogChanges } from '../../shared/catalogChanges'
 import { categoryPatch, conversationFolder, isConversationFolder, newConversationCategory, type ConversationFolderId } from '../../shared/categories'
 import type { CodeTarget } from '../../shared/codeReader'
 import { conversationLinkId, REVEAL_MAIN_CONVERSATION } from '../../shared/conversationLinks'
+import type { JarvisPlace } from '../../shared/jarvisOrders'
 import { searchItemMatches, type ConversationSearchHit } from '../../shared/conversationSearch'
 import { coordinationTree, organizerDisclosure } from '../../shared/coordination'
 import { fastModeAvailable } from '../../shared/fastMode'
@@ -355,6 +356,7 @@ function onEvent(e: RelaisEvent): void {
     case 'vault': set(s => ({ vaultCount: e.count, vaultRevision: s.vaultRevision + 1 })); break
     case 'engine': set({ claudeVersion: e.claudeVersion }); break
     case 'open-session': void revealConversation(e.sessionId, false, true).catch(err => toast(errorText(err))); break
+    case 'open-place': openPlace(e.place, e.id); break
     case 'session-removed':
       if (pendingLink?.id === e.sessionId) navigationEpoch++
       loads.forget(e.sessionId); locallyEdited.delete(e.sessionId)
@@ -543,6 +545,28 @@ export async function revealConversation(id: string, strict = true, foreground =
     if (strict && state.activeId !== id) throw new Error('Navigation changée.')
   } catch (error) { if (valid() || strict) throw error }
   finally { if (pendingLink === pending) pendingLink = undefined }
+}
+
+/** A screen asked for by voice. It only shows it: nothing is changed there. */
+export function openPlace(place: JarvisPlace, id?: string): void {
+  set({ activityOpen: false, accountsOpen: false, designPaletteOpen: false })
+  window.dispatchEvent(new Event(REVEAL_MAIN_CONVERSATION))
+  switch (place) {
+    case 'conversations': openConversations(); set({ showArchived: false, search: '' }); break
+    case 'archived': openConversations(); set({ showArchived: true, search: '' }); break
+    case 'folder':
+      openConversations(); set({ showArchived: false, search: '' })
+      if (id && state.prefs.collapsedCategories?.[id as ConversationFolderId]) void setCategoryCollapsed(id as ConversationFolderId, false)
+      break
+    case 'projects': openProjects(null); break
+    case 'project': openProjects(id ?? null); break
+    case 'activity': openActivity(true); break
+    case 'design': openDesignPalette(true); break
+    case 'new': newSession(); break
+    case 'browser': if (!state.browserOpen) toggleBrowser(); break
+    case 'documents': void api.openArtifacts(); break
+    default: openSettings(place)
+  }
 }
 
 let searchJumpTicket = 0

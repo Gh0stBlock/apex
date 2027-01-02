@@ -127,11 +127,11 @@ export class LoadManager {
     })
   }
   /** What an engine needs so that its commands meet the queue. Empty when off. */
-  engine(kind:'claude'|'codex'|'antigravity',conversationId?:string):LoadEngine {
+  engine(kind:'claude'|'codex'|'antigravity'|'grok',conversationId?:string):LoadEngine {
     if(!this.on || !this.path)return {...EMPTY,env:{},args:[]}
     const bin=join(this.options.dir,'bin'),path=`${bin}:${this.path}`
     const env:Record<string,string>=conversationId?{APEX_CONVERSATION:conversationId}:{}
-    if(kind==='antigravity')return {env,pathPrefix:bin,args:[]}
+    if(kind==='antigravity' || kind==='grok')return {env,pathPrefix:bin,args:[]}
     // Codex builds the PATH of its commands itself: the variable alone never reached them.
     if(kind==='codex')return {env,pathPrefix:bin,args:['-c',`shell_environment_policy.set.PATH=${JSON.stringify(path)}`]}
     const own=(this.options.environment ?? process.env).CLAUDE_ENV_FILE,file=claudeEnvFile(this.options.dir)

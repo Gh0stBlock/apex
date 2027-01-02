@@ -3,13 +3,14 @@
 Apex works with your own subscriptions. Each account signs in through the provider's **official** page and runs the provider's **official** engine on your Mac. You never type a password into Apex.
 
 > [!IMPORTANT]
-> Apex is an independent, unofficial client and is not affiliated with or endorsed by Anthropic, OpenAI, Google, GitHub, or any API/cloud provider. You are solely responsible for ensuring your usage complies with each provider's Terms of Service and rate limits, and for any metered charges incurred through API keys, fast modes, or cloud runtimes. See [DISCLAIMER.md](../DISCLAIMER.md).
+> Apex is an independent, unofficial client and is not affiliated with or endorsed by Anthropic, OpenAI, Google, xAI, GitHub, or any API/cloud provider. You are solely responsible for ensuring your usage complies with each provider's Terms of Service and rate limits, and for any metered charges incurred through API keys, fast modes, or cloud runtimes. See [DISCLAIMER.md](../DISCLAIMER.md).
 
 - [Where to manage accounts](#where-to-manage-accounts)
 - [Claude (Anthropic)](#claude-anthropic)
 - [ChatGPT and Codex (OpenAI)](#chatgpt-and-codex-openai)
 - [Google Antigravity (Gemini)](#google-antigravity-gemini)
-- [API keys (Abliteration, Experiential)](#api-keys-abliteration-experiential)
+- [xAI Grok](#xai-grok)
+- [API keys (Abliteration, Experiential, xAI Grok API)](#api-keys-abliteration-experiential-xai-grok-api)
 - [Clouds: cloud environments, GitHub and connectors](#clouds-cloud-environments-github-and-connectors)
 - [Automatic switching when a limit is reached](#automatic-switching-when-a-limit-is-reached)
 - [Permissions and shared instructions](#permissions-and-shared-instructions)
@@ -20,9 +21,9 @@ Open **Settings** (gear at the bottom of the sidebar). The top of Settings lists
 
 To add an account, go to the **Add account** section of Settings:
 
-1. Choose the provider in the list: **Anthropic · Claude**, **OpenAI · ChatGPT**, **Google · Antigravity**, **Abliteration · API** or **Experiential · API**.
+1. Choose the provider in the list: **Anthropic · Claude**, **OpenAI · ChatGPT**, **Google · Antigravity**, **xAI · Grok**, **Abliteration · API**, **Experiential · API** or **xAI · Grok API**.
 2. Give it a name you will recognize (for example "Work" or "Personal").
-3. Click **Add and sign in** (or **Sign in with ChatGPT** / **Sign in with Google**; for API providers, paste the key and click **Connect API key**). Your browser opens on the provider's official sign-in page. Sign in, then come back to Apex: the account turns green with its verified email.
+3. Click **Add and sign in** (or **Sign in with ChatGPT** / **Sign in with Google** / **Sign in with Grok**; for API providers, paste the key and click **Connect API key**). Your browser opens on the provider's official sign-in page. Sign in, then come back to Apex: the account turns green with its verified email.
 
 The first time you use a provider, Apex downloads and verifies its official engine automatically (a progress bar is shown). Nothing to install by hand.
 
@@ -55,14 +56,22 @@ You need a **Google AI Pro** or **Ultra** plan.
 - **Several Google accounts**: add another Antigravity account. In the browser, pick a **different** Google account from those already connected. Each Google account has its own sign-in and quota, usable at the same time.
 - The account card shows the Gemini quota used and when it resets.
 
-## API keys (Abliteration, Experiential)
+## xAI Grok
+
+You need a **SuperGrok**, **SuperGrok Heavy** or **X Premium+** subscription (or an xAI API key under **xAI · Grok API**).
+
+- Choose **xAI · Grok** and click **Sign in with Grok**. Apex prepares the official pinned Grok engine if needed, opens the official xAI device-code sign-in page in your browser, and displays the verification code in the account card while waiting.
+- **Several Grok accounts**: add another Grok account; each gets its own isolated `GROK_HOME` profile under Apex's data folder and never touches ambient `XAI_API_KEY` variables.
+
+## API keys (Abliteration, Experiential, xAI Grok API)
 
 For providers billed by API key:
 
 - **Abliteration**: create an `ak_…` project key in the Abliteration console (button **Create my key in Abliteration**), then paste it.
 - **Experiential**: paste your `xpl_…` key (button **My Experiential keys** opens the console).
+- **xAI Grok API**: paste your `xai-…` key from `console.x.ai`. Apex verifies the key via `GET /v1/api-key` and loads your models via `GET /v1/models` without any billable generation.
 
-Click **Connect API key**. Apex checks the models, credits and limits without a billable generation, then stores the key **encrypted on your Mac**. The provider hosts the model; tools (files, commands) still run on your Mac.
+Click **Connect API key**. Apex checks the models, credits and limits without a billable generation, then stores the key **encrypted on your Mac** (macOS Keychain). The provider hosts the model; tools (files, commands) still run on your Mac. API-key accounts are never selected by automatic failover, routines, or post-update resume, and require explicit confirmation before another conversation sends to them.
 
 ## Clouds: cloud environments, GitHub and connectors
 

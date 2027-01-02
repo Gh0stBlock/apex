@@ -4,6 +4,8 @@ export const providerLogos: Record<Provider, string> = {
   claude: new URL('../assets/providers/claude.svg', import.meta.url).href,
   codex: new URL('../assets/providers/openai.svg', import.meta.url).href,
   antigravity: new URL('../assets/providers/google.svg', import.meta.url).href,
+  grok: new URL('../assets/providers/grok.svg', import.meta.url).href,
+  'grok-api': new URL('../assets/providers/grok.svg', import.meta.url).href,
   abliteration: new URL('../assets/providers/abliteration.svg', import.meta.url).href,
   experiential: new URL('../assets/providers/experiential.svg', import.meta.url).href
 }

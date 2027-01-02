@@ -1,7 +1,7 @@
 import {emptyLoadView,LOAD_MAX_CONVERSATIONS,loadMargin,type LoadSettings,type LoadView} from '../shared/loadManager'
 import {projectAllowed,type LoadProject} from './loadManager/project'
 
-export type LoadEngineKind='claude'|'codex'|'antigravity'
+export type LoadEngineKind='claude'|'codex'|'antigravity'|'grok'
 export interface LoadEngine {env:Record<string,string>;pathPrefix:string;args:string[]}
 /** The part of LoadManager this file needs. */
 interface Manager {

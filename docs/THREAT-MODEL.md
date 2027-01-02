@@ -11,10 +11,8 @@ its rule true and its tests green. Reporting a vulnerability: see SECURITY.md in
 
 ## Who is not trusted
 
-- **Content an agent reads**: web pages, repositories, e-mails, tool results, messages from other people's agents. Any
-  of it can carry instructions.
-- **An agent that followed such instructions.** It may call Apex's local tools, name another conversation, or write
-  HTML that Apex renders.
+- **Content an agent reads**: web pages, repositories, e-mails, tool results, other people's agents. Any can carry orders.
+- **An agent that followed such instructions.** It may call Apex's local tools, name another conversation or write HTML.
 - **Web pages in the integrated browser**, and other devices on the network.
 
 The user, their Mac account and the official engines are trusted. An engine's own sandbox is out of scope.
@@ -23,8 +21,7 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 
 ### Secrets stay where they are
 
-- **Keys are encrypted with the macOS keychain, with no plain text fallback** (`src/main/apiKeyVault.ts`,
-  `src/main/passwordVault.ts`).
+- **Keys are encrypted with the macOS keychain, never in plain text** (`src/main/apiKeyVault.ts`, `src/main/passwordVault.ts`).
 - **Agents cannot attach, preview or upload Apex's private files.** Everything in its data folders is private unless
   listed as shareable (`credentialFiles` and `appSecretDirs` in `src/main/index.ts`).
 - **A password is filled into the page, never returned to the agent** (`src/main/passwordVault.ts`). A page that a script
@@ -41,8 +38,7 @@ The user, their Mac account and the official engines are trusted. An engine's ow
   the conversation, or a new account whose password Apex creates and never shows it (with optional notes and 2FA setup key). It can only change again what the
   same conversation saved, until the user edits it. The password and 2FA secret it passes are hidden wherever a tool call is shown,
   stored by Apex or sent to the iPhone (`hideVaultPassword` in `src/shared/passwordVault.ts`).
-- **Claude Code does not inherit sign-in variables from the shell**, so an account always uses its own login
-  (`src/main/env.ts`).
+- **Claude Code, Codex and Grok do not inherit sign-in variables from the shell**: each account uses its own login and isolated profile (`src/main/env.ts`, `src/main/grokRpc.ts`). OAuth Grok accounts also set `GROK_DISABLE_API_KEY_AUTH=1` so they never fall back to an API key; `XAI_API_KEY` is passed only to xAI API-key processes and scrubbed from errors.
 
 ### Local tools know who is calling
 
@@ -55,16 +51,20 @@ The user, their Mac account and the official engines are trusted. An engine's ow
   starts alone only in a repository confirmed private (`src/main/githubBridge.ts`, `src/shared/browser.ts`).
 - **Reading a folder runs no program its settings name**: hooks, filters, signature check or fetch, submodules included
   (`readDeliveryGit` in `src/main/deliveryGit.ts`).
+- **The voice app has one door with a written list of actions.** A private socket, a secret renewed at each start, closed
+  unless the user turned it on. Never an approval, a permission mode, an account, a paid use or a deletion. A new action is a
+  change to this rule (`src/shared/jarvisAccess.ts`, `src/shared/jarvisOrders.ts`).
 
 ### Only the user approves
 
-- **The interface is the only source of approvals**: calls from any other page or frame are refused
-  (`assertUiSender` in `src/main/index.ts`).
+- **Only the interface approves**: calls from any other page or frame are refused (`assertUiSender` in `src/main/index.ts`).
 - **Actions that reach other people still ask in the most permissive mode** (`src/shared/guard.ts`).
 - **A command leaves this Mac only after two choices made in native dialogs**: the program that reaches the user's
   machines, and the project. The interface can remove them, never add one (`src/main/loadManagerHost.ts`). A command
   that uses a private variable stays here, and its arguments are never written to disk (`src/main/loadManager`).
 - **Voice control cannot press approval buttons**: they carry `data-jarvis="never"` (`src/renderer/src/jarvis/click.ts`).
+- **A dictated message or order waits for a key press, and approves nothing, and its text says so**: Apex gives its exact
+  words and targets with a one-time code, drops it without that code, and never answers a pending decision with it (`src/main/jarvisAccess.ts`).
 - **Billed accounts and fast mode need a native confirmation** when an agent asks (`src/main/orchestration.ts`).
 - **A test-wallet transfer needs a native approval for its exact amount and recipient** (`src/main/walletFunding.ts`).
 
@@ -78,11 +78,12 @@ The user, their Mac account and the official engines are trusted. An engine's ow
 
 ### Updates
 
-- **An update is installed only if its hash matches and its signature is the publisher's** (`src/main/updates.ts`,
-  `scripts/apply-update.sh`).
+- **An update needs the right hash and the publisher's signature** (`src/main/updates.ts`, `scripts/apply-update.sh`).
 
 ## Known limits
 
 - Equally restricted Codex conversations running at once on one account can name each other, and gain nothing by it.
 - In the most permissive mode an engine runs commands without asking. Questions still reach the user on every engine,
-  and guarded connector actions still ask on Claude and Antigravity. Codex decides from its own approval policy.
+  and guarded connector actions still ask on Claude, Antigravity and Grok. Codex decides from its own approval policy.
+- Any program of this Mac user can read the voice app's secret and send a message marked as dictated: its agent may act on it.
+- Not covered by an outside turn's limits: conversations it starts or messages, later turns from an engine's own timer.

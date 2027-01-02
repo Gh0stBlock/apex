@@ -124,6 +124,7 @@ const api: RelaisApi = {
   loginAccount: (id) => call('accounts:login', id),
   setAbliterationKey:(id,key)=>call('accounts:abliterationKey',id,key),
   setExperientialKey:(id,key)=>call('accounts:experientialKey',id,key),
+  setGrokKey:(id,key)=>call('accounts:grokKey',id,key),
   submitAccountLoginCode:(id,code)=>call('accounts:loginCode',id,code),
   cancelAccountLogin: (id) => call('accounts:cancelLogin', id),
   checkAccount: (id) => call('accounts:check', id),

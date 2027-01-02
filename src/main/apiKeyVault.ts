@@ -7,8 +7,11 @@ export interface ApiKeyStorage {isEncryptionAvailable():boolean;encryptString(va
 export class ApiKeyVault {
   readonly file:string
   private directory:string
-  constructor(root:string,private storage:ApiKeyStorage,private provider:'abliteration'|'experiential'='abliteration') {this.directory=join(root,'provider-keys');this.file=join(this.directory,`${provider}.vault.json`)}
-  private validId(id:string):boolean {return new RegExp(`^${this.provider==='experiential'?'ex':'ab'}-[a-f0-9-]{36}$`).test(id)}
+  constructor(root:string,private storage:ApiKeyStorage,private provider:'abliteration'|'experiential'|'grok'='abliteration') {this.directory=join(root,'provider-keys');this.file=join(this.directory,`${provider}.vault.json`)}
+  private validId(id:string):boolean {
+    const prefix=this.provider==='experiential'?'ex':this.provider==='grok'?'gr':'ab'
+    return new RegExp(`^${prefix}-[a-f0-9-]{36}$`).test(id)
+  }
   private load():Record<string,string> {
     mkdirSync(this.directory,{recursive:true,mode:0o700})
     if(lstatSync(this.directory).isSymbolicLink())throw Error('Dossier des clés API invalide.')

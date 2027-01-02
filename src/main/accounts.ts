@@ -31,6 +31,7 @@ import {nativeFastMode} from '../shared/fastMode'
 import {expectedAccountEmail} from '../shared/onboarding'
 import type {AbliterationAccounts} from './abliterationAccounts'
 import type {ExperientialAccounts} from './experientialAccounts'
+import type {GrokApiAccounts} from './grokApiAccounts'
 import {weeklyApiSpending} from '../shared/apiSpending'
 import {BrowserLogin} from './browserLogin'
 import {familyForType,isFullQuotaActive,routeProviderAccount,supportsAutoRouting} from '../shared/quota'
@@ -119,6 +120,7 @@ const FULL_PROBE_MS=30*60_000
 
 export class Accounts {
   antigravity?: import('./antigravity').Antigravity
+  grok?: import('./grok').Grok
   onUsageUpdated?: (accountId: string) => void
   private authRevisions=new Map<string,number>()
   private disposed=false
@@ -131,7 +133,8 @@ export class Accounts {
   codex?: CodexAccounts
   abliteration?:AbliterationAccounts
   experiential?:ExperientialAccounts
-  apiService(account:Account):AbliterationAccounts|ExperientialAccounts|undefined {return account.provider==='experiential'?this.experiential:account.provider==='abliteration'?this.abliteration:undefined}
+  grokApi?:GrokApiAccounts
+  apiService(account:Account):AbliterationAccounts|ExperientialAccounts|GrokApiAccounts|undefined {return account.provider==='experiential'?this.experiential:account.provider==='abliteration'?this.abliteration:account.provider==='grok-api'?this.grokApi:undefined}
 
   constructor(
     private store: Store,
@@ -148,7 +151,7 @@ export class Accounts {
   list(): Account[] {
     return this.store.state.accounts
   }
-  views():Account[] {return this.list().map(a=>providerOf(a)==='abliteration'?{...a,apiSpending:weeklyApiSpending(this.store.state.apiSpending,a.id)}:a)}
+  views():Account[] {return this.list().map(a=>providerOf(a)==='abliteration' || providerOf(a)==='grok-api'?{...a,apiSpending:weeklyApiSpending(this.store.state.apiSpending,a.id)}:a)}
   billingRecorded(id:string):void {
     const a=this.get(id)
     if(!isApiAccount(a))return
@@ -300,9 +303,9 @@ export class Accounts {
   }
 
   async create(input: { label: string; letter: string; color: string; provider?: Provider;expectedEmail?:string;apiKey?:string }): Promise<Account> {
-    if(input.provider==='experiential' || input.provider==='abliteration') {
-      const service=input.provider==='experiential'?this.experiential:this.abliteration
-      if(!service)throw Error(`Connexion ${input.provider==='experiential'?'Experiential':'Abliteration'} indisponible.`)
+    if(input.provider==='experiential' || input.provider==='abliteration' || input.provider==='grok-api') {
+      const service=input.provider==='experiential'?this.experiential:input.provider==='grok-api'?this.grokApi:this.abliteration
+      if(!service)throw Error(`Connexion ${input.provider==='experiential'?'Experiential':input.provider==='grok-api'?'Grok API':'Abliteration'} indisponible.`)
       return service.create({...input,apiKey:input.apiKey ?? ''})
     }
     const expectedEmail=expectedAccountEmail(input.expectedEmail)
@@ -374,6 +377,7 @@ export class Accounts {
     const a = this.get(id)
     if (!a) return undefined
     if(a.provider==='antigravity'){await this.antigravity?.refresh(id);return this.get(id)}
+    if(a.provider==='grok'){await this.grok?.refresh(id);return this.get(id)}
     if(isApiAccount(a)){await this.apiService(a)!.check(id);return this.get(id)}
     if (providerOf(a) === 'codex') { await this.codex!.refresh(id); return this.get(id) }
     const revision=this.authRevision(id)
@@ -504,6 +508,7 @@ export class Accounts {
     if(a && isApiAccount(a))return this.apiService(a)!.check(id)
     if (a && providerOf(a) === 'codex') return this.codex!.refresh(id)
     if (a?.provider === 'antigravity') { if (a.loggedIn && !a.loginPending) await this.antigravity?.refreshUsage(id, force); return }
+    if (a?.provider === 'grok') { if (a.loggedIn && !a.loginPending) await this.grok?.refreshModels(id, force); return }
     if (!a || !a.loggedIn) return
     if (a.loginExpiresAt !== undefined && a.loginExpiresAt <= Date.now()) {
       await this.check(id)
@@ -600,7 +605,8 @@ export class Accounts {
         continue
       }
       const checked=isApiAccount(a)?a.checkedAt:a.usage?.updatedAt
-      const needsModels = a.provider === 'antigravity' && !!this.antigravity && !this.antigravity.hasFreshModels(a.id)
+      const needsModels = (a.provider === 'antigravity' && !!this.antigravity && !this.antigravity.hasFreshModels(a.id))
+        || (a.provider === 'grok' && !!this.grok && !this.grok.hasFreshModels(a.id))
       if (a.loggedIn && (force || needsModels || !checked || (Date.now() - checked >= 60000 && (isApiAccount(a) || !due || due(a))))) await this.refreshUsage(a.id, force).catch(() => undefined)
     }
   }

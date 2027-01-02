@@ -233,8 +233,8 @@ describe('Every way the user can act on a conversation',()=>{
   it('sends what the user asked for to the iPhone too, whatever the notification choice',()=>{
     expect(source).toContain("isDecision(body) ? 'attention' : kind, important || chosen)")
   })
-  it('forgets it on both Stop buttons, and never on an agent’s message',()=>{
-    expect(calls('interrupt')).toHaveLength(2)
+  it('forgets it on both Stop buttons and on a Stop by voice, and never on an agent’s message',()=>{
+    expect(calls('interrupt')).toHaveLength(3)
     for(const line of calls('interrupt'))expect(line).toContain('alerts.cancel(id)')
     for(const line of calls('send').filter(line=>!/'phone'|interactive===true/.test(line)))expect(line).not.toContain('alerts.')
   })

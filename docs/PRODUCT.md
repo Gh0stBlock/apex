@@ -4,7 +4,7 @@ What Apex is for, and the rules a change must not break. Each one names the file
 before changing the behaviour. How it should look is in [DESIGN.md](DESIGN.md), what it protects against is in
 [THREAT-MODEL.md](THREAT-MODEL.md).
 
-Apex is one list of conversations over the official engines (Claude Code, Codex, Antigravity) and several accounts,
+Apex is one list of conversations over the official engines (Claude Code, Codex, Antigravity, Grok) and several accounts,
 on the user's own Mac. The user runs many agents at once: their attention is the scarce resource, not screen space.
 
 ## Attention

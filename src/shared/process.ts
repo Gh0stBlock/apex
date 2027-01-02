@@ -1,4 +1,5 @@
 import type { Item } from './types'
+import { isGrokProvider } from './grok'
 import {sumTokens, type TokenUsage} from './tokenUsage'
 import {responseModels,type ResponseModelEvidence} from './responseModels'
 
@@ -20,9 +21,9 @@ function settledRetries(items:readonly Item[],stopped:boolean):Set<string> {
   return settled
 }
 
-/** Google applies a submitted message to the running conversation before its end-of-turn receipt. */
+/** ACP engines apply a submitted message to the running conversation before its end-of-turn receipt. */
 export function deferredUserTurn(item?: Item): boolean {
-  return item?.kind === 'user' && item.provider !== 'antigravity' && (item.delivery === 'queued' || item.delivery === 'unconfirmed')
+  return item?.kind === 'user' && item.provider !== 'antigravity' && !isGrokProvider(item.provider) && (item.delivery === 'queued' || item.delivery === 'unconfirmed')
 }
 
 /** Native final phases take precedence. Old histories fall back to their last assistant message. */

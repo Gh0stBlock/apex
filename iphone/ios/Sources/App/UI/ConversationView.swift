@@ -1135,13 +1135,27 @@ private struct StepDetail: View {
 private struct OutgoingBubble: View {
     @Environment(AppStore.self) private var store
     let out: Outgoing; let conversationId: String
+    @State private var canDismissAccepted = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             UserBubble(text: out.text, images: out.images, faded: out.state == .sending || out.state == .accepted)
             if out.state == .accepted {
-                Label(L("Transmis au Mac", "Delivered to the Mac"), systemImage: "checkmark").font(.caption).foregroundStyle(Theme.muted)
-                    .contextMenu { Button(L("Masquer l’état d’envoi", "Hide delivery status")) { store.discard(conversationId, out.id) } }
+                HStack(spacing: 10) {
+                    Label(L("Transmis au Mac", "Delivered to the Mac"), systemImage: "checkmark")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                    if canDismissAccepted {
+                        Button(L("Masquer", "Hide")) { store.discard(conversationId, out.id) }
+                            .font(.caption).foregroundStyle(Theme.faint)
+                            .buttonStyle(.plain)
+                    }
+                }
+                .contextMenu { Button(L("Masquer l’état d’envoi", "Hide delivery status")) { store.discard(conversationId, out.id) } }
+                .task(id: out.id) {
+                    canDismissAccepted = false
+                    try? await Task.sleep(for: .seconds(4))
+                    if !Task.isCancelled { canDismissAccepted = true }
+                }
             }
             if out.state == .failed || out.state == .unknown {
                 HStack(spacing: 14) {

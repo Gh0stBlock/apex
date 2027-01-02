@@ -20,7 +20,7 @@ export function savedApiSpending(value:unknown):ApiSpendingState|undefined {
   if(v?.version!==1 || !v.accounts || typeof v.accounts!=='object' || Array.isArray(v.accounts))return undefined
   const out=emptyApiSpending()
   for(const [id,weeks] of Object.entries(v.accounts).slice(0,256)) {
-    if(!/^ab-[a-f\d-]{36}$/.test(id) || !weeks || typeof weeks!=='object' || Array.isArray(weeks))continue
+    if(!/^(?:ab|gr)-[a-f\d-]{36}$/.test(id) || !weeks || typeof weeks!=='object' || Array.isArray(weeks))continue
     for(const [week,b] of Object.entries(weeks).sort(([a],[b])=>b.localeCompare(a)).slice(0,16)) {
       if(!/^\d{4}-\d{2}-\d{2}$/.test(week) || spendingWeek(weekStartTime(week))!==week || !validAmount(b?.amountUsd) || !Number.isSafeInteger(b?.unpricedTokens) || b.unpricedTokens<0 || !Number.isFinite(b?.updatedAt))continue
       ;(out.accounts[id]??={})[week]={amountUsd:b.amountUsd,unpricedTokens:b.unpricedTokens,partial:b.partial===true,updatedAt:b.updatedAt}
@@ -29,12 +29,12 @@ export function savedApiSpending(value:unknown):ApiSpendingState|undefined {
   return out
 }
 
-/** Price only identified Abliteration model counters, never a native subscription's tokens. */
-export function apiSpendEntry(accountId:string,at:number,usage:TokenUsage,model?:string):SpendEntry {
-  const quote=estimateApiCost(usage,apiPrice(model ?? '')?.provider==='abliteration'?model:undefined)
-  const api=quote.models.filter(m=>m.price.provider==='abliteration')
+/** Price only identified API-key model counters, never a native subscription's tokens. */
+export function apiSpendEntry(accountId:string,at:number,usage:TokenUsage,model?:string,pricingProvider:'abliteration'|'xai'='abliteration'):SpendEntry {
+  const quote=estimateApiCost(usage,apiPrice(model ?? '')?.provider===pricingProvider?model:undefined)
+  const api=quote.models.filter(m=>m.price.provider===pricingProvider)
   const total=Number.isSafeInteger(usage.total) && usage.total>=0?usage.total:0
-  const unpricedTokens=quote.invalid?total:quote.unpricedTokens+quote.models.filter(m=>m.price.provider!=='abliteration').reduce((sum,m)=>sum+m.tokens.total,0)
+  const unpricedTokens=quote.invalid?total:quote.unpricedTokens+quote.models.filter(m=>m.price.provider!==pricingProvider).reduce((sum,m)=>sum+m.tokens.total,0)
   const amountUsd=quote.invalid?0:api.reduce((sum,m)=>sum+Object.values(m.parts).reduce((subtotal,part)=>subtotal+part.min,0),0)
   return {accountId,at,amountUsd,unpricedTokens,partial:quote.invalid===true || unpricedTokens>0 || usage.partial===true || quote.partial}
 }

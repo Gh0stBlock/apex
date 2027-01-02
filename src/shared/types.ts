@@ -18,7 +18,7 @@ import type {LoadSettings,LoadView} from './loadManager'
 
 export type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'
-export type Provider = 'claude' | 'codex' | 'abliteration' | 'experiential' | 'antigravity'
+export type Provider = 'claude' | 'codex' | 'abliteration' | 'experiential' | 'antigravity' | 'grok' | 'grok-api'
 export type AccountRouting = 'auto' | 'manual'
 
 /** Old saved accounts have no provider field and are all Claude accounts. */
@@ -26,9 +26,9 @@ export function providerOf(account: Pick<Account, 'provider'> | undefined): Prov
   return account?.provider ?? 'claude'
 }
 
-export const PROVIDER_LABELS: Record<Provider, string> = { claude: 'Claude', codex: 'ChatGPT · Codex', abliteration:'Abliteration',experiential:'Experiential', antigravity:'Antigravity' }
-export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Anthropic · Claude', codex: 'OpenAI · ChatGPT', abliteration:'Abliteration · API',experiential:'Experiential · API', antigravity:'Google · Antigravity' }
-export function isApiAccount(account:Pick<Account,'provider'>|undefined):account is {provider:'abliteration'|'experiential'} {return account?.provider==='abliteration' || account?.provider==='experiential'}
+export const PROVIDER_LABELS: Record<Provider, string> = { claude: 'Claude', codex: 'ChatGPT · Codex', abliteration:'Abliteration',experiential:'Experiential', antigravity:'Antigravity', grok:'Grok', 'grok-api':'Grok API' }
+export const PROVIDER_NAMES: Record<Provider, string> = { claude: 'Anthropic · Claude', codex: 'OpenAI · ChatGPT', abliteration:'Abliteration · API',experiential:'Experiential · API', antigravity:'Google · Antigravity', grok:'xAI · Grok', 'grok-api':'xAI · Grok API' }
+export function isApiAccount(account:Pick<Account,'provider'>|undefined):account is {provider:'abliteration'|'experiential'|'grok-api'} {return account?.provider==='abliteration' || account?.provider==='experiential' || account?.provider==='grok-api'}
 
 export const PERMISSION_MODES: { value: PermissionMode; label: string; hint: string }[] = [
   { value: 'default', label: 'Manuel', hint: 'Demande avant de modifier ou lancer une commande' },
@@ -160,6 +160,9 @@ export interface Account {
   /** Free limit resets the account can still use, with their expiry. */
   resetCredits?: ResetCredits
   loginPending?: boolean
+  /** Non-secret device verification code & sign-in URL displayed while an OAuth device-code login is pending (Grok). */
+  loginCode?: string
+  loginUrl?: string
   error?: string
   /** This account's own cloud environment (env_…), for cloud sessions started from Relais. */
   cloudEnvId?: string
@@ -448,6 +451,8 @@ export type RelaisEvent = (
   | { type: 'accounts'; accounts: Account[] }
   | { type: 'prefs'; prefs: Prefs }
   | { type: 'open-session'; sessionId: string }
+  /** A screen asked for by voice, in the main window only. */
+  | { type: 'open-place'; place: import('./jarvisOrders').JarvisPlace; id?: string }
   | { type: 'browser'; sessionId: string; state: BrowserState; reveal?: boolean }
   | {type:'browser-focus';sessionId:string;target:'address'|'find'|'conversations'|'page'}
   | { type: 'session-removed'; sessionId: string }

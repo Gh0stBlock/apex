@@ -3,7 +3,7 @@
 .api-key-editor {display:flex;flex-direction:column;gap:10px;margin-top:12px;}
 .api-key-editor .field-row {flex-wrap:wrap;}
 .add-account > .api-key-field {margin-bottom:12px;}
-.account-card[data-provider="abliteration"] .account-usage,.account-card[data-provider="experiential"] .account-usage {display:flex;flex-direction:column;align-items:flex-start;gap:6px;}
+.account-card[data-provider="abliteration"] .account-usage,.account-card[data-provider="experiential"] .account-usage,.account-card[data-provider="grok-api"] .account-usage {display:flex;flex-direction:column;align-items:flex-start;gap:6px;}
 .provider-tabs {flex-wrap:wrap;}
 .api-billing-metrics {display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;width:100%;margin:0;}
 .api-billing-metrics dt {font-size:12px;}

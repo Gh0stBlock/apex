@@ -89,7 +89,7 @@ const STRIP_EXACT = new Set([
   'ELECTRON_RUN_AS_NODE', 'ELECTRON_NO_ATTACH_CONSOLE'
 ])
 export function strippedVariable(name: string): boolean {
-  return STRIP_EXACT.has(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_CODE_OAUTH') || name.startsWith('VITE_') || name.startsWith('ELECTRON_RENDERER')
+  return STRIP_EXACT.has(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_CODE_OAUTH') || name.startsWith('GROK_') || name.startsWith('XAI_') || name.startsWith('VITE_') || name.startsWith('ELECTRON_RENDERER')
 }
 
 let engineExtras: () => Record<string, string> = () => ({})
@@ -116,7 +116,8 @@ export async function childEnv(configDir: string | null): Promise<NodeJS.Process
 
 let cachedBin: string | null | undefined
 let cachedCodexBin:Promise<string|null>|undefined
-export function refreshBinaryDiscovery():void {cachedBin=undefined;cachedCodexBin=undefined;shellPath=null}
+let cachedGrokBin:Promise<string|null>|undefined
+export function refreshBinaryDiscovery():void {cachedBin=undefined;cachedCodexBin=undefined;cachedGrokBin=undefined;shellPath=null}
 
 /** Version of an installed `claude`: the native installer names its target after it, else ask the binary. */
 async function binaryVersion(bin: string): Promise<string> {
@@ -181,5 +182,51 @@ export async function codexEnv(configDir: string | null): Promise<NodeJS.Process
     if (k.startsWith('OPENAI_') || k.startsWith('CODEX_') || k === 'GROK_HOME' || k === 'XAI_API_KEY') delete env[k]
   }
   env.CODEX_HOME = configDir ?? join(HOME, '.codex')
+  return env
+}
+
+async function grokVersion(bin: string): Promise<string | null> {
+  return (await run(bin, ['--version'], 15000)).match(/^grok\s+(\d+\.\d+\.\d+)(?:[-\s]|$)/i)?.[1] ?? null
+}
+
+/** Prefer the newest official Grok binary (managed runtime or user install). */
+async function discoverGrokBin(): Promise<string | null> {
+  const candidates = [
+    ...installedManagedRuntimes(dataDir(), 'grok').map(row => row.path),
+    join(HOME, '.grok', 'bin', 'grok'),
+    join(HOME, '.local', 'bin', 'grok'),
+    '/usr/local/bin/grok',
+    '/opt/homebrew/bin/grok',
+    ...((await loginShellPath()).split(':').map(p => join(p, 'grok')))
+  ]
+  const paths = [...new Set(candidates)].filter(path => existsSync(path))
+  const versions = (await Promise.all(paths.map(async path => ({ path, version: await grokVersion(path) })))).filter(row => !!row.version)
+  return versions.sort((a, b) => compareVersions(b.version ?? '', a.version ?? ''))[0]?.path ?? null
+}
+
+export function grokBin(): Promise<string | null> { return cachedGrokBin ??= discoverGrokBin().catch(() => null) }
+export async function grokEngineVersion(): Promise<string | null> { const bin = await grokBin(); return bin ? grokVersion(bin) : null }
+
+/**
+ * Isolated environment for one `grok` process. Strips Anthropic, OpenAI, Codex, Cursor, and ambient
+ * Grok/xAI credentials. Passes `XAI_API_KEY` ONLY when explicitly supplied for an API-key account,
+ * and sets `GROK_DISABLE_API_KEY_AUTH=1` for OAuth subscription accounts so they can never fall back to a key.
+ */
+export async function grokEnv(
+  grokHome: string,
+  options?: { apiKey?: string; noBrowser?: string; pathPrefix?: string }
+): Promise<NodeJS.ProcessEnv> {
+  const env = await childEnv(null)
+  for (const k of Object.keys(env)) {
+    if (k.startsWith('OPENAI_') || k.startsWith('CODEX_') || k.startsWith('GROK_') || k.startsWith('XAI_') || k.startsWith('CURSOR_')) {
+      delete env[k]
+    }
+  }
+  const prefixes = [options?.noBrowser, options?.pathPrefix].filter(Boolean)
+  if (prefixes.length) env.PATH = [...prefixes, env.PATH ?? ''].filter(Boolean).join(':')
+  env.GROK_HOME = grokHome
+  env.GROK_DISABLE_AUTOUPDATER = '1'
+  if (options?.apiKey) env.XAI_API_KEY = options.apiKey
+  else env.GROK_DISABLE_API_KEY_AUTH = '1'
   return env
 }

@@ -42,6 +42,24 @@ describe('Canonical reading state and project navigation',()=>{
       expect(s.getState().convs.general.actionError).toBeUndefined()
     } finally {vi.clearAllTimers();vi.useRealTimers()}
   })
+  it('opens each screen asked for by voice, one at a time, and changes nothing else',async()=>{
+    const s=await import('../src/renderer/src/store');await s.boot();await s.select('research')
+    vi.stubGlobal('window',Object.assign(window,{dispatchEvent:vi.fn()}))
+    window.relais.openArtifacts=vi.fn(async()=>{})
+    const at=(place:string,id?:string)=>{event({type:'open-place',place,...(id?{id}:{})} as RelaisEvent);const {accountsOpen,settingsTab,activityOpen,designPaletteOpen,workspace,showArchived,browserOpen,activeProjectId}=s.getState();return {accountsOpen,settingsTab,activityOpen,designPaletteOpen,workspace,showArchived,browserOpen,activeProjectId}}
+    for(const tab of ['accounts','general','modules','safety','about'])expect(at(tab)).toMatchObject({accountsOpen:true,settingsTab:tab,activityOpen:false})
+    expect(at('activity')).toMatchObject({accountsOpen:false,activityOpen:true})
+    expect(at('design')).toMatchObject({activityOpen:false,designPaletteOpen:true})
+    expect(at('archived')).toMatchObject({designPaletteOpen:false,workspace:'conversations',showArchived:true})
+    expect(at('project','garden')).toMatchObject({workspace:'projects',activeProjectId:'garden'})
+    expect(at('projects')).toMatchObject({workspace:'projects',activeProjectId:null})
+    expect(at('folder','operation')).toMatchObject({workspace:'conversations',showArchived:false})
+    expect(at('browser').browserOpen).toBe(true)
+    expect(at('browser').browserOpen).toBe(true)
+    at('documents');expect(window.relais.openArtifacts).toHaveBeenCalledTimes(1)
+    at('new');expect(s.getState()).toMatchObject({activeId:null,workspace:'conversations'})
+    expect(window.relais.send).not.toHaveBeenCalled();expect(window.relais.start).not.toHaveBeenCalled()
+  })
   it('shares one pending Stop across controls, retains drafts and allows retry after failure',async()=>{
     const s=await import('../src/renderer/src/store');await s.boot()
     let finish!:()=>void
@@ -64,7 +82,7 @@ describe('Canonical reading state and project navigation',()=>{
   })
   it('keeps a disabled Delivery choice ahead of a delayed enable response and restores after failed persistence',async()=>{
     const s=await import('../src/renderer/src/store');await s.boot()
-    const delivery=(on:boolean)=>({...DEFAULT_PREFS,modules:{delivery:on,githubBridge:false,testWallet:false,jarvis:false,design:false,loadManager:false,apexChats:false}})
+    const delivery=(on:boolean)=>({...DEFAULT_PREFS,modules:{delivery:on,githubBridge:false,testWallet:false,jarvis:false,design:false,loadManager:false,apexChats:false,jarvisAccess:false}})
     let enabled!:(prefs:typeof DEFAULT_PREFS)=>void,disabled!:(prefs:typeof DEFAULT_PREFS)=>void
     window.relais.setModuleEnabled=vi.fn().mockImplementationOnce(()=>new Promise(resolve=>{enabled=resolve})).mockImplementationOnce(()=>new Promise(resolve=>{disabled=resolve}))
     const enabling=s.setModuleEnabled('delivery',true),disabling=s.setModuleEnabled('delivery',false)
@@ -81,9 +99,9 @@ describe('Canonical reading state and project navigation',()=>{
     window.relais.setModuleEnabled=vi.fn(()=>new Promise<typeof DEFAULT_PREFS>(resolve=>{finish=resolve}))
     const enabling=s.setModuleEnabled('testWallet',true)
     expect(s.getState().prefs.modules?.testWallet).toBe(true)
-    event({type:'prefs',prefs:{...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:false,jarvis:false,design:false,loadManager:false,apexChats:false}}})
+    event({type:'prefs',prefs:{...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:false,jarvis:false,design:false,loadManager:false,apexChats:false,jarvisAccess:false}}})
     expect(s.getState().prefs.modules?.testWallet).toBe(true)
-    finish({...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:true,jarvis:false,design:false,loadManager:false,apexChats:false}})
+    finish({...DEFAULT_PREFS,modules:{delivery:false,githubBridge:false,testWallet:true,jarvis:false,design:false,loadManager:false,apexChats:false,jarvisAccess:false}})
     expect(await enabling).toBe(true)
     event({type:'test-wallet',wallet:{address:'0x1111111111111111111111111111111111111111',portfolioUrl:'https://debank.com/profile/0x1111111111111111111111111111111111111111'}})
     expect(s.getState().testWallet?.address).toBe('0x1111111111111111111111111111111111111111')

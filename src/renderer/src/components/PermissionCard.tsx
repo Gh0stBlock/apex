@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { isGuardedTool } from '../../../shared/guard'
+import { isGrokProvider } from '../../../shared/grok'
 import { hideVaultPassword } from '../../../shared/passwordVault'
 import type { PermissionRequest } from '../../../shared/types'
 import { useI18n } from '../i18n'
@@ -8,7 +9,7 @@ import { toolSummary } from './Items'
 import { Markdown } from './Markdown'
 
 interface Question { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] }
-const QUESTION_PROVIDER: Record<string, string> = { experiential: 'Experiential', abliteration: 'Abliteration', codex: 'Codex' }
+const QUESTION_PROVIDER: Record<string, string> = { experiential: 'Experiential', abliteration: 'Abliteration', codex: 'Codex', grok: 'Grok', 'grok-api': 'Grok API' }
 
 function QuestionCard({ sessionId, req }: { sessionId: string; req: PermissionRequest }) {
   const { t } = useI18n()
@@ -82,12 +83,13 @@ function PlanCard({ sessionId, req }: { sessionId: string; req: PermissionReques
 
 export function PermissionCard({ sessionId, req }: { sessionId: string; req: PermissionRequest }) {
   const { t } = useI18n()
-  if (req.provider === 'antigravity' && req.options?.length) {
+  if ((req.provider === 'antigravity' || isGrokProvider(req.provider)) && req.options?.length) {
     const detailsJson = req.input.details !== undefined ? (JSON.stringify(req.input.details, null, 2) ?? '').slice(0, 8000) : ''
     const detailsLines = detailsJson ? detailsJson.split('\n').length : 0
+    const isGrok = isGrokProvider(req.provider)
     return (
       <div className="card permission" data-jarvis="never">
-        <div className="card-title">{t('Demande Antigravity', 'Antigravity request')}</div>
+        <div className="card-title">{isGrok ? t('Demande Grok', 'Grok request') : t('Demande Antigravity', 'Antigravity request')}</div>
         {req.description && <div className="card-desc">{req.description}</div>}
         {detailsJson && (detailsLines > 6
           ? <details className="permission-details"><summary>{t(`Voir les détails (${detailsLines} lignes)`, `Show details (${detailsLines} lines)`)}</summary><pre className="tool-pre">{detailsJson}</pre></details>

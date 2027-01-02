@@ -80,7 +80,8 @@ describe('optional modules registry and store migration', () => {
       jarvis: true,
       design: true,
       loadManager: false,
-      apexChats: true
+      apexChats: true,
+      jarvisAccess: false
     })
 
     // A completed legacy profile without wallet, bridges, jarvis or apexChats stays clean for those modules.
@@ -100,7 +101,8 @@ describe('optional modules registry and store migration', () => {
       jarvis: false,
       design: true,
       loadManager: false,
-      apexChats: false
+      apexChats: false,
+      jarvisAccess: false
     })
   })
 

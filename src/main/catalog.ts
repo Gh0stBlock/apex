@@ -6,6 +6,7 @@ import { existsSync, readdirSync } from 'node:fs'
 import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { titleFromPrompt } from '../shared/transcript'
+import { isGrokProvider } from '../shared/grok'
 import { isConversationFolder } from '../shared/categories'
 import type { BackgroundWorkState,Effort, PermissionMode, SessionStatus, SessionSummary } from '../shared/types'
 import { dataDir, desktopSessionsDir, HOME, projectsDir } from './env'
@@ -449,7 +450,7 @@ export class Catalog {
     const { store } = this.deps
     const rec = store.state.sessions[id]
     if (rec?.deleted) return undefined
-    if (rec?.provider === 'codex' || rec?.provider === 'antigravity') return undefined
+    if (rec?.provider === 'codex' || rec?.provider === 'antigravity' || isGrokProvider(rec?.provider)) return undefined
     const d = this.desktop.get(id)
     const t = this.transcripts.get(rec?.claudeSessionId ?? id)
     if (!t && !rec?.createdInRelais) return undefined
@@ -506,9 +507,9 @@ export class Catalog {
     this.ready()
     const ids = new Set<string>(this.transcripts.keys())
     for (const [id, rec] of Object.entries(this.deps.store.state.sessions)) {
-      for (const segment of rec.nativeSegments ?? []) if (segment.provider !== 'codex' && segment.provider !== 'antigravity') ids.delete(segment.nativeId)
+      for (const segment of rec.nativeSegments ?? []) if (segment.provider !== 'codex' && segment.provider !== 'antigravity' && !isGrokProvider(segment.provider)) ids.delete(segment.nativeId)
       if (rec.claudeSessionId) ids.delete(rec.claudeSessionId)
-      if (rec.createdInRelais && rec.provider !== 'codex' && rec.provider !== 'antigravity') ids.add(id)
+      if (rec.createdInRelais && rec.provider !== 'codex' && rec.provider !== 'antigravity' && !isGrokProvider(rec.provider)) ids.add(id)
     }
     const out: SessionSummary[] = []
     for (const id of ids) {

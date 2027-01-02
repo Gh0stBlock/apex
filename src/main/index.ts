@@ -7,6 +7,10 @@ import { accountMode, accountModel, defaultAccountMode, modelEffort, permissionM
 import { Antigravity, antigravityWorkspace } from './antigravity'
 import { AntigravityRpc, readGeminiUsage } from './antigravityRpc'
 import { antigravityProfile, isolatedGoogleAccount, isolatedGoogleIdentity, prepareMirrorHome, removeMirrorHome, syncNativeOnboarding } from './antigravityProfiles'
+import { Grok, grokWorkspace } from './grok'
+import { GrokRpc, ensureGrokProfile, grokProfileDir, grokProfilesRoot } from './grokRpc'
+import { GrokApiAccounts } from './grokApiAccounts'
+import { isGrokProvider } from '../shared/grok'
 import { app, BrowserWindow, clipboard, ClipboardItem,dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, session, shell, systemPreferences, type IpcMainInvokeEvent } from 'electron'
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
@@ -18,7 +22,7 @@ import { Accounts } from './accounts'
 import { Catalog } from './catalog'
 import { catalogRescan, createBootFlow } from './rescan'
 import { categoryPatch,conversationFolder,conversationFolderLabel,isConversationFolder,sanitizeCollapsedCategories } from '../shared/categories'
-import { claudeBin, claudeEngineVersion, claudeHome,claudeVersion, codexBin,codexEngineVersion, dataDir, HOME,refreshBinaryDiscovery, resolveUserDataDir, setEngineEnv } from './env'
+import { claudeBin, claudeEngineVersion, claudeHome,claudeVersion, codexBin,codexEngineVersion, dataDir, grokBin, HOME,refreshBinaryDiscovery, resolveUserDataDir, setEngineEnv } from './env'
 import {engineTelemetryEnv} from '../shared/telemetry'
 import { SessionManager } from './sessions'
 import { Store } from './store'
@@ -115,6 +119,8 @@ import {ExperientialAccounts} from './experientialAccounts'
 import {ManagedRuntimes,binaryWithPreparation,installedManagedRuntimes,managedRuntimePath,missingManagedCompanions,runningManagedVersions} from './managedRuntimes'
 import {ClaudeEngineUpdates,CodexEngineUpdates} from './engineUpdates'
 import {createJarvis,type JarvisMain} from './jarvis/main'
+import {JarvisAccess} from './jarvisAccess'
+import type {JarvisPlace} from '../shared/jarvisOrders'
 import {askVoiceClaude} from './jarvis/cloudBrain'
 import type {EngineKind} from '../shared/managedRuntimes'
 import {ApexViews,UI_DOCUMENT_HEADERS,allowedSubframeUrl,externalHttpUrl,uiPermission} from './apexViews'
@@ -158,6 +164,7 @@ const rendererFile = join(__dirname, '../renderer/index.html')
 const devRendererUrl = app.isPackaged ? undefined : process.env.ELECTRON_RENDERER_URL
 const uiDocumentUrl = devRendererUrl ?? 'apex://app/index.html'
 let pendingOpen: string | null = null
+let pendingPlace: Extract<RelaisEvent,{type:'open-place'}> | null = null
 
 /**
  * External conversation links (2026-12-18): a browser or another app opens
@@ -229,6 +236,7 @@ const store = new Store(dataDir())
 const runtimes=new ManagedRuntimes(store.dir)
 async function ensureEngine(engine:EngineKind):Promise<void> {
   if(engine==='antigravity') {await runtimes.install(engine);return}
+  if(engine==='grok') {if(await grokBin())return;await runtimes.install('grok');refreshBinaryDiscovery();return}
   if(await (engine==='claude'?claudeBin():codexBin()))return
   await runtimes.install(engine);refreshBinaryDiscovery()
 }
@@ -271,6 +279,7 @@ const codexEngineUpdates=new CodexEngineUpdates({
 })
 const apiKeys=new ApiKeyVault(store.dir,safeStorage)
 const experientialKeys=new ApiKeyVault(store.dir,safeStorage,'experiential')
+const grokKeys=new ApiKeyVault(store.dir,safeStorage,'grok')
 const passwordVault=new PasswordVault(store.dir,safeStorage)
 const vaultRequests = new VaultRequests({
   vault: passwordVault,
@@ -297,7 +306,8 @@ const localMedia=new LocalMedia({files:()=>credentialFiles(),dirs:()=>appSecretD
 const googleAccountsRoot=join(app.getPath('userData'),'google-accounts')
 const googleProfileOf=(accountId:string)=>antigravityProfile(store.dir,accountId,googleAccountsRoot)
 const googleTokens=()=>accounts.list().filter(account=>providerOf(account)==='antigravity').map(account=>join(googleProfileOf(account.id).profileDir,'antigravity-cli','antigravity-oauth-token'))
-const credentialFiles=()=>[...googleTokens(),apiKeys.file,experientialKeys.file,passwordVault.file,join(store.dir,'test-wallet.vault.json'),join(claudeHome(),'.credentials.json'),join(HOME,'.codex/auth.json'),...accounts.list().flatMap(account=>account.configDir?[join(account.configDir,providerOf(account)==='codex'?'auth.json':'.credentials.json')]:[])]
+const grokTokens=()=>accounts.list().filter(account=>isGrokProvider(providerOf(account))).flatMap(account=>{try{const dir=grokProfileDir(store.dir,account.id);return [join(dir,'auth.json'),join(dir,'auth-xai-subscription-token.json'),join(dir,'mcp_credentials.json')]}catch{return []}})
+const credentialFiles=()=>[...googleTokens(),...grokTokens(),apiKeys.file,experientialKeys.file,grokKeys.file,passwordVault.file,join(store.dir,'test-wallet.vault.json'),join(claudeHome(),'.credentials.json'),join(HOME,'.codex/auth.json'),join(HOME,'.grok/auth.json'),join(HOME,'.grok/auth-xai-subscription-token.json'),join(HOME,'.grok/mcp_credentials.json'),...accounts.list().flatMap(account=>account.configDir && !isGrokProvider(providerOf(account))?[join(account.configDir,providerOf(account)==='codex'?'auth.json':'.credentials.json')]:[])]
 const attachments=new FileAttachments(store.dir,credentialFiles,()=>appSecretDirs())
 // Never uploadable by a browser agent: Chromium profile stores (cookies, site storage), local tool
 // tokens, keys, account homes and engine sessions. On a fresh install userData is also the data folder,
@@ -306,7 +316,7 @@ const attachments=new FileAttachments(store.dir,credentialFiles,()=>appSecretDir
 // by default: only user content folders stay shareable.
 const SHAREABLE_DATA=new Set(['attachments','images','github-bridge-media','imports'])
 const dataEntries=(root:string)=>{try{return readdirSync(root).filter(name=>!SHAREABLE_DATA.has(name)).map(name=>join(root,name)).filter(entry=>!(store.dir+'/').startsWith(entry+'/'))}catch{return []}}
-const appSecretDirs=()=>[...dataEntries(store.dir),...dataEntries(app.getPath('userData')),join(app.getPath('userData'),'remote'),...['Partitions','Network','Cookies','Local Storage','Session Storage','IndexedDB'].map(name=>join(app.getPath('userData'),name)),join(store.dir,'runtime'),join(store.dir,'provider-keys'),join(store.dir,'profiles'),join(store.dir,'login'),join(store.dir,'conversations'),join(store.dir,'state.json'),store.journalFile,join(store.dir,'transcript-index.json'),join(store.dir,'browser-tabs.json'),claudeHome(),join(HOME,'.codex'),join(store.dir,'antigravity-profile'),googleAccountsRoot]
+const appSecretDirs=()=>[...dataEntries(store.dir),...dataEntries(app.getPath('userData')),join(app.getPath('userData'),'remote'),...['Partitions','Network','Cookies','Local Storage','Session Storage','IndexedDB'].map(name=>join(app.getPath('userData'),name)),join(store.dir,'runtime'),join(store.dir,'provider-keys'),join(store.dir,'profiles'),grokProfilesRoot(store.dir),join(store.dir,'login'),join(store.dir,'conversations'),join(store.dir,'state.json'),store.journalFile,join(store.dir,'transcript-index.json'),join(store.dir,'browser-tabs.json'),claudeHome(),join(HOME,'.codex'),join(HOME,'.grok'),join(store.dir,'antigravity-profile'),googleAccountsRoot]
 // Timelines of conversations open in a window or not idle stay in memory; the others are reread when opened.
 const liveConversation=(id:string)=>[...activeSessions.values()].includes(id) || (engines.summary(id)?.status ?? 'idle')!=='idle'
 const journal = new ConversationJournal(join(store.dir, 'conversations'),{live:liveConversation})
@@ -438,7 +448,7 @@ const browserMcp: BrowserMcp = new BrowserMcp(async (name, args, scope, signal) 
   if (scope.conversationId) return true
   // Shared Codex account credential: verify the claimed caller fail-closed (see sharedCredentialCaller).
   return sharedCredentialCaller(engines.summaries().map((item: SessionSummary) => ({...item, deleted: store.session(item.id).deleted, rank: permissionRank(item.permissionMode ?? defaultAccountMode(accounts.get(item.accountId), store.state.prefs)), outsideTurn: githubBridge?.isUnattendedTurn(item.id) ?? false})), scope.accountId!, id)
-}, join(store.dir, 'runtime'), () => !!testWallet, id=>antigravity.toolInboxNotice(id) ?? mailbox.hint(id,true), () => isModuleEnabled(store.state.prefs, 'githubBridge'))
+}, join(store.dir, 'runtime'), () => !!testWallet, id=>antigravity.toolInboxNotice(id) ?? grok.toolInboxNotice(id) ?? mailbox.hint(id,true), () => isModuleEnabled(store.state.prefs, 'githubBridge'))
 
 function emit(e: RelaisEvent): void {
   // Whatever this event reports may change a summary: the next reader recomputes the list. The load of the Mac, sent
@@ -473,8 +483,8 @@ function emit(e: RelaisEvent): void {
   if(e.type==='session' && e.event.type==='items') cloudTasks?.observe(e.sessionId,engines.summary(e.sessionId)?.accountId ?? null,referenceTexts ??= itemReferenceTexts(e.event.patches))
   if (e.type==='session-removed') pullRequests?.forget(e.sessionId)
   if (e.type === 'session-removed') { browserMcp.revokeConversation(e.sessionId); browser.closeConversation(e.sessionId) }
-  if (e.type === 'session' && e.event.type === 'items' && store.session(e.sessionId).provider!=='antigravity' && journal.has(e.sessionId)) journal.append(e.sessionId, e.event.patches)
-  const targets = e.type === 'open-session' ? (win ? [win] : []) : [...windows]
+  if (e.type === 'session' && e.event.type === 'items' && store.session(e.sessionId).provider!=='antigravity' && !isGrokProvider(store.session(e.sessionId).provider) && journal.has(e.sessionId)) journal.append(e.sessionId, e.event.patches)
+  const targets = e.type === 'open-session' || e.type === 'open-place' ? (win ? [win] : []) : [...windows]
   for (const window of targets) {
     if (window.isDestroyed()) continue
     const event = windowFeed.event(window.webContents, e)
@@ -551,7 +561,7 @@ const loadManager: LoadManagerHost = new LoadManagerHost({
   create: () => new LoadManager({
     dir: join(store.dir, 'runtime', 'load-manager'),
     settings: () => store.state.prefs.loadManager ?? {},
-    owners: () => new Map([...codexAccounts.processes().map(pid => [pid, ''] as const), ...antigravity.processOwners(), ...sessions.processOwners()]),
+    owners: () => new Map([...codexAccounts.processes().map(pid => [pid, ''] as const), ...antigravity.processOwners(), ...grok.processOwners(), ...sessions.processOwners()]),
     heat: () => { try { return powerMonitor.getCurrentThermalState() } catch { return 'unknown' } },
     conversations: () => orchestration?.conversations() ?? { active: 0, waiting: 0 },
     thread: id => codex.conversationOf(id),
@@ -589,6 +599,7 @@ const codexAccounts: CodexAccounts = new CodexAccounts({
 accounts.codex = codexAccounts
 accounts.abliteration=new AbliterationAccounts({store,vault:apiKeys,changed:emitAccounts,ensureProfile:dir=>accounts.ensureProfileLinks(dir)})
 accounts.experiential=new ExperientialAccounts({store,vault:experientialKeys,changed:emitAccounts,ensureProfile:dir=>accounts.ensureProfileLinks(dir)})
+accounts.grokApi=new GrokApiAccounts({store,vault:grokKeys,changed:emitAccounts})
 const recurrences = new Recurrences(accounts)
 const onboarding=new Onboarding({store,accounts,recurrences,runtimes,googleProfileDir:(accountId)=>googleProfileOf(accountId).profileDir})
 
@@ -625,12 +636,28 @@ const sessions: SessionManager = new SessionManager({
   shouldNotify: () => true
 })
 
-function showConversation(id:string):void {
-  if(!win || win.isDestroyed()){pendingOpen=id;createWindow();return}
+/** False when there is no window yet: it is being created, and the boot handler opens what waits. */
+function showWindow():boolean {
+  if(!win || win.isDestroyed()){createWindow();return false}
   if(win.isMinimized())win.restore()
   win.show()
   win.focus()
-  emit({type:'open-session',sessionId:id})
+  return true
+}
+function showConversation(id:string):void {
+  if(showWindow())emit({type:'open-session',sessionId:id})
+  else pendingOpen=id
+}
+/** A screen asked for by voice: the same ones the sidebar opens. */
+function showPlace(place:JarvisPlace,id?:string):void {
+  if(place==='documents')return openArtifacts()
+  const event={type:'open-place' as const,place,...(id?{id}:{})}
+  if(showWindow())emit(event)
+  else pendingPlace=event
+}
+function openArtifacts():void {
+  if(artifactsWindow && !artifactsWindow.isDestroyed()) {artifactsWindow.show();artifactsWindow.focus()}
+  else createWindow(undefined,undefined,true)
 }
 
 function pauseForQuota(input: ReservePauseInput): void {
@@ -741,9 +768,46 @@ const antigravity: Antigravity = new Antigravity({
   guardConnectors:()=>store.state.prefs.guardConnectors!==false
 })
 accounts.antigravity = antigravity
-const engines: Engines = new Engines({ activeAccounts: id => engines.activeByAccount(id), mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},claimLimitPause:(id,parking)=>limitManager?.claim(id,parking),releasingLimitPause:id=>limitManager?.releasing(id),holdsForQuota:id=>!!limitManager?.holds(id),fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true,
+const grok: Grok = new Grok({
+  store, journal, version: app.getVersion(), emit, changed: catalogChanged,
+  accountsChanged: () => { emitAccounts(); limitManager?.onAccountsUpdated(); flushHeldMail() },
+  eventSequence: id => eventSequences.get(id) ?? 0,
+  fileContext: files => attachments.context(files),
+  imageRefs: (id, attachments) => images.forMessage(id, attachments),
+  mailbox, projectContext: workspaceContext,
+  notify: notifyConversation,
+  checkApiAccount: id => accounts.grokApi!.check(id),
+  workspaceConfig: async id => {
+    const accountId = store.session(id).accountId
+    if (!accountId) throw new Error('Le compte Grok de cette conversation est indisponible.')
+    const connection = await browserMcp.connection({ conversationId: id, accountId })
+    return grokWorkspace(id, connection, BROWSER_GUIDANCE + sharedInstructions(true))
+  },
+  releaseTools: id => browserMcp.revokeConversation(id),
+  connect: async (cwd, handlers, mode, accountId, options) => {
+    let binary = await grokBin()
+    if (!binary) {
+      binary = await runtimes.install('grok')
+      refreshBinaryDiscovery()
+    }
+    const account = store.account(accountId)
+    const isApi = account?.provider === 'grok-api'
+    const grokHome = ensureGrokProfile(store.dir, accountId, isApi)
+    const apiKey = isApi ? accounts.grokApi!.credential(accountId) : undefined
+    return GrokRpc.open(binary, cwd, grokHome, handlers, {
+      mode,
+      guardConnectors: store.state.prefs.guardConnectors !== false,
+      apiKey,
+      noBrowser: options?.noBrowser ? noBrowserFolder() : undefined,
+      load: options?.conversationId ? loadManager.engine('grok', options.conversationId) : undefined
+    })
+  },
+  guardConnectors: () => store.state.prefs.guardConnectors !== false
+})
+accounts.grok = grok
+const engines: Engines = new Engines({ activeAccounts: id => engines.activeByAccount(id), mailbox, settleSelfRoute:id=>orchestration?.settleSelfRoute(id,true) ?? Promise.resolve(), store, accounts, claude: sessions, codex, antigravity, grok, catalog, journal, changed: catalogChanged, emit,interrupted:id=>projects?.interrupted(id),limitInfo:id=>limitManager?.limitInfo(id),onReservePause:pauseForQuota,onCancelLimitPause:id=>{limitManager?.cancel(id)},claimLimitPause:(id,parking)=>limitManager?.claim(id,parking),releasingLimitPause:id=>limitManager?.releasing(id),holdsForQuota:id=>!!limitManager?.holds(id),fileContext:files=>attachments.context(files),coordination:list=>coordination?.links(list) ?? new Map(),memoizeSummaries:true,
   summaryInputs:()=>summaryInputs(store,[catalog,codex,origins]),
-  liveSummaries:()=>[...sessions.liveIds(),...codex.liveIds(),...antigravity.liveIds(),...limitManager?.pausedIds() ?? []] })
+  liveSummaries:()=>[...sessions.liveIds(),...codex.liveIds(),...antigravity.liveIds(),...grok.liveIds(),...limitManager?.pausedIds() ?? []] })
 const alerts = new ConversationAlerts({
   summary: id => engines.listed(id),
   members: id => engines.summaries().filter(item => item.coordinatorId === id),
@@ -814,10 +878,10 @@ const routines=new LocalRoutines({path:join(store.dir,'routines.json'),english:(
   changed:view=>emit({type:'routines',view}),alive:()=>!quitting})
 orchestration=new Orchestration({store,routines,workerRoom:()=>loadManager.room(),routineNotice:(id,text)=>savedNotice(id,'info',text),show:showConversation,unread:setConversationUnread,
   confirmDelete:(target,source,valid)=>confirmConversationRemoval(target.id,win,source.title,valid),
-  remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>mailbox.warm(id),searchText:id=>[...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n'),snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:async(input,prompt,valid,organizerAccountId)=>{const childId=await engines.start(input,prompt,[],[],valid,organizerAccountId,undefined,'automatic');if(input.coordinatorId){sessions.syncAvailability(input.coordinatorId);antigravity.syncAvailability(input.coordinatorId)}return childId},send:sendOrganizedMessage,quotaHeld:id=>engines.quotaHeld(id),quotaClosed:(accountId,model)=>engines.quotaClosed(accountId,model),deliverHeld:(id,key,source,text)=>{
+  remove:(id,valid)=>engines.remove(id,valid),summaries:()=>engines.summaries(),listed:id=>engines.listed(id),warmMessages:id=>mailbox.warm(id),searchText:searchableText,snapshot:id=>engines.snapshot(id),place:(id,parentId)=>coordination!.place(id,parentId),start:async(input,prompt,valid,organizerAccountId)=>{const childId=await engines.start(input,prompt,[],[],valid,organizerAccountId,undefined,'automatic');if(input.coordinatorId){sessions.syncAvailability(input.coordinatorId);antigravity.syncAvailability(input.coordinatorId)}return childId},send:sendOrganizedMessage,quotaHeld:id=>engines.quotaHeld(id),quotaClosed:(accountId,model)=>engines.quotaClosed(accountId,model),deliverHeld:(id,key,source,text)=>{
   const note=mailbox.deliver(id,key,source,text)
   if(note){heldMail.record(id,key);emit({type:'session',sessionId:id,event:{type:'items',patches:[note]}});catalogChanged()}
-},relayState:(id,key)=>mailbox.records(id).find(item=>item.id===key)?.relayState,includedMessage:(id,key)=>mailbox.given(id,key),deliverGoogle:(id,key,source,text)=>{antigravity.receiveMessage(id,key,source,text);heldMail.record(id,key)},hasPending:id=>engines.hasPendingRequests(id),configure:async(id,patch,valid)=>{await engines.update(id,patch,false,valid,'organizer');void heldMail.flush(id).catch(()=>undefined)},configNotice:(id,source,patch)=>{
+},relayState:(id,key)=>mailbox.records(id).find(item=>item.id===key)?.relayState,includedMessage:(id,key)=>mailbox.given(id,key),deliverGoogle:(id,key,source,text)=>{antigravity.receiveMessage(id,key,source,text);heldMail.record(id,key)},deliverGrok:(id,key,source,text)=>{grok.receiveMessage(id,key,source,text);heldMail.record(id,key)},hasPending:id=>engines.hasPendingRequests(id),configure:async(id,patch,valid)=>{await engines.update(id,patch,false,valid,'organizer');void heldMail.flush(id).catch(()=>undefined)},configNotice:(id,source,patch)=>{
   const clean=(value:string)=>plainText(value,150).replace(/\u2014/g,'-')
   const title=clean(source.title)
   const labels=[patch.accountId?`compte ${clean(accounts.get(patch.accountId)?.label ?? patch.accountId)}`:'',patch.model?`modèle ${patch.model}`:'',patch.effort?`effort ${patch.effort}`:'',patch.fastMode===undefined?'':patch.fastMode?'mode rapide activé':'mode rapide désactivé'].filter(Boolean)
@@ -886,7 +950,8 @@ function resumeAfterUpdate():Promise<unknown> {
 /** Google conversations keep it across reopening; the other engines own their history, so it shows in the open thread only. */
 function savedNotice(id:string,tone:'info'|'warn',text:string):void {
   const notice:ItemPatch={id:`n-${randomUUID()}`,kind:'notice',tone,text}
-  if(store.session(id).provider==='antigravity')journal.append(id,[notice])
+  const prov=store.session(id).provider
+  if(prov==='antigravity' || isGrokProvider(prov))journal.append(id,[notice])
   emit({type:'session',sessionId:id,event:{type:'items',patches:[notice]}})
 }
 const launchRelaunch=new LaunchRelaunch({store,rank:conversationRank,unavailable:id=>conversationUnavailable(id) ?? (engines.quotaHeld(id)?{code:'account_limited'}:undefined),
@@ -896,6 +961,10 @@ const launchRelaunch=new LaunchRelaunch({store,rank:conversationRank,unavailable
   send:sendOrganizedMessage,
   notice:(id,text)=>savedNotice(id,'warn',text),lastActivity:id=>engines.summary(id)?.lastActivityAt,
   unread:id=>setConversationUnread(id,true),changed:()=>{catalogChanged();routines.publish()},alive:()=>!quitting})
+/** What was said in a conversation, beyond its title. */
+function searchableText(id:string):string {
+  return [...(conversationReferenceSource(id)?.texts.slice(1) ?? []),...(engines.summary(id)?.provider!=='codex'?[catalog.searchText(id)]:[])].join('\n')
+}
 function conversationReferenceSource(id:string) {
   const summary=engines.summary(id)
   if (!summary) return undefined
@@ -1056,6 +1125,46 @@ jarvis=createJarvis({
   },
   assertUiSender
 })
+/** Jarvis, the separate voice app: a short list of actions, only while its module is on (docs/THREAT-MODEL.md). */
+const jarvisAccess=new JarvisAccess({
+  dir:join(store.dir,'runtime','jarvis-access'),
+  ready:()=>conversationsRead,
+  summaries:()=>engines.summaries(),
+  record:id=>store.session(id),
+  account:id=>{const account=accounts.get(id);return account && {loggedIn:!!account.loggedIn,billed:isApiAccount(account)}},
+  searchText:searchableText,
+  snapshot:id=>engines.snapshot(id),
+  show:showConversation,
+  hasPending:id=>engines.hasPendingRequests(id),
+  isSwitching:id=>engines.isSwitching(id),
+  quotaHeld:id=>engines.quotaHeld(id),
+  send:sendOrganizedMessage,
+  // The interface's own functions, never the objects themselves: what is not named here cannot be asked by voice.
+  orders:{
+    searchInside:(query,options)=>conversationSearch.search(query,options,AbortSignal.timeout(15_000)),
+    open:showPlace,
+    browserState:()=>browser.state(spokenBrowser()),
+    browse:action=>browser.action(spokenBrowser(),action),
+    accounts:()=>accounts.list(),
+    defaultAccount:()=>accounts.defaultAccount(),
+    refreshQuotas:()=>accounts.refreshAllUsage(true),
+    prefs:()=>store.state.prefs,
+    projects:()=>projects!.list(),
+    routines:()=>routines.view(),
+    folder:()=>newConversationCwd(HOME,existsSync,store.state.prefs.lastCwd),
+    start:async(input,text)=>{await bootFlow.accountsReady();return alerts.opened(input.id!,()=>engines.start(input,text,[]))},
+    stop:id=>{alerts.cancel(id);return engines.interrupt(id,'foreground')},
+    interrupted:id=>recovery?.phase(id)==='pending',
+    resume:ids=>{const resume=()=>recovery!.resume(ids,{byUser:true});return ids.length===1?alerts.during(ids[0]!,resume):resume()},
+    update:async(id,patch)=>{await engines.update(id,patch,false,undefined,true);void heldMail.flush(id).catch(()=>undefined)},
+    unread:setConversationUnread,
+    place:placeConversationInFolder,
+    group:(id,into)=>coordination!.place(id,into),
+    runRoutine:id=>routines.runNow(id)
+  }
+})
+/** The browser beside the conversation on screen in the main window. */
+function spokenBrowser():string {return (win && !win.isDestroyed()?activeSessions.get(win.webContents.id):undefined) ?? 'workspace'}
 cloudTasks=new CloudTasks({accounts,dir:store.dir,source:conversationReferenceSource,changed:(sessionId,snapshot)=>emit({type:'cloud-tasks',sessionId,snapshot})})
 localServers=new LocalServers({dir:store.dir,source:id=>{
   const source=conversationReferenceSource(id),summary=engines.summary(id)
@@ -1074,7 +1183,7 @@ const groupStatus=new GroupStatus({
   links:id=>{
     const rec=store.session(id),saved=groupLinks.get(id)
     const declared=rec.coordinatedPullRequests ?? []
-    const created=origins?.createdBy(new Set([id,...[rec.threadId,rec.claudeSessionId,rec.antigravitySessionId].filter((v):v is string=>!!v),...(rec.nativeSegments ?? []).map(s=>s.nativeId)])) ?? []
+    const created=origins?.createdBy(new Set([id,...[rec.threadId,rec.claudeSessionId,rec.antigravitySessionId,rec.grokSessionId].filter((v):v is string=>!!v),...(rec.nativeSegments ?? []).map(s=>s.nativeId)])) ?? []
     const excluded=groupLinks.excludedFrom(id)
     return [...new Set([...declared,...saved,...created.filter(url=>!excluded.includes(url.toLowerCase()))])]
   },
@@ -1205,8 +1314,12 @@ remote = new RemoteController({
 })
 
 const catalogRefresh = catalogRescan({ scans: () => [catalog.scan(), codex.scan()], held: () => sessions.refreshHeld(), reset: () => engines.list.reset(), changed: catalogChanged, active: () => engines.busyCount() > 0, after: refreshOrigins })
-function rescan(mode: boolean | 'start' = false): Promise<void> {
-  return catalogRefresh(mode)
+/** True once every conversation was read: before, a missing one may simply not be known yet. */
+let conversationsRead = false
+async function rescan(mode: boolean | 'start' = false): Promise<void> {
+  await catalogRefresh(mode)
+  // Any other refresh may have been skipped, or have begun before the accounts were known.
+  if (mode) conversationsRead = true
 }
 let lastOriginRefresh = 0
 /** Only once an organizer exists: users who never coordinate conversations pay no transcript indexing. */
@@ -1353,6 +1466,11 @@ ipcMain.handle('boot', (event): BootState => {
     pendingOpen = null
     setTimeout(() => emit({ type: 'open-session', sessionId: id }), 300)
   }
+  if (pendingPlace) {
+    const place = pendingPlace
+    pendingPlace = null
+    setTimeout(() => emit(place), 300)
+  }
   const rawListed=engines.summaries()
   // Only the first window: a later one must not hide a change the others still wait for.
   lastCatalog??=rawListed
@@ -1409,8 +1527,8 @@ ipcMain.handle('conversations:aiSearch',async(event,query:string,options:AiConve
   try {return await aiConversationSearch.search(query,options,controller.signal)}finally{if(aiSearchRequests.get(event.sender.id)===controller)aiSearchRequests.delete(event.sender.id)}
 })
 handle('setup:state',(refresh:boolean)=>onboarding.snapshot(refresh===true))
-handle('setup:installEngine',async(engine:EngineKind)=>{if(engine!=='claude' && engine!=='codex' && engine!=='antigravity')throw Error('Moteur inconnu.');await ensureEngine(engine)})
-handle('setup:cancelEngine',(engine:EngineKind)=>{if(engine!=='claude' && engine!=='codex' && engine!=='antigravity')throw Error('Moteur inconnu.');runtimes.cancel(engine)})
+handle('setup:installEngine',async(engine:EngineKind)=>{if(engine!=='claude' && engine!=='codex' && engine!=='antigravity' && engine!=='grok')throw Error('Moteur inconnu.');await ensureEngine(engine)})
+handle('setup:cancelEngine',(engine:EngineKind)=>{if(engine!=='claude' && engine!=='codex' && engine!=='antigravity' && engine!=='grok')throw Error('Moteur inconnu.');runtimes.cancel(engine)})
 handle('setup:inspect',(id:string)=>onboarding.inspect(id))
 handle('setup:cloud',(id:string)=>onboarding.selectCloud(id))
 handle('setup:complete',(cwd:string,mode?:PermissionMode,accountId?:string)=>{if(accountId!==undefined && typeof accountId!=='string')throw Error('Compte invalide.');onboarding.complete(cwd,mode,accountId);emitPrefs();catalogChanged()})
@@ -1484,8 +1602,7 @@ handle('folders:place',(id:string,folder:import('../shared/categories').Conversa
 handle('artifacts:open',async(value?:string)=>{
   const url=value===undefined?undefined:officialArtifactUrl(value)
   if(value!==undefined && !url) throw new Error('Utilise un lien d’artifact officiel Claude.')
-  if(artifactsWindow && !artifactsWindow.isDestroyed()) {artifactsWindow.show();artifactsWindow.focus()}
-  else createWindow(undefined,undefined,true)
+  openArtifacts()
   if(url) await artifacts.navigate({target:'artifact',url})
 })
 function assertArtifactSender(event:IpcMainInvokeEvent):void {
@@ -1742,6 +1859,15 @@ handle('accounts:add', async (input: { label: string; letter: string; color: str
     void antigravity.login(account.id).catch(()=>undefined)
     return account.id
   }
+  if(input.provider==='grok') {
+    const account=grok.add(input)
+    void grok.login(account.id).catch(()=>undefined)
+    return account.id
+  }
+  if(input.provider==='grok-api') {
+    const a = await accounts.create(input)
+    return a.id
+  }
   if (input.provider && !['claude', 'codex','abliteration','experiential'].includes(input.provider)) throw new Error('Fournisseur inconnu')
   await ensureEngine(input.provider==='codex'?'codex':'claude')
   const a = await accounts.create(input)
@@ -1758,10 +1884,19 @@ handle('accounts:experientialKey',async(id:string,key:string)=>{
   await sessions.releaseAccount(id,false)
   await accounts.experiential!.setKey(id,key)
 })
+handle('accounts:grokKey',async(id:string,key:string)=>{
+  if(providerOf(accounts.get(id))!=='grok-api')throw Error('Compte Grok API introuvable.')
+  await grok.releaseAccount(id)
+  await accounts.grokApi!.setKey(id,key)
+})
 handle('accounts:login', async (id: string) => {
   if(providerOf(accounts.get(id))==='antigravity'){
     if(antigravity.busyIds(id).length)throw Error('Arrête les conversations Antigravity de ce compte avant de le reconnecter.')
     void antigravity.login(id).catch(()=>undefined);return
+  }
+  if(providerOf(accounts.get(id))==='grok'){
+    if(grok.busyIds(id).length)throw Error('Arrête les conversations Grok de ce compte avant de le reconnecter.')
+    void grok.login(id).catch(()=>undefined);return
   }
   await ensureEngine(providerOf(accounts.get(id))==='codex'?'codex':'claude')
   if (providerOf(accounts.get(id)) === 'codex') await codex.releaseAccount(id)
@@ -1773,11 +1908,16 @@ handle('accounts:cancelLogin', (id: string) => {
     if(!accounts.list().some(other=>other.id!==id && providerOf(other)==='antigravity' && other.loginPending) && !antigravity.busyIds().length)runtimes.cancel('antigravity')
     return antigravity.cancelLogin(id)
   }
+  if(providerOf(accounts.get(id))==='grok'){
+    if(!accounts.list().some(other=>other.id!==id && providerOf(other)==='grok' && other.loginPending) && !grok.busyIds().length)runtimes.cancel('grok')
+    return grok.cancelLogin(id)
+  }
   return providerOf(accounts.get(id))==='codex'?codexAccounts.cancelLogin(id):accounts.cancelLogin(id)
 })
 handle('accounts:loginCode',(id:string,code:string)=>accounts.submitLoginCode(id,code))
 handle('accounts:check', async (id: string) => {
   if(providerOf(accounts.get(id))==='antigravity')return antigravity.refresh(id)
+  if(providerOf(accounts.get(id))==='grok')return grok.refresh(id)
   const a = await accounts.check(id)
   if (a?.loggedIn && providerOf(a) === 'claude') await accounts.refreshUsage(id).catch(() => undefined)
   catalogChanged()
@@ -1795,6 +1935,8 @@ handle('accounts:update', (id: string, patch: { label?: string; letter?: string;
 })
 handle('accounts:logout', async (id: string) => {
   if(providerOf(accounts.get(id))==='antigravity')return antigravity.logout(id)
+  if(providerOf(accounts.get(id))==='grok'){browserMcp.revokeAccount(id);return grok.logout(id)}
+  if(providerOf(accounts.get(id))==='grok-api'){await grok.releaseAccount(id);browserMcp.revokeAccount(id);return accounts.logout(id)}
   if (providerOf(accounts.get(id)) === 'codex') await codex.releaseAccount(id)
   else if (accounts.get(id)?.kind !== 'cli') await sessions.releaseAccount(id, false)
   else return accounts.logout(id)
@@ -1803,6 +1945,8 @@ handle('accounts:logout', async (id: string) => {
 })
 handle('accounts:remove', async (id: string) => {
   if(providerOf(accounts.get(id))==='antigravity')return antigravity.removeAccount(id)
+  if(providerOf(accounts.get(id))==='grok'){browserMcp.revokeAccount(id);await grok.removeAccount(id);catalogChanged();return}
+  if(providerOf(accounts.get(id))==='grok-api'){await grok.releaseAccount(id);await accounts.remove(id);browserMcp.revokeAccount(id);catalogChanged();return}
   if (providerOf(accounts.get(id)) === 'codex') await codex.releaseAccount(id)
   else await sessions.releaseAccount(id,!isApiAccount(accounts.get(id)))
   await accounts.remove(id)
@@ -1899,6 +2043,11 @@ handle('modules:set', async (id: unknown, enabled: unknown): Promise<Prefs> => {
   if (id === 'testWallet') {
     if (enabled) { if (!await activateTestWallet()) return store.state.prefs }
     else deactivateTestWallet()
+  }
+  // Opened before it is saved: a door that cannot open leaves the module off, and says why.
+  if (id === 'jarvisAccess') {
+    if (enabled) await jarvisAccess.start()
+    else jarvisAccess.stop()
   }
   const p = store.patchPrefs(withModuleEnabled(store.state.prefs, id, enabled))
   if (id === 'githubBridge') {
@@ -2306,6 +2455,8 @@ app.whenReady().then(() => {
   void pruneClaudeEngines(runtimes,[])
   // Jarvis restores its last state only when the Jarvis module is enabled.
   if (isModuleEnabled(store.state.prefs, 'jarvis')) jarvis?.restore()
+  // Closed when it fails: Jarvis then says that it cannot reach Apex.
+  if (isModuleEnabled(store.state.prefs, 'jarvisAccess')) jarvisAccess.start().catch(() => undefined)
   scheduleUsage()
   limitManager?.start()
   void loadManager.sync()
@@ -2365,6 +2516,7 @@ function shutDown(): void {
   heartbeat?.stop(updates.hasPendingInstall() ? 'updating' : 'stopped')
   heartbeat = null
   jarvis?.dispose()
+  jarvisAccess.stop()
   runtimes.dispose()
   updateRuntimes.dispose()
   quotaResumes.dispose()
@@ -2382,7 +2534,7 @@ function shutDown(): void {
   // Bounded: a runtime that never finishes stopping must not keep a half-closed Apex (iPhone access already
   // off, heartbeat "stopped") alive forever.
   void Promise.race([
-    Promise.all([sessions.shutdown(), codex.shutdown(), antigravity.shutdown()]),
+    Promise.all([sessions.shutdown(), codex.shutdown(), antigravity.shutdown(), grok.shutdown()]),
     new Promise((resolve) => setTimeout(resolve, 20_000))
   ]).finally(async () => {
     browser.dispose()

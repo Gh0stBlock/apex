@@ -3,6 +3,7 @@ import { CORE_CONFIG } from '../../../core/config'
 import { permissionModesFor, providerMode } from '../../../shared/accountModels'
 import { ANTIGRAVITY_HELP, ANTIGRAVITY_REMOTE } from '../../../shared/antigravity'
 import { ABLITERATION_CONSOLE } from '../../../shared/abliteration'
+import { GROK_CONSOLE, GROK_HELP } from '../../../shared/grok'
 import { ACCOUNT_COLORS, sameAccountColor } from '../../../shared/accountColors'
 import { accountScopedWindows, accountUsageWindows } from '../../../shared/accountUsage'
 import { EXPERIENTIAL_KEYS } from '../../../shared/experiential'
@@ -43,8 +44,10 @@ const PROVIDER_TABS: { id: Provider; color: string; label: string; logo?: string
   { id: 'claude', color: ACCOUNT_COLORS[0], label: 'Anthropic · Claude', logo: providerLogos.claude },
   { id: 'codex', color: '#4B9485', label: 'OpenAI · ChatGPT', logo: providerLogos.codex },
   { id: 'antigravity', color: ACCOUNT_COLORS[2], label: 'Google · Antigravity', logo: providerLogos.antigravity, helpUrl: ANTIGRAVITY_HELP, helpLabel: ['Aide Antigravity', 'Antigravity help'] },
+  { id: 'grok', color: '#4E5D6C', label: 'xAI · Grok', logo: providerLogos.grok, helpUrl: GROK_HELP, helpLabel: ['Aide Grok', 'Grok help'] },
   { id: 'abliteration', color: ACCOUNT_COLORS[5], label: 'Abliteration · API', helpUrl: ABLITERATION_CONSOLE, helpLabel: ['Créer ma clé dans Abliteration', 'Create my key in Abliteration'] },
-  { id: 'experiential', color: ACCOUNT_COLORS[1], label: 'Experiential · API', helpUrl: EXPERIENTIAL_KEYS, helpLabel: ['Mes clés Experiential', 'My Experiential keys'] }
+  { id: 'experiential', color: ACCOUNT_COLORS[1], label: 'Experiential · API', helpUrl: EXPERIENTIAL_KEYS, helpLabel: ['Mes clés Experiential', 'My Experiential keys'] },
+  { id: 'grok-api', color: '#64748B', label: 'xAI · Grok API', logo: providerLogos['grok-api'], helpUrl: GROK_CONSOLE, helpLabel: ['Créer ma clé dans xAI Console', 'Create my key in xAI Console'] }
 ]
 
 function AccountColors({ value, onChange, disabled }: { value: string; onChange: (color: string) => void; disabled?: boolean }) {
@@ -66,9 +69,9 @@ function AccountCard({ a, isDefault, now, check, localInfo, onInspect, onSelectC
   const { t, language } = useI18n()
   const [busy, setBusy] = useState(false)
   const [optionsOpen, setOptionsOpen] = useState(false)
-  const limited = isLimited(a), prov = providerOf(a), codex = prov === 'codex', google = prov === 'antigravity', apiAccount = isApiAccount(a)
-  const company = google ? 'Google' : apiAccount ? PROVIDER_LABELS[prov] : codex ? 'OpenAI' : 'Anthropic'
-  const product = google ? 'Antigravity' : apiAccount ? 'API' : codex ? 'ChatGPT' : 'Claude'
+  const limited = isLimited(a), prov = providerOf(a), codex = prov === 'codex', google = prov === 'antigravity', grok = prov === 'grok', grokApi = prov === 'grok-api', apiAccount = isApiAccount(a)
+  const company = grok || grokApi ? 'xAI' : google ? 'Google' : apiAccount ? PROVIDER_LABELS[prov] : codex ? 'OpenAI' : 'Anthropic'
+  const product = grok ? 'Grok' : grokApi ? 'Grok API' : google ? 'Antigravity' : apiAccount ? 'API' : codex ? 'ChatGPT' : 'Claude'
   const plan = a.subscriptionType?.replace(/^(?:Claude|ChatGPT)\s+/i, '').replace(/^./, c => c.toUpperCase())
   const windows = accountUsageWindows(a, now)
   const act = async (p: () => Promise<unknown>) => { setBusy(true); await run(p()); setBusy(false) }
@@ -82,7 +85,7 @@ function AccountCard({ a, isDefault, now, check, localInfo, onInspect, onSelectC
           <h4 className="account-display-name">{a.label}</h4>
           <div className="account-email">
             {a.loggedIn
-              ? apiAccount ? t('Clé API vérifiée', 'Verified API key') : a.email ?? (google ? t('Compte Google connecté', 'Google account connected') : undefined)
+              ? apiAccount ? t('Clé API vérifiée', 'Verified API key') : a.email ?? (google ? t('Compte Google connecté', 'Google account connected') : grok ? t('Compte Grok connecté', 'Grok account connected') : undefined)
               : a.loginPending ? t('Connexion en cours…', 'Signing in…') : t('Non connecté')}
           </div>
         </div>
@@ -90,7 +93,7 @@ function AccountCard({ a, isDefault, now, check, localInfo, onInspect, onSelectC
       </div>
 
       {a.loggedIn && apiAccount && (a.provider === 'experiential' ? <ExperientialBilling account={a} /> : <AbliterationBilling account={a} now={now} />)}
-      {a.loggedIn && !apiAccount && (
+      {a.loggedIn && !apiAccount && !grok && (
         <div className="account-quota" title={a.usage ? `${t('Mis à jour', 'Updated')} ${relative(a.usage.updatedAt)}` : t('Lecture en cours…')}>
           {google && <span className="muted small">{t('Quota Gemini utilisé', 'Gemini quota used')}</span>}
           {windows.map(w => {
@@ -124,7 +127,7 @@ function AccountCard({ a, isDefault, now, check, localInfo, onInspect, onSelectC
           {limited && <span className="limit-text small">{t('à sa limite')}</span>}
         </div>
       )}
-      {a.loggedIn && !apiAccount && !google && <ResetCreditsSection account={a} />}
+      {a.loggedIn && !apiAccount && !google && !grok && <ResetCreditsSection account={a} />}
       {a.loggedIn && !apiAccount && <AccountToolsView mode="drawer" account={a} check={check} localInfo={localInfo} onInspect={onInspect} onSelectCloud={onSelectCloud} />}
       {a.error && <div className="notice error">{a.error}</div>}
       <AccountLoginHelp account={a} />
@@ -137,7 +140,7 @@ function AccountCard({ a, isDefault, now, check, localInfo, onInspect, onSelectC
         <span className="spacer" />
         {!apiAccount && !a.loggedIn && (
           <button type="button" className="btn small primary account-reconnect" disabled={busy || a.loginPending} onClick={() => void act(() => api.loginAccount(a.id))}>
-            {a.loginPending ? t('Connexion en cours…', 'Signing in…') : a.email ? t('Se reconnecter', 'Reconnect') : google ? t('Se connecter avec Google', 'Sign in with Google') : codex ? t('Se connecter avec ChatGPT', 'Sign in with ChatGPT') : t('Se connecter', 'Sign in')}
+            {a.loginPending ? t('Connexion en cours…', 'Signing in…') : a.email ? t('Se reconnecter', 'Reconnect') : google ? t('Se connecter avec Google', 'Sign in with Google') : grok ? t('Se connecter avec Grok', 'Sign in with Grok') : codex ? t('Se connecter avec ChatGPT', 'Sign in with ChatGPT') : t('Se connecter', 'Sign in')}
           </button>
         )}
         <button type="button" className="btn small" disabled={busy} onClick={() => void act(() => api.checkAccount(a.id))}>{t('Vérifier')}</button>
@@ -191,16 +194,17 @@ function AccountCard({ a, isDefault, now, check, localInfo, onInspect, onSelectC
                 const msg = a.kind === 'cli'
                   ? `Retirer ${a.label} d’Apex ? Sa connexion dans le client officiel ${codex ? 'ChatGPT' : 'Claude'} reste active, rien n’est effacé.`
                   : google ? `Retirer ${a.label} d’Apex ? Les conversations sont conservées.`
-                    : apiAccount ? `Retirer ${a.label} et sa clé API de ce Mac ? Les conversations restent.`
-                      : codex ? `Retirer ${a.label} ? Apex le déconnecte. Son historique Codex est conservé sur disque.`
-                        : `Retirer ${a.label} ? Apex le déconnecte et supprime son profil. Les conversations restent.`
+                    : grok ? `Retirer ${a.label} d’Apex ? Apex le déconnecte et supprime son profil isolé. Les conversations restent.`
+                      : apiAccount ? `Retirer ${a.label} et sa clé API de ce Mac ? Les conversations restent.`
+                        : codex ? `Retirer ${a.label} ? Apex le déconnecte. Son historique Codex est conservé sur disque.`
+                          : `Retirer ${a.label} ? Apex le déconnecte et supprime son profil. Les conversations restent.`
                 if (window.confirm(language === 'en' ? `Remove ${a.label} from Apex? Its source app history is retained.` : msg)) void act(() => api.removeAccount(a.id))
               }}
             >
               {t('Retirer')}
             </button>
           </div>
-          {apiAccount && <AbliterationKeyEditor accountId={a.id} provider={a.provider === 'experiential' ? 'experiential' : 'abliteration'} />}
+          {apiAccount && <AbliterationKeyEditor accountId={a.id} provider={a.provider === 'experiential' ? 'experiential' : a.provider === 'grok-api' ? 'grok-api' : 'abliteration'} />}
         </div>
       )}
     </div>
@@ -280,7 +284,7 @@ export function AccountsPanel() {
     setAdding(true)
     try {
       const name = label.trim() || (provider === 'codex' ? 'ChatGPT' : PROVIDER_LABELS[provider])
-      await api.addAccount({ label: name, letter: letter || (provider === 'codex' ? 'C' : name[0]), color, provider, ...(isApiAccount({ provider }) ? { apiKey } : {}) })
+      await api.addAccount({ label: name, letter: letter || (provider === 'codex' ? 'C' : provider === 'grok' || provider === 'grok-api' ? 'X' : name[0]), color, provider, ...(isApiAccount({ provider }) ? { apiKey } : {}) })
       setLabel(''); setLetter(''); setApiKey('')
     } catch (e) { toast(errorText(e)) }
     finally { addPending.current = false; setAdding(false) }
@@ -302,6 +306,8 @@ export function AccountsPanel() {
         ? t('Ce compte Google supplémentaire a sa propre connexion et son propre quota, utilisables en même temps que les autres. Dans le navigateur, choisis un autre compte Google que ceux déjà connectés.', 'This additional Google account has its own sign-in and quota, usable at the same time as the others. In the browser, pick a different Google account from those already connected.')
         : t('Le moteur officiel Antigravity ouvre la connexion Google et utilise le quota de ton abonnement pour les conversations dans Apex sur le Mac.', 'The official Antigravity engine opens Google sign-in and uses your subscription quota for conversations in Apex on this Mac.')
     }
+    if (provider === 'grok') return t('Apex prépare le moteur officiel Grok si nécessaire, puis ouvre la connexion xAI dans ton navigateur (abonnement SuperGrok / X). Chaque compte ajouté garde son profil isolé.', 'Apex prepares the official Grok engine if needed, then opens xAI sign-in in your browser (SuperGrok / X subscription). Each added account keeps its own isolated profile.')
+    if (provider === 'grok-api') return t('Colle ta clé xai-… depuis console.x.ai : Apex vérifie la clé et la liste des modèles sans génération facturée, puis conserve la clé chiffrée sur ce Mac.', 'Paste your xai-… key from console.x.ai: Apex checks the key and models without a billable generation, then keeps the key encrypted on this Mac.')
     if (provider === 'experiential') return t('Colle ta clé xpl_… : Apex vérifie les modèles, crédits et limites sans génération facturée, puis conserve la clé chiffrée sur ce Mac.', 'Paste your xpl_… key: Apex checks models, credits and limits without a billable generation, then keeps the key encrypted on this Mac.')
     if (provider === 'abliteration') return t('Crée une clé de projet ak_… dans la console Abliteration. Apex vérifie les modèles sans génération facturée et conserve la clé chiffrée sur ce Mac.', 'Create an ak_… project key in the Abliteration console. Apex checks models without a billable generation and keeps the key encrypted on this Mac.')
     if (provider === 'codex') return t('Apex prépare le moteur si nécessaire, puis ouvre la page officielle OpenAI dans le navigateur. Ton abonnement ChatGPT est utilisé, sans clé API. Chaque compte ajouté garde sa connexion séparée.', 'Apex prepares the engine if needed, then opens official OpenAI sign-in in your browser. Uses your ChatGPT subscription without an API key. Each account keeps its own sign-in.')
@@ -329,7 +335,7 @@ export function AccountsPanel() {
             {activeTab === 'accounts' && (
               <>
                 <div className="settings-pane-header"><h3>{t('Comptes', 'Accounts')}</h3></div>
-                <p className="muted small">{t('Claude, ChatGPT, Antigravity et comptes API. Choisis ton compte par défaut ci-dessous.', 'Claude, ChatGPT, Antigravity and API accounts. Choose your default account below.')}</p>
+                <p className="muted small">{t('Claude, ChatGPT, Antigravity, Grok et comptes API. Choisis ton compte par défaut ci-dessous.', 'Claude, ChatGPT, Antigravity, Grok and API accounts. Choose your default account below.')}</p>
 
                 <div className="settings-add-collapsible">
                   <button type="button" className="settings-add-toggle" data-testid="add-account-toggle" aria-expanded={addOpen} onClick={() => setAddOpen(v => !v)}>
@@ -344,14 +350,14 @@ export function AccountsPanel() {
                           </button>
                         ))}
                       </div>
-                      {isApiAccount({ provider }) && <AbliterationKeyInput provider={provider === 'experiential' ? 'experiential' : 'abliteration'} value={apiKey} onChange={setApiKey} disabled={adding} />}
+                      {isApiAccount({ provider }) && <AbliterationKeyInput provider={provider === 'experiential' ? 'experiential' : provider === 'grok-api' ? 'grok-api' : 'abliteration'} value={apiKey} onChange={setApiKey} disabled={adding} />}
                       <div className="field-row">
-                        <input aria-label={t('Lettre du compte', 'Account letter')} className="field letter" maxLength={1} placeholder={provider === 'codex' ? 'C' : 'N'} value={letter} onChange={e => setLetter(e.target.value.toUpperCase())} title={t('Lettre', 'Letter')} />
-                        <input aria-label={t('Nom du compte', 'Account name')} className="field" placeholder={provider === 'codex' ? t('Nom (ex. ChatGPT Pro)', 'Name (e.g. ChatGPT Pro)') : t('Nom (ex. Travail, Perso)', 'Name (e.g. Work, Personal)')} value={label} onChange={e => setLabel(e.target.value)} onKeyDown={e => e.key === 'Enter' && void add()} />
+                        <input aria-label={t('Lettre du compte', 'Account letter')} className="field letter" maxLength={1} placeholder={provider === 'codex' ? 'C' : provider === 'grok' || provider === 'grok-api' ? 'X' : 'N'} value={letter} onChange={e => setLetter(e.target.value.toUpperCase())} title={t('Lettre', 'Letter')} />
+                        <input aria-label={t('Nom du compte', 'Account name')} className="field" placeholder={provider === 'codex' ? t('Nom (ex. ChatGPT Pro)', 'Name (e.g. ChatGPT Pro)') : provider === 'grok' ? t('Nom (ex. SuperGrok)', 'Name (e.g. SuperGrok)') : t('Nom (ex. Travail, Perso)', 'Name (e.g. Work, Personal)')} value={label} onChange={e => setLabel(e.target.value)} onKeyDown={e => e.key === 'Enter' && void add()} />
                         <button type="button" className="btn primary" disabled={adding || (isApiAccount({ provider }) && !apiKey.trim())} onClick={() => void add()}>
                           {isApiAccount({ provider })
                             ? t(adding ? 'Vérification…' : 'Connecter la clé API', adding ? 'Checking…' : 'Connect API key')
-                            : t(adding ? 'Préparation…' : provider === 'antigravity' ? 'Se connecter avec Google' : provider === 'codex' ? 'Se connecter avec ChatGPT' : 'Ajouter et se connecter', adding ? 'Preparing…' : provider === 'antigravity' ? 'Sign in with Google' : provider === 'codex' ? 'Sign in with ChatGPT' : 'Add and sign in')}
+                            : t(adding ? 'Préparation…' : provider === 'antigravity' ? 'Se connecter avec Google' : provider === 'grok' ? 'Se connecter avec Grok' : provider === 'codex' ? 'Se connecter avec ChatGPT' : 'Ajouter et se connecter', adding ? 'Preparing…' : provider === 'antigravity' ? 'Sign in with Google' : provider === 'grok' ? 'Sign in with Grok' : provider === 'codex' ? 'Sign in with ChatGPT' : 'Add and sign in')}
                         </button>
                       </div>
                       <AccountColors value={color} disabled={adding} onChange={setColor} />

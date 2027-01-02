@@ -81,7 +81,7 @@ export function recoveryRecords(value:unknown):Record<string,RecoveryRecord> {
   if(!value || typeof value!=='object' || Array.isArray(value)) return {}
   return Object.fromEntries(Object.entries(value).slice(-512).flatMap(([id,entry])=>{
     const record=entry as RecoveryRecord
-    if(!record || record.id!==id || !id || id.length>256 || typeof record.title!=='string' || record.title.length>300 || (record.accountId!==null && typeof record.accountId!=='string') || !['claude','codex','abliteration','experiential','antigravity'].includes(record.provider) || !['working','pending','resuming','submitted','uncertain'].includes(record.phase) || !Number.isFinite(record.at)) return []
+    if(!record || record.id!==id || !id || id.length>256 || typeof record.title!=='string' || record.title.length>300 || (record.accountId!==null && typeof record.accountId!=='string') || !['claude','codex','abliteration','experiential','antigravity','grok','grok-api'].includes(record.provider) || !['working','pending','resuming','submitted','uncertain'].includes(record.phase) || !Number.isFinite(record.at)) return []
     return [[id,{id,title:record.title,accountId:record.accountId,provider:record.provider,phase:record.phase,at:record.at,...(record.preparing===true?{preparing:true}:{}),...(typeof record.nativeId==='string'?{nativeId:record.nativeId}:{}),...(typeof record.receiptId==='string' && record.receiptId.length<=128?{receiptId:record.receiptId}:{}),...(isRecoveryReasonCode(record.reasonCode)?{reasonCode:record.reasonCode}:{}),...(typeof record.error==='string'?{error:record.error.slice(0,300)}:{})}]]
   }))
 }

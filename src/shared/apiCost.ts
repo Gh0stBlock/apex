@@ -1,11 +1,12 @@
 import type {TokenCounts,TokenUsage} from './tokenUsage'
 
-export const API_PRICING_DATE='2026-12-21'
+export const API_PRICING_DATE='2027-01-02'
 export const API_PRICING_SOURCES={
   claude:'https://platform.claude.com/docs/en/about-claude/pricing',
   openai:'https://developers.openai.com/api/docs/pricing',
   google:'https://aistudio.google.com/docs/pricing',
-  abliteration:'https://docs.abliteration.ai/pricing'
+  abliteration:'https://docs.abliteration.ai/pricing',
+  xai:'https://docs.x.ai/docs/models'
 } as const
 export type PricingProvider=keyof typeof API_PRICING_SOURCES
 interface Rates {input:number;output:number;cacheRead?:number;cacheWrite?:number;cacheWriteLong?:number}
@@ -24,6 +25,11 @@ const openai=(input:number,output:number,cacheRead?:number,cacheWrite?:number,lo
 const google=(input:number,output:number,cacheRead?:number,cacheWrite?:number,threshold?:number,long?:Rates):Price=>({
   provider:'google',
   rates:{input,output,cacheRead,cacheWrite},
+  ...(threshold?{threshold,long}:{})
+})
+const xai=(input:number,output:number,cacheRead?:number,threshold?:number,long?:Rates):Price=>({
+  provider:'xai',
+  rates:{input,output,cacheRead},
   ...(threshold?{threshold,long}:{})
 })
 /** Official first-party Standard token prices, USD / million. No alias/future-model price guessing. */
@@ -108,7 +114,13 @@ const PRICES:Record<string,Price>={
   'gpt-4o-mini':openai(.15,.6,.075),
   'o3':openai(2,8,.5),
   'o3-pro':openai(20,80),
-  'o4-mini':openai(1.1,4.4,.275)
+  'o4-mini':openai(1.1,4.4,.275),
+  'grok-4.7':xai(2,6,.5,200000,{input:4,output:12,cacheRead:1}),
+  'grok-4.6':xai(2,6,.5,200000,{input:4,output:12,cacheRead:1}),
+  'grok-4.5':xai(2,6,.3,200000,{input:4,output:12,cacheRead:.6}),
+  'grok-4':xai(3,15),
+  'grok-code-fast-1':xai(1,2,.2,200000,{input:2,output:4,cacheRead:.4}),
+  'grok-build-0.1':xai(1,2,.2,200000,{input:2,output:4,cacheRead:.4})
 }
 const CATEGORIES=['input','output','cacheRead','cacheWrite'] as const
 const GEMINI_EFFORT_SUFFIX=/-(?:low|medium|high|extra-high|extra|xhigh|max)$/

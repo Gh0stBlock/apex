@@ -1,7 +1,12 @@
 import {defaultGeminiModel} from './antigravity'
+import {isGrokProvider} from './grok'
 import {DEFAULT_EFFORT,DEFAULT_MODEL,PERMISSION_MODES,providerOf,type Prefs,type Account,type Effort,type PermissionMode,type Provider} from './types'
 
-export function providerMode(provider:Provider,mode:PermissionMode):PermissionMode {return (provider==='antigravity' || provider==='codex') && mode==='auto'?'default':mode}
+export function providerMode(provider:Provider,mode:PermissionMode):PermissionMode {
+  if((provider==='antigravity' || provider==='codex') && mode==='auto')return 'default'
+  if(isGrokProvider(provider) && (mode==='acceptEdits' || mode==='plan'))return 'default'
+  return mode
+}
 export function accountMode(account:Account|undefined,mode:PermissionMode):PermissionMode {return providerMode(providerOf(account),mode)}
 
 const PERMISSION_RANK: Record<PermissionMode, number> = {

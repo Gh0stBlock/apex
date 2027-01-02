@@ -16,7 +16,7 @@ export class ModelsUnavailable extends Error {}
 /** `name` labels accounts and errors. Unlisted refused statuses read "<name> ne peut pas vérifier ce compte pour le moment."
  *  `cleared` lists the account fields reset when the key is missing, refused or logged out. */
 export interface ApiKeyProvider {
-  provider:'abliteration'|'experiential';name:string;idPrefix:string;origin:string;timeoutMs:number;maxResponseBytes:number
+  provider:'abliteration'|'experiential'|'grok-api';name:string;idPrefix:string;profileSubdir?:'profiles'|'grok-profiles';origin:string;timeoutMs:number;maxResponseBytes:number
   statusMessages:Record<number,string>;cleared:Partial<Account>
 }
 
@@ -45,8 +45,8 @@ export abstract class ApiKeyAccounts {
     catch {void reader.cancel().catch(()=>undefined);throw Error(`Réponse ${name} illisible.`)}
   }
   protected async createAccount(input:ApiKeyAccountInput,parseKey:(value:unknown)=>string,defaults:(metadata:ApiKeyMetadata)=>Pick<Account,'defaultModel'|'defaultEffort'>):Promise<Account> {
-    const {provider,name,idPrefix}=this.service
-    const key=parseKey(input.apiKey),metadata=await this.metadata(key),id=`${idPrefix}-${randomUUID()}`,configDir=join(this.deps.store.dir,'profiles',id)
+    const {provider,name,idPrefix,profileSubdir='profiles'}=this.service
+    const key=parseKey(input.apiKey),metadata=await this.metadata(key),id=`${idPrefix}-${randomUUID()}`,configDir=join(this.deps.store.dir,profileSubdir,id)
     const problems=this.deps.ensureProfile(configDir)
     if(Array.isArray(problems) && problems.length)throw Error(`Impossible de préparer le profil ${name}.`)
     this.deps.vault.set(id,key)

@@ -26,6 +26,7 @@ import {conversationOrderKey,moveConversationOrder,sanitizeConversationOrders,ty
 import {DEFAULT_SIDEBAR_WIDTH,storedSidebarWidth} from '../shared/sidebarSize'
 import {storedSidebarShortcuts} from '../shared/sidebarShortcuts'
 import {defaultGeminiModel} from '../shared/antigravity'
+import {isGrokProvider} from '../shared/grok'
 import {savedProjects,savedProjectMemory,type ApexProject,type ProjectMemory} from '../shared/projects'
 import {mergeCoordinatedPullRequests,organizerDisclosure,sanitizeExpandedOrganizers} from '../shared/coordination'
 import {savedDeleteReceipts,type DeleteReceipt} from '../shared/conversationManagement'
@@ -73,6 +74,7 @@ export interface SessionRecord {
   threadId?: string
   claudeSessionId?: string
   antigravitySessionId?: string
+  grokSessionId?: string
   googleRecoveryTracked?: boolean
   googleTurnInterrupted?: boolean
   /** Context from the preceding engine segment, delivered with the first new prompt only. */
@@ -368,7 +370,7 @@ export class Store {
         if (rec.fastMode!==true && rec.fastMode!==false) delete rec.fastMode
         if (rec.accountRouting!=='auto' && rec.accountRouting!=='manual') delete rec.accountRouting
         const outgoing=savedOutgoingMessages(rec.outgoingMessages)
-        if(outgoing.length && !rec.deleted && rec.provider!=='antigravity')rec.outgoingMessages=outgoing;else delete rec.outgoingMessages
+        if(outgoing.length && !rec.deleted && rec.provider!=='antigravity' && !isGrokProvider(rec.provider))rec.outgoingMessages=outgoing;else delete rec.outgoingMessages
         if(rec.workerStarts!==undefined)rec.workerStarts=savedWorkerStarts(rec.workerStarts)
         if(rec.conversationMessages!==undefined)rec.conversationMessages=savedConversationMessages(rec.conversationMessages)
         if(rec.deleteRequests!==undefined)rec.deleteRequests=savedDeleteReceipts(rec.deleteRequests)
@@ -650,10 +652,11 @@ export class Store {
 
   recordTokenUsage(id: string, promptId: string, usage: TokenUsage,apiContext?:{accountId:string;model?:string;at?:number}): void {
     const session=this.session(id)
-    if(apiContext && this.account(apiContext.accountId)?.provider==='abliteration') {
+    const apiProv=apiContext?this.account(apiContext.accountId)?.provider:undefined
+    if(apiContext && (apiProv==='abliteration' || apiProv==='grok-api')) {
       this.state.apiSpending??=initialApiSpending(this.state.accounts,this.state.sessions)
       const entries={...session.apiSpendByPrompt},before=entries[promptId]
-      const entry=apiSpendEntry(apiContext.accountId,before?.at ?? apiContext.at ?? Date.now(),usage,apiContext.model)
+      const entry=apiSpendEntry(apiContext.accountId,before?.at ?? apiContext.at ?? Date.now(),usage,apiContext.model,apiProv==='grok-api'?'xai':'abliteration')
       replaceApiSpend(this.state.apiSpending,before,entry);entries[promptId]=entry
       for(const key of Object.keys(entries).slice(0,-512))delete entries[key]
       this.patchSession(id,{apiSpendByPrompt:entries})

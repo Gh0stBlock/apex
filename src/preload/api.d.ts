@@ -160,6 +160,7 @@ export interface RelaisApi {
   addAccount(input: { label: string; letter: string; color: string; provider?: Provider;expectedEmail?:string;apiKey?:string }): Promise<string>
   setAbliterationKey(id:string,key:string):Promise<void>
   setExperientialKey(id:string,key:string):Promise<void>
+  setGrokKey(id:string,key:string):Promise<void>
   submitAccountLoginCode(id:string,code:string):Promise<void>
   loginAccount(id: string): Promise<void>
   cancelAccountLogin(id: string): Promise<void>

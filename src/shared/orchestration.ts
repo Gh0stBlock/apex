@@ -104,6 +104,11 @@ export function orchestrationSummary(summary:SessionSummary) {
   const activity=conversationActivity(summary)
   return {id:summary.id,url:conversationLink(summary.id),title:orchestrationText(summary.title,200),accountId:summary.accountId,model:summary.model,provider:summary.provider ?? 'claude',cwd:summary.cwd,projectId:summary.projectId,coordinatorId:summary.coordinatorId,status:summary.status,activity:activity.kind,background:activity.background,unconfirmed:activity.unconfirmed,queued:activity.queued,lastSignalAt:activity.lastSignalAt,lastActivityAt:summary.lastActivityAt,archived:summary.archived,pinned:summary.pinned,unread:summary.unread===true,heldElsewhere:summary.heldElsewhere}
 }
+/** The reported plan of the latest turn an engine took: a message still waiting has none of its own. */
+export function orchestrationProgress(snapshot:Pick<ConversationSnapshot,'items'|'status'>) {
+  const turn=conversationTurns(snapshot.items,snapshot.status!=='idle').findLast(turn=>turn.user?.kind!=='user' || !['queued','unconfirmed'].includes(turn.user.delivery ?? ''))
+  return workProgress(turn?.process ?? [])
+}
 /** Quoted visible history only. No thinking, attachment contents, tool input/output or permission payload. */
 export function orchestrationHistory(snapshot:ConversationSnapshot) {
   let budget=12000
@@ -117,8 +122,7 @@ export function orchestrationHistory(snapshot:ConversationSnapshot) {
     messages.unshift({role:item.kind==='user'?'user':item.kind==='text'?'assistant':'notice',text,...(item.kind==='text'?{final:item.phase==='final'}:{}),...(item.kind==='notice' && item.fromConversation?{sourceConversation:item.fromConversation}:{})})
     budget-=text.length
   }
-  const turn=conversationTurns(snapshot.items,snapshot.status!=='idle').findLast(turn=>turn.user?.kind!=='user' || !['queued','unconfirmed'].includes(turn.user.delivery ?? ''))
-  const progress=workProgress(turn?.process ?? [])
+  const progress=orchestrationProgress(snapshot)
   const liveReply=snapshot.draft && !snapshot.thinking && snapshot.status!=='idle' ? orchestrationText(snapshot.draft.slice(-6000),6000) : undefined
   return {quotedHistory:true,messages,...(liveReply?{liveReply}:{}),...(snapshot.preparedMission?{preparedDraft:orchestrationText(snapshot.preparedMission,8000)}:{}),pullRequests:pullRequestUrls(messages.map(message=>message.text).join('\n')),progress:progress?{completed:progress.completed,total:progress.total,current:progress.current,source:progress.source}:undefined,waitingForUser:snapshot.pending.length>0,limited:!!snapshot.limit,historyLimited:!!snapshot.history?.limited || snapshot.hiddenBefore>0}
 }

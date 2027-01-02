@@ -132,7 +132,7 @@ struct Checks {
         let limitNull = decode(EventLine.self, #"{"seq":4,"t":"limit","c":"x","limit":null}"#)
         check(limitNull != nil && limitNull?.limit == nil, "limit null clears")
 
-        conversationChecks(); outboxAuditChecks(); draftChoiceChecks(); organizingChecks(); modelNameChecks()
+        conversationChecks(); outboxAuditChecks(); deliveredAwayChecks(); draftChoiceChecks(); organizingChecks(); modelNameChecks()
         loadOwnershipChecks(); sidebarChecks(); groupingChecks(); dictationAudioChecks(); drawerPanChecks()
         drawerPresentationChecks(); storageChecks(); mediaChecks(); richViewChecks(); streamReliabilityChecks(); trafficAndLayoutChecks()
 
@@ -239,6 +239,30 @@ struct Checks {
         resumed.replace(with: Page(items: [photoEcho("correct", photoB)]))
         check(resumed.outgoing.isEmpty, "a restored photo send reconciles its own content-addressed image")
 
+        // New conversation start where the opening user item already arrived via SSE before start returned.
+        let racedStart = ConversationModel(id: "audit-raced-start")
+        racedStart.apply([ChatItem(id: "u-first", kind: "user", text: "Hello\nworld")])
+        var acceptedStart = out("start-op", "Hello\r\nworld", .accepted)
+        acceptedStart.precedingUserIds = []
+        racedStart.enqueue(acceptedStart)
+        check(racedStart.outgoing.isEmpty, "a new-conversation accepted bubble reconciles an already-arrived opening echo (including CRLF)")
+
+        // Restoring cached items + accepted bubble whose echo is already in items reconciles immediately.
+        let cachedRec = ConversationModel(id: "audit-cached-rec")
+        var cachedOut = out("c-op", "Sent", .accepted)
+        cachedOut.precedingUserIds = []
+        cachedRec.restore(CachedConversation(items: [ChatItem(id: "u-sent", kind: "user", text: "Sent")], status: "idle", outgoing: [cachedOut]))
+        check(cachedRec.outgoing.isEmpty, "restore reconciles accepted outgoing messages already present in cached items")
+
+        // Unchanged page response still reconciles any matching accepted outgoing bubble.
+        let unchangedRec = ConversationModel(id: "audit-unchanged-rec")
+        unchangedRec.apply([ChatItem(id: "u-echo", kind: "user", text: "Ping")])
+        var accUnchanged = out("u-op", "Ping", .accepted)
+        accUnchanged.precedingUserIds = []
+        unchangedRec.outgoing.append(accUnchanged)
+        unchangedRec.replace(with: Page(unchanged: true, seq: 5, status: "idle", hiddenBefore: nil, draft: nil, approvals: nil, limit: nil, items: nil, cursor: nil), epoch: "e")
+        check(unchangedRec.outgoing.isEmpty, "unchanged page response reconciles matching accepted outgoing messages")
+
         let reordered = ConversationModel(id: "audit-reordered")
         for id in ["one", "two"] { reordered.enqueue(out(id, "Again")) }
         reordered.apply([ChatItem(id: "first-echo", kind: "user", text: "Again")])
@@ -249,6 +273,75 @@ struct Checks {
         check(reordered.outgoing.map(\.id) == ["two"], "out-of-order acknowledgements retain the other send through a snapshot refresh")
         reordered.apply([ChatItem(id: "second-echo", kind: "user", text: "Again")])
         check(reordered.outgoing.isEmpty, "out-of-order accepted sends clear after two distinct echoes")
+    }
+
+    /// Messages the Mac took whose own item slid out of the newest page before the phone saw it (2027-01-01: two bubbles
+    /// stayed on "Delivered to the Mac" for two days, their items 2,000 items back in a busy conversation).
+    @MainActor static func deliveredAwayChecks() {
+        func user(_ id: String, _ text: String, delivery: String? = nil) -> ChatItem { ChatItem(id: id, kind: "user", text: text, delivery: delivery) }
+        func tools(_ range: ClosedRange<Int>) -> [ChatItem] { range.map { ChatItem(id: "tool-\($0)", kind: "tool", name: "Bash", done: true) } }
+        // What AppStore.fetchFirstPage does with a full page: accepted ids are taken before the request.
+        func load(_ m: ConversationModel, _ items: [ChatItem], limit: LimitInfo? = nil, asked accepted: Set<String>? = nil) {
+            let accepted = accepted ?? m.acceptedOutgoingIds
+            m.replace(with: Page(seq: 1, status: "running", limit: limit, items: items))
+            m.settleAccepted(accepted, shownBy: items)
+        }
+        func sent(_ messages: [(String, String)]) -> ConversationModel {
+            let m = ConversationModel(id: "away")
+            m.replace(with: Page(seq: 1, status: "running", items: [user("u0", "start")] + tools(1...3)))
+            for (id, text) in messages { m.enqueue(out(id, text)); m.acknowledge(id) }
+            return m
+        }
+
+        let midTurn = sent([("a", "first"), ("b", "second")])
+        load(midTurn, [user("u0", "start")] + tools(1...5))
+        check(midTurn.outgoing.count == 2, "a page without a later message keeps what was just sent during a turn")
+        load(midTurn, [user("u9", "All good?")] + tools(900...905))
+        check(midTurn.outgoing.isEmpty, "messages sent during a turn clear once a later message shows and theirs left the newest page")
+
+        let idle = sent([("a", "one more")])
+        load(idle, [user("u0", "start"), user("own", "one more", delivery: "queued")])
+        check(idle.outgoing.isEmpty && idle.items.last?.deliveryNotice == .queued, "a message the engine has not read yet moves to the thread with its waiting notice")
+
+        // Two days, a compaction (its summary is a user item) and restarts of the app later. An older build may have kept no known ids.
+        let before = sent([("a", "first"), ("b", "second")])
+        before.outgoing[1].precedingUserIds = nil
+        let saved = try! JSONDecoder().decode([Outgoing].self, from: JSONEncoder().encode(before.outgoing))
+        let reopened = ConversationModel(id: "away")
+        reopened.restore(CachedConversation(items: [user("u7", "yesterday")] + tools(700...710), status: "idle", outgoing: saved))
+        check(reopened.outgoing.count == 2, "restarting the app alone proves nothing about a message")
+        load(reopened, [])
+        check(reopened.outgoing.count == 2, "an empty page while the Mac restarts clears nothing")
+        load(reopened, [user("summary", "This session is being continued"), user("u9", "All good?")] + tools(900...905))
+        check(reopened.outgoing.isEmpty, "messages stuck by an older build clear at the first page of this one")
+
+        // The newest page holds tools only: the opening message of that turn, read next, is the sent message itself.
+        let opener = sent([("a", "go on\u{00a0}please")])
+        load(opener, tools(900...960))
+        check(opener.outgoing.count == 1, "a page inside a long turn shows no message and clears nothing")
+        let older = [user("own", "go on please")] + tools(840...899)
+        opener.prepend(Page(items: older)); opener.settleAccepted(["a"], shownBy: older)
+        check(opener.outgoing.isEmpty, "the opening message read afterwards settles the send, even when its text differs")
+
+        let twice = sent([("first", "ok"), ("second", "ok")])
+        load(twice, [user("u0", "start"), user("ok-1", "ok")])
+        check(twice.outgoing.map(\.id) == ["second"], "the same text sent twice: one item clears one bubble")
+        load(twice, [user("ok-1", "ok"), user("ok-2", "ok")])
+        check(twice.outgoing.isEmpty, "the same text sent twice: the second item clears the second bubble")
+
+        // Nothing received, or not sure: never cleared in silence.
+        let lost = sent([("ok-op", "delivered")])
+        for (id, state) in [("failed", Outgoing.State.failed), ("unknown", .unknown), ("sending", .sending)] { lost.enqueue(out(id, id, state)) }
+        load(lost, [user("u9", "later")], asked: ["ok-op", "failed", "unknown", "sending"])
+        check(lost.outgoing.map(\.id) == ["failed", "unknown", "sending"], "a failed, uncertain or unsent message stays when the conversation goes on (Mac offline)")
+        let raced = sent([("a", "sent while loading")])
+        load(raced, [user("u9", "typed on the Mac")], asked: [])
+        check(raced.outgoing.count == 1, "a page asked for before the Mac took the message proves nothing")
+        let held = sent([("a", "waits for quota")])
+        load(held, [user("u9", "typed on the Mac")], limit: LimitInfo(accountId: "c", message: "Limit reached", resetsAt: nil))
+        check(held.outgoing.count == 1, "a message held until the quota reopens stays")
+        load(held, [user("u9", "typed on the Mac"), user("own", "waits for quota")])
+        check(held.outgoing.isEmpty, "the held message clears once the Mac has sent it")
     }
 
     static func modelNameChecks() {

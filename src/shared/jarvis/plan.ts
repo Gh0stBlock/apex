@@ -3,6 +3,8 @@
 import {fold,speechTitle} from './fold'
 import {effortValue,modeValue,parse,type NavAction,type Parsed,type SettingSegment} from './grammar'
 import {EFFORTS,FALLBACK_MODELS,isApiAccount,providerOf,type Account,type Effort,type ModelOption,type NewSessionInput,type PermissionMode,type SessionPatch,type SessionStatus,type SessionSummary} from '../types'
+import {isGrokProvider} from '../grok'
+import {providerMode} from '../accountModels'
 import {fastModeAvailable} from '../fastMode'
 
 export interface PlanSession extends Pick<SessionSummary,'id'|'title'|'cwd'|'archived'|'lastActivityAt'|'accountId'|'model'|'effort'|'permissionMode'|'fastMode'|'provider'|'projectId'> {
@@ -176,7 +178,7 @@ export function modelChoices(account:Account|undefined,defaultModel:string,curre
 }
 export function effortChoices(account:Account|undefined,model:string):Effort[] {
   const option=account?.models?.find(candidate=>candidate.value===model)
-  if(providerOf(account)==='codex' || providerOf(account)==='antigravity' || isApiAccount(account))return option?.efforts ?? []
+  if(providerOf(account)==='codex' || providerOf(account)==='antigravity' || isGrokProvider(providerOf(account)) || isApiAccount(account))return option?.efforts ?? []
   return option?.efforts?.length?option.efforts:EFFORTS
 }
 
@@ -218,8 +220,8 @@ export function matchAccounts(query:string,accounts:readonly Account[]):Account[
   }
   const exact=accounts.filter(account=>names(account).includes(q))
   if(exact.length)return exact
-  const providers:Record<string,string[]>={claude:['claude','anthropic'],codex:['chatgpt','chat gpt','codex','openai','gpt'],abliteration:['abliteration'],experiential:['experiential','experientiel']}
-  const byProvider=accounts.filter(account=>providers[providerOf(account)].includes(q))
+  const providers:Record<string,string[]>={claude:['claude','anthropic'],codex:['chatgpt','chat gpt','codex','openai','gpt'],antigravity:['antigravity','google','gemini'],grok:['grok','xai','x ai'], 'grok-api':['grok api','xai api'],abliteration:['abliteration'],experiential:['experiential','experientiel']}
+  const byProvider=accounts.filter(account=>providers[providerOf(account)]?.includes(q))
   if(byProvider.length)return byProvider
   const prefix=accounts.filter(account=>q.length>=3 && names(account).some(name=>name.startsWith(q)))
   if(prefix.length)return prefix
@@ -451,7 +453,7 @@ function resolveSettings(segments:SettingSegment[],fast:boolean|undefined,accoun
     }
   }
   if(out.effort && !effortChoices(targetAccount,model).includes(out.effort))return {kind:'say',say:SAY.effort}
-  if(out.mode==='auto' && providerOf(targetAccount)==='codex')return {kind:'say',say:SAY.autoCodex}
+  if(out.mode && providerMode(providerOf(targetAccount),out.mode)!==out.mode)return {kind:'say',say:SAY.autoCodex}
   if(fast!==undefined) {
     if(fast && !fastModeAvailable(targetAccount,model))return {kind:'say',say:SAY.fast}
     out.fast=fast
@@ -521,7 +523,7 @@ function planCompound(parsed:Extract<Parsed,{kind:'compound'}>,text:string,conte
       const offered=effortChoices(account,model)
       const finalEffort=offered.length && !offered.includes(effort)?(account.models?.find(option=>option.value===model)?.defaultEffort ?? offered[0]):effort
       const input:NewSessionInput={cwd,accountId:account.id,model,effort:finalEffort,
-        permissionMode:providerOf(account)==='codex' && (draft.permissionMode ?? context.draft.permissionMode)==='auto'?'default':draft.permissionMode ?? context.draft.permissionMode,
+        permissionMode:providerMode(providerOf(account),draft.permissionMode ?? context.draft.permissionMode),
         fastMode:(draft.fastMode ?? context.draft.fastMode)===true,
         ...((draft.projectId ?? context.draft.projectId)?{projectId:draft.projectId ?? context.draft.projectId}:{}),
         ...((draft.categoryOverride ?? context.draft.categoryOverride)?{categoryOverride:(draft.categoryOverride ?? context.draft.categoryOverride) as NewSessionInput['categoryOverride']}:{})}
@@ -546,7 +548,7 @@ function planCompound(parsed:Extract<Parsed,{kind:'compound'}>,text:string,conte
   if(resolved.account && resolved.account.id!==session.accountId) {
     if(session.busy)return {kind:'say',say:SAY.busy}
     patch.accountId=resolved.account.id
-    const handover=providerOf(resolved.account)!==providerOf(account) || providerOf(resolved.account)==='codex'
+    const handover=providerOf(resolved.account)!==providerOf(account) || providerOf(resolved.account)==='codex' || providerOf(resolved.account)==='antigravity' || isGrokProvider(providerOf(resolved.account))
     if(handover){countdown=true;notes.push('Nouveau fil, contexte résumé')}
     if(isApiAccount(resolved.account)){countdown=true;notes.push('Facturé sur crédits API')}
   }

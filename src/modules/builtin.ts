@@ -10,7 +10,8 @@ const REGISTRY_FIELDS: Record<string, Pick<ApexModuleManifest, 'category' | 'exp
   jarvis: { category: 'voice', experimental: true, slots: ['topBanner', 'conversationHeader', 'settingsBody'] },
   design: { category: 'experimental', slots: ['conversationHeader', 'globalOverlay', 'windowRoute', 'settingsBody'] },
   loadManager: { category: 'developer', slots: ['settingsBody'] },
-  apexChats: { category: 'developer', slots: ['sidebarHeader', 'settingsBody'] }
+  apexChats: { category: 'developer', slots: ['sidebarHeader', 'settingsBody'] },
+  jarvisAccess: { category: 'voice', experimental: true, slots: ['settingsBody'] }
 }
 
 /**

@@ -116,21 +116,31 @@ final class ConversationModel: Identifiable {
         (items, index) = Self.indexed(cached.items)
         status = cached.status
         outgoing = cached.outgoing.map { var o = $0; if o.state == .sending { o.state = .unknown }; return o }
+        reconcileAccepted()
         loaded = true; revision &+= 1
     }
 
     func enqueue(_ value: Outgoing) {
         var value = value
-        value.precedingUserIds = items.filter { $0.kind == "user" }.map(\.id)
+        if value.precedingUserIds == nil {
+            value.precedingUserIds = items.filter { $0.kind == "user" }.map(\.id)
+        }
         outgoing.append(value)
+        if value.state == .accepted { reconcileAccepted() }
     }
 
     func apply(_ patches: [ChatItem]) {
         var changed = false
         for p in patches {
             if let i = index[p.id] {
+                let hadText = !(items[i].text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 var merged = items[i]; merged.merge(p)
-                if merged != items[i] { items[i] = merged; changed = true }
+                if merged != items[i] {
+                    items[i] = merged; changed = true
+                    if !hadText, merged.kind == "user", !(merged.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        recordEcho(merged)
+                    }
+                }
             } else if p.kind != nil {
                 index[p.id] = items.count; items.append(p); changed = true
                 if p.kind == "user" { recordEcho(p) }
@@ -202,6 +212,7 @@ final class ConversationModel: Identifiable {
         if page.unchanged == true {
             draft = page.draft?.text; thinking = page.draft?.thinking ?? false
             if let a = page.approvals { approvals = a }
+            reconcileAccepted()
             return
         }
         let (fresh, freshIndex) = Self.indexed(page.items ?? [])
@@ -233,9 +244,13 @@ final class ConversationModel: Identifiable {
         if !fresh.isEmpty { revision &+= 1; historyRevision &+= 1 }
     }
 
+    private static func normalizedText(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func matches(_ o: Outgoing, _ item: ChatItem) -> Bool {
         guard item.kind == "user", !(o.precedingUserIds ?? []).contains(item.id),
-              o.text.trimmingCharacters(in: .whitespacesAndNewlines) == (item.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+              Self.normalizedText(o.text) == Self.normalizedText(item.text ?? ""),
               o.images == max(item.images ?? 0, item.attachments?.count ?? 0) else { return false }
         if let expected = o.imageIds, let refs = item.attachments, refs.count == o.images { return expected == refs.map(\.id) }
         return true
@@ -267,6 +282,19 @@ final class ConversationModel: Identifiable {
             return o
         }
     }
+
+    /// Clears accepted messages whose own item is no longer in the pages the phone loads. The Mac keeps a message in the
+    /// conversation from the moment it takes it, first as waiting, then in the history: when a page asked for after the
+    /// acceptance (`accepted`) shows a user message the phone did not know at sending, and not this one, the conversation
+    /// went on and the item only slid out of the newest page, for good on a busy thread. A message held for quota is in no
+    /// page, and the Mac then reports a limit: its bubble stays. Call after `replace` or `prepend`, which match real items.
+    func settleAccepted(_ accepted: Set<String>, shownBy items: [ChatItem]) {
+        guard limit == nil, !accepted.isEmpty else { return }
+        let users = Set(items.filter { $0.kind == "user" }.map(\.id))
+        outgoing.removeAll { $0.state == .accepted && accepted.contains($0.id) && !users.isSubset(of: $0.precedingUserIds ?? []) }
+    }
+
+    var acceptedOutgoingIds: Set<String> { Set(outgoing.filter { $0.state == .accepted }.map(\.id)) }
 
     func setOutgoing(_ id: String, _ change: (inout Outgoing) -> Void) {
         guard let i = outgoing.firstIndex(where: { $0.id == id }) else { return }

@@ -70,7 +70,7 @@ describe('Counterfactual API token costs',()=>{
     expect(sonnet4.unpricedTokens).toBe(300200);expect(sonnet4.partial).toBe(true)
   })
   it('prices official Google Gemini models, Antigravity effort suffixes and long-context bounds without guessing previews',()=>{
-    expect(API_PRICING_DATE).toBe('2026-12-21')
+    expect(API_PRICING_DATE).toBe('2027-01-02')
     expect(API_PRICING_SOURCES.google).toBe('https://aistudio.google.com/docs/pricing')
     const ag=antigravityTokens({inputTokens:1000000,outputTokens:400000,cachedReadTokens:200000,thoughtTokens:100000,totalTokens:1500000},'gemini-4-neon')!
     const neon=estimateApiCost(ag)
@@ -107,5 +107,21 @@ describe('Counterfactual API token costs',()=>{
     expect(apiPrice('claude-sonnet-5-6')?.rates).toMatchObject({input:2,output:10,cacheRead:.1,cacheWrite:2.5,cacheWriteLong:4})
     expect(apiPrice('claude-mythos-5-2')?.rates).toMatchObject({input:8,output:40,cacheRead:.2,cacheWrite:10,cacheWriteLong:16})
     expect(apiPrice('abliterated-model-large-flash-v2')?.rates).toMatchObject({input:1,output:2,cacheRead:.1,cacheWrite:1})
+  })
+  it('prices xAI Grok models and bounds 200k long-context uncertainty without guessing unknown previews',()=>{
+    expect(API_PRICING_SOURCES.xai).toBe('https://docs.x.ai/docs/models')
+    expect(apiPrice('grok-4.6')?.rates).toMatchObject({input:2,output:6,cacheRead:.5})
+    expect(apiPrice('grok-4.5')?.rates).toMatchObject({input:2,output:6,cacheRead:.3})
+    expect(apiPrice('grok-4')?.rates).toMatchObject({input:3,output:15})
+    expect(apiPrice('grok-code-fast-1')?.rates).toMatchObject({input:1,output:2,cacheRead:.2})
+    const shortTurn=estimateApiCost(tokenWithModel(counts(100000,50000,50000),'grok-4.6'))
+    // 100k input @ $2 = $0.20, 50k output @ $6 = $0.30, 50k cacheRead @ $0.50 = $0.025 -> $0.525
+    expect(shortTurn.total.min).toBeCloseTo(.525,8);expect(shortTurn.total.max).toBeCloseTo(.525,8)
+    expect(shortTurn.models[0].longContextUnknown).toBe(false)
+    expect(shortTurn.models[0].price.provider).toBe('xai')
+    const longTurn=estimateApiCost(tokenWithModel(counts(250000,100000),'grok-4.6'))
+    expect(longTurn.models[0].longContextUnknown).toBe(true)
+    expect(longTurn.total.min).toBeCloseTo(1.1,8);expect(longTurn.total.max).toBeCloseTo(2.2,8)
+    expect(apiPrice('grok-99-unknown')).toBeUndefined()
   })
 })

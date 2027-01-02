@@ -106,3 +106,17 @@ it('projects Apex estimates independently of provider balance and lifetime spend
   expect(view.apiBalance).toMatchObject({availableUsd:101,usageUsd:500})
   expect(store.account(id)?.apiSpending).toBeUndefined();store.flush()
 })
+it('tracks weekly estimated spend for xAI Grok API accounts without pricing subscription Grok accounts',()=>{
+  const grokApiId='gr-33333333-3333-4333-8333-333333333333'
+  const grokUsage=tokenWithModel(counts(500000,250000,200000),'grok-4.6')
+  // 500k input @ $2 = $1.00, 250k output @ $6 = $1.50, 200k cacheRead @ $0.50 = $0.10 -> $2.60
+  expect(apiSpendEntry(grokApiId,now,grokUsage,'grok-4.6','xai')).toMatchObject({amountUsd:2.6,unpricedTokens:0,partial:false})
+  const dir=mkdtempSync(join(tmpdir(),'apex-spending-grok-'));dirs.push(dir)
+  const store=new Store(dir)
+  store.state.accounts=[{id:grokApiId,provider:'grok-api',label:'Grok API',letter:'X',color:'#111',kind:'profile',configDir:'/fixture',loggedIn:true}]
+  const current=Date.now()
+  store.patchSession('g1',{accountId:grokApiId,provider:'grok-api',createdAt:current})
+  store.recordTokenUsage('g1','p1',grokUsage,{accountId:grokApiId,model:'grok-4.6',at:current})
+  expect(weeklyApiSpending(store.state.apiSpending,grokApiId,current).amountUsd).toBeCloseTo(2.6,8)
+  store.flush()
+})

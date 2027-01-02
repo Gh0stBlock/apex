@@ -6,7 +6,7 @@ import {EXPERIENTIAL_CONSOLE} from '../../../shared/experiential'
 import {api} from '../store'
 import {useI18n} from '../i18n'
 
-const SOURCE_LABELS:Record<PricingProvider,string>={claude:'Anthropic',openai:'OpenAI',google:'Google AI',abliteration:'Abliteration'}
+const SOURCE_LABELS:Record<PricingProvider,string>={claude:'Anthropic',openai:'OpenAI',google:'Google AI',abliteration:'Abliteration',xai:'xAI'}
 
 export function ApiCost({usage,simulationModel,provider}:{usage:TokenUsage;simulationModel?:string;provider?:Provider}) {
   const {t,language}=useI18n()

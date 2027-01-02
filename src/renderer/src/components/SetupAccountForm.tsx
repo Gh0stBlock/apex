@@ -6,12 +6,13 @@ import { api } from '../store'
 import { AbliterationKeyInput } from './AbliterationKeyEditor'
 import { providerLogos } from './Badge'
 
-const SUBSCRIPTIONS: readonly { id: 'claude' | 'codex' | 'antigravity'; label: string; color: string; signIn: readonly [string, string] }[] = [
+const SUBSCRIPTIONS: readonly { id: 'claude' | 'codex' | 'antigravity' | 'grok'; label: string; color: string; signIn: readonly [string, string] }[] = [
   { id: 'claude', label: 'Claude', color: '#D97757', signIn: ['Se connecter avec Claude', 'Sign in with Claude'] },
   { id: 'codex', label: 'ChatGPT', color: '#4B9485', signIn: ['Se connecter avec ChatGPT', 'Sign in with ChatGPT'] },
-  { id: 'antigravity', label: 'Google · Antigravity', color: '#5D8AA8', signIn: ['Se connecter avec Google', 'Sign in with Google'] }
+  { id: 'antigravity', label: 'Google · Antigravity', color: '#5D8AA8', signIn: ['Se connecter avec Google', 'Sign in with Google'] },
+  { id: 'grok', label: 'xAI · Grok', color: '#4E5D6C', signIn: ['Se connecter avec Grok', 'Sign in with Grok'] }
 ]
-const API_GATEWAYS: readonly [Provider, string][] = [['abliteration', 'Abliteration · API'], ['experiential', 'Experiential · API']]
+const API_GATEWAYS: readonly [Provider, string][] = [['abliteration', 'Abliteration · API'], ['experiential', 'Experiential · API'], ['grok-api', 'xAI · Grok API']]
 
 export function SetupAccountForm({ busy, act, onConnected, reuse, accounts = [] }: {
   busy: boolean
@@ -55,7 +56,7 @@ export function SetupAccountForm({ busy, act, onConnected, reuse, accounts = [] 
             label,
             letter: label[0],
             color: sub?.color ?? '#4B9485',
-            ...(apiAccount ? { apiKey } : provider === 'antigravity' ? {} : { expectedEmail: email.trim() || undefined })
+            ...(apiAccount ? { apiKey } : provider === 'antigravity' || provider === 'grok' ? {} : { expectedEmail: email.trim() || undefined })
           })
           onConnected(id)
           setName(''); setEmail(''); setApiKey('')
@@ -65,7 +66,7 @@ export function SetupAccountForm({ busy, act, onConnected, reuse, accounts = [] 
       <fieldset disabled={busy}>
         <legend>
           {accounts.some(setupAccountReady)
-            ? t('Ajouter un autre compte (Claude, ChatGPT ou Google)', 'Add another account (Claude, ChatGPT or Google)')
+            ? t('Ajouter un autre compte (Claude, ChatGPT, Google ou Grok)', 'Add another account (Claude, ChatGPT, Google or Grok)')
             : t('Avec quel compte veux-tu commencer ?', 'Which account would you like to use?')}
         </legend>
         <div className="provider-tabs" role="group" aria-label={t('Abonnement', 'Subscription')}>
@@ -86,13 +87,13 @@ export function SetupAccountForm({ busy, act, onConnected, reuse, accounts = [] 
 
         <details className="setup-optional" data-testid="custom-api-gateways" open={apiAccount || undefined}>
           <summary>{t('Passerelles API personnalisées', 'Custom API gateways')}</summary>
-          <p className="small muted">{t('Pour les passerelles API tierces sur crédits, séparées de tes abonnements Claude, ChatGPT et Google.', 'For third-party credit-funded API gateways, separate from your Claude, ChatGPT and Google subscriptions.')}</p>
+          <p className="small muted">{t('Pour les clés API facturées à l’usage, séparées de tes abonnements Claude, ChatGPT, Google et Grok.', 'For usage-billed API keys, separate from your Claude, ChatGPT, Google and Grok subscriptions.')}</p>
           <div className="provider-tabs" role="group" aria-label={t('Passerelle API', 'API gateway')}>
             {API_GATEWAYS.map(([id, label]) => (
               <button key={id} type="button" aria-pressed={provider === id} onClick={() => choose(id)}>{label}</button>
             ))}
           </div>
-          {apiAccount && <AbliterationKeyInput provider={provider === 'experiential' ? 'experiential' : 'abliteration'} value={apiKey} onChange={setApiKey} disabled={busy} />}
+          {apiAccount && <AbliterationKeyInput provider={provider === 'experiential' ? 'experiential' : provider === 'grok-api' ? 'grok-api' : 'abliteration'} value={apiKey} onChange={setApiKey} disabled={busy} />}
         </details>
 
         <details className="setup-optional">
@@ -101,7 +102,7 @@ export function SetupAccountForm({ busy, act, onConnected, reuse, accounts = [] 
             {t('Nom du compte (facultatif)', 'Account name (optional)')}
             <input className="field" value={name} onChange={e => setName(e.target.value)} maxLength={120} placeholder={t('Perso, travail…', 'Personal, work…')} />
           </label>
-          {!apiAccount && provider !== 'antigravity' && (
+          {!apiAccount && provider !== 'antigravity' && provider !== 'grok' && (
             <label>
               {t('Adresse email attendue (facultative)', 'Expected email (optional)')}
               <input className="field" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" />

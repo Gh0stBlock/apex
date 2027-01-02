@@ -59,6 +59,21 @@ export function AccountLoginHelp({ account }: { account: Account }) {
   if (!account.loginPending) return null
   return (
     <div className="setup-login-help" role="group" aria-label={`${t('Connexion', 'Sign-in')} · ${account.label}`}>
+      {providerOf(account) === 'grok' && (account.loginCode || account.loginUrl) && (
+        <div className="setup-login-device" role="status">
+          {account.loginCode && (
+            <span className="setup-login-code-row">
+              <span>{t('Code à confirmer dans le navigateur :', 'Code to confirm in your browser:')}</span>
+              <code className="setup-login-code">{account.loginCode}</code>
+            </span>
+          )}
+          {account.loginUrl && (
+            <button type="button" className="btn small" onClick={() => void api.openExternal(account.loginUrl!).catch(e => toast(errorText(e)))}>
+              {t('Ouvrir la page de connexion', 'Open sign-in page')} ↗
+            </button>
+          )}
+        </div>
+      )}
       <button type="button" className="btn small" onClick={() => void api.cancelAccountLogin(account.id).catch(e => toast(errorText(e)))}>
         {t('Annuler la connexion', 'Cancel sign-in')} · {account.label}
       </button>

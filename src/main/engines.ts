@@ -2,6 +2,8 @@
 // visible timeline in Relais and start a new native segment with a bounded context handover.
 
 import type { Antigravity } from './antigravity'
+import type { Grok } from './grok'
+import { isGrokProvider } from '../shared/grok'
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -34,6 +36,7 @@ interface Deps {
   claude: SessionManager
   codex: CodexSessions
   antigravity?: Antigravity
+  grok?: Grok
   catalog: Catalog
   mailbox?: ConversationMailbox
   journal: ConversationJournal
@@ -91,11 +94,15 @@ export class Engines {
   private provider(id: string): Provider {
     return this.deps.store.session(id).provider ?? (this.deps.codex.owns(id) ? 'codex' : 'claude')
   }
-  private engine(id: string): SessionManager | CodexSessions | Antigravity {
+  private engine(id: string): SessionManager | CodexSessions | Antigravity | Grok {
     const provider = this.provider(id)
     if (provider === 'antigravity') {
       if (!this.deps.antigravity) throw new Error('Moteur Antigravity indisponible.')
       return this.deps.antigravity
+    }
+    if (isGrokProvider(provider)) {
+      if (!this.deps.grok) throw new Error('Moteur Grok indisponible.')
+      return this.deps.grok
     }
     return provider === 'codex' ? this.deps.codex : this.deps.claude
   }
@@ -110,9 +117,9 @@ export class Engines {
     const limit=pauseLimit?{accountId:pauseLimit.accountId,resetsAt:pauseLimit.resetsAt,model:pauseLimit.model,reserve:pauseLimit.reserve,autoResume:pauseLimit.autoResume,resumeAt:pauseLimit.resumeAt}:undefined
     return switching || coordinatorId || scheduledAccountId || coordinatesPRs || launchRelaunch || limit?{...summary,...(coordinatesPRs?{coordinatesPRs:true}:{}),...(launchRelaunch?{launchRelaunch:true}:{}),...(scheduledAccountId?{scheduledAccountId}:{}),...(switching?{transition:'switching' as const}:{}),...(coordinatorId?{coordinatorId}:{}),...(limit?{limit}:{})}:summary
   }
-  private nativeSummary(id:string):SessionSummary|undefined {const provider=this.provider(id);return provider==='antigravity'?this.deps.antigravity?.summary(id):provider==='codex'?this.deps.codex.summary(id):this.deps.catalog.summary(id)}
+  private nativeSummary(id:string):SessionSummary|undefined {const provider=this.provider(id);return provider==='antigravity'?this.deps.antigravity?.summary(id):isGrokProvider(provider)?this.deps.grok?.summary(id):provider==='codex'?this.deps.codex.summary(id):this.deps.catalog.summary(id)}
   summary(id: string): SessionSummary | undefined {const summary=this.nativeSummary(id);return summary?this.decorate(summary):undefined}
-  nativeTitle(id: string): string | undefined { return this.provider(id)==='antigravity'?undefined:this.provider(id)==='codex'?this.deps.codex.nativeTitle?.(id):this.deps.catalog.nativeTitle?.(id) }
+  nativeTitle(id: string): string | undefined { const p=this.provider(id); return p==='antigravity' || isGrokProvider(p)?undefined:p==='codex'?this.deps.codex.nativeTitle?.(id):this.deps.catalog.nativeTitle?.(id) }
   /** Organizer placement is a property of the whole list, so it is resolved here rather than per summary. */
   summaries(): SessionSummary[] {
     return this.deps.memoizeSummaries?this.current().list.slice():this.buildSummaries().list
@@ -131,7 +138,7 @@ export class Engines {
     return memo
   }
   private buildSummaries():{list:SessionSummary[];links?:ReadonlyMap<string,string>} {
-    const list=[...this.deps.catalog.summaries(), ...this.deps.codex.summaries(), ...(this.deps.antigravity?.summaries() ?? [])]
+    const list=[...this.deps.catalog.summaries(), ...this.deps.codex.summaries(), ...(this.deps.antigravity?.summaries() ?? []), ...(this.deps.grok?.summaries() ?? [])]
     const links=this.deps.coordination?.(list)
     return {list:list.map(summary=>this.decorate(summary,links)).sort((a, b) => b.lastActivityAt - a.lastActivityAt),links}
   }
@@ -139,7 +146,7 @@ export class Engines {
   /** The engine's own id for the current native segment of the conversation. */
   private nativeId(id:string):string|undefined {
     const provider=this.provider(id),rec=this.deps.store.session(id)
-    return provider==='antigravity'?rec.antigravitySessionId:provider==='codex'?this.deps.codex.nativeThreadId(id):rec.claudeSessionId ?? id
+    return provider==='antigravity'?rec.antigravitySessionId:isGrokProvider(provider)?rec.grokSessionId:provider==='codex'?this.deps.codex.nativeThreadId(id):rec.claudeSessionId ?? id
   }
   recoveryContext(id:string):RecoveryContext | undefined {
     const summary=this.summary(id)
@@ -149,7 +156,7 @@ export class Engines {
   }
   workingConversations():RecoveryContext[] {
     const automatic=[...this.automaticFallbacks].filter(([,state])=>!state.cancelled).map(([id])=>id)
-    return [...new Set([...this.deps.claude.workingIds(),...this.deps.codex.workingIds(),...(this.deps.antigravity?.workingIds() ?? []),...automatic])].flatMap(id=>{const context=this.recoveryContext(id);return context?[context]:[]})
+    return [...new Set([...this.deps.claude.workingIds(),...this.deps.codex.workingIds(),...(this.deps.antigravity?.workingIds() ?? []),...(this.deps.grok?.workingIds() ?? []),...automatic])].flatMap(id=>{const context=this.recoveryContext(id);return context?[context]:[]})
   }
   /** Conversations currently answering, counted by account id. */
   activeByAccount(excludeId?:string):Map<string,number> {
@@ -161,7 +168,7 @@ export class Engines {
     }
     return counts
   }
-  busyCount():number {return new Set([...this.deps.claude.busyIds(),...this.deps.codex.busyIds(),...(this.deps.antigravity?.busyIds() ?? []),...this.switches.keys(),...[...this.automaticFallbacks].filter(([,state])=>!state.cancelled).map(([id])=>id)]).size}
+  busyCount():number {return new Set([...this.deps.claude.busyIds(),...this.deps.codex.busyIds(),...(this.deps.antigravity?.busyIds() ?? []),...(this.deps.grok?.busyIds() ?? []),...this.switches.keys(),...[...this.automaticFallbacks].filter(([,state])=>!state.cancelled).map(([id])=>id)]).size}
 
   async snapshot(id: string,options:ConversationOpenOptions={},internal=false,attempt=0): Promise<ConversationSnapshot> {
     const view=await this.nativeSnapshot(id,options,internal,attempt)
@@ -171,7 +178,7 @@ export class Engines {
   private async nativeSnapshot(id:string,options:ConversationOpenOptions,internal:boolean,attempt:number):Promise<ConversationSnapshot> {
     if(!internal)await this.switches.get(id)
     if (this.deps.store.session(id).deleted) throw new Error('Cette conversation a été supprimée d’Apex.')
-    const generation=()=>{const rec=this.deps.store.session(id);return JSON.stringify([rec.provider,rec.accountId,rec.threadId,rec.claudeSessionId,rec.antigravitySessionId])}
+    const generation=()=>{const rec=this.deps.store.session(id);return JSON.stringify([rec.provider,rec.accountId,rec.threadId,rec.claudeSessionId,rec.antigravitySessionId,rec.grokSessionId])}
     const before=generation(),snapshot = await this.engine(id).snapshot(id,options)
     const mission = this.deps.store.session(id).preparedMission
     const pauseLimit = !snapshot.limit ? this.deps.limitInfo?.(id) : undefined
@@ -182,7 +189,7 @@ export class Engines {
       if(attempt>=2)throw new Error('Le moteur a changé pendant la lecture. Réessaie.')
       return this.nativeSnapshot(id,options,false,attempt+1)
     }
-    if (this.provider(id) === 'antigravity') return s
+    if (this.provider(id) === 'antigravity' || isGrokProvider(this.provider(id))) return s
     if (this.deps.journal.has(id)) {
       const journal=await this.deps.journal.readAsync(id),nativeIds=new Set(s.items.map(item=>item.id)),overlap=journal.findIndex(item=>nativeIds.has(item.id))
       const prefix=overlap>=0?journal.slice(0,overlap):s.items.length?journal:[]
@@ -245,6 +252,10 @@ export class Engines {
         return Promise.resolve(id)
       }
       return this.deps.antigravity.startSession(input,text,images,files,valid,messageId)
+    }
+    if (isGrokProvider(providerOf(a))) {
+      if (!this.deps.grok) throw new Error('Moteur Grok indisponible.')
+      return this.deps.grok.startSession(input, text, images, files, valid, messageId)
     }
     if (providerOf(a) === 'codex') return this.deps.codex.startSession(input, text, images,files,valid,messageId)
     return this.deps.claude.startSession(input, text, images,files,valid,messageId,parking)
@@ -340,6 +351,7 @@ export class Engines {
     const dispatch=async()=>{
       const outcome=provider==='codex'?await this.deps.codex.send(id,text,images,valid,files,messageId)
         :provider==='antigravity' && this.deps.antigravity?await this.deps.antigravity.send(id,text,images,files,valid,messageId)
+        :isGrokProvider(provider) && this.deps.grok?await this.deps.grok.send(id,text,images,files,valid,messageId)
         :await this.deps.claude.send(id,text,images,false,files,valid,messageId,interactive!==false,parking)
       if(mission && this.deps.store.session(id).preparedMission===mission)this.deps.store.patchSession(id,{preparedMission:undefined})
       if(preserveUnread && outcome==='unconfirmed')throw Error('Le moteur n’a pas confirmé cet envoi. Vérifie le fil avant toute nouvelle tentative.')
@@ -355,7 +367,7 @@ export class Engines {
     this.deps.onCancelLimitPause?.(id)
     this.deps.interrupted?.(id)
     const automatic=this.automaticFallbacks.get(id);if(automatic){automatic.cancelled=true;this.invalidateSummaries()}
-    return this.interruptions.run(id,scope,()=>this.provider(id)==='antigravity' && this.deps.antigravity?this.deps.antigravity.interrupt(id,scope):this.provider(id)==='codex'?this.deps.codex.interrupt(id):this.deps.claude.interrupt(id,scope))
+    return this.interruptions.run(id,scope,()=>this.provider(id)==='antigravity' && this.deps.antigravity?this.deps.antigravity.interrupt(id,scope):isGrokProvider(this.provider(id)) && this.deps.grok?this.deps.grok.interrupt(id,scope):this.provider(id)==='codex'?this.deps.codex.interrupt(id):this.deps.claude.interrupt(id,scope))
   }
 
   private fullQuota():boolean {return isFullQuotaActive(this.deps.store.state.prefs)}
@@ -414,7 +426,7 @@ export class Engines {
       const { accountId: _deferred, ...rest } = patch
       return this.engine(id).update(id, { ...rest, accountRouting: 'auto' }, valid)
     }
-    const handover = a && (providerOf(a) !== this.provider(id) || ((providerOf(a) === 'codex' || providerOf(a) === 'antigravity') && a.id !== current.accountId))
+    const handover = a && (providerOf(a) !== this.provider(id) || ((providerOf(a) === 'codex' || providerOf(a) === 'antigravity' || isGrokProvider(providerOf(a))) && a.id !== current.accountId))
     if (!handover) return this.engine(id).update(id, patch,valid)
     // Agent-initiated (configure_conversation, including on itself) and automatic handovers never loosen guardrails:
     // the conversation keeps the stricter of its current mode and the new account's default. Only the user's own
@@ -487,21 +499,21 @@ export class Engines {
       ...(rec.title || rec.autoTitle || !rec.createdInRelais ? {} : { autoTitlePending: true }),
       cwd: from.cwd, model, effort, pinned: from.pinned, archived: from.archived,
       createdAt: from.createdAt, permissionMode: keepStricter ? accountMode(account, capPermissionMode(previousMode, nextMode)) : nextMode,
-      threadId: undefined, antigravitySessionId: undefined, claudeSessionId: provider !== 'codex' && provider !== 'antigravity' ? randomUUID() : undefined,
+      threadId: undefined, antigravitySessionId: undefined, grokSessionId: undefined, claudeSessionId: provider !== 'codex' && provider !== 'antigravity' && !isGrokProvider(provider) ? randomUUID() : undefined,
       outgoingMessages: undefined,
       nativeSegments: [...(rec.nativeSegments ?? []), ...(nativeId && from.accountId ? [{ provider: oldProvider, accountId: from.accountId, nativeId }] : [])],
       handoffContext: context,
       lastActivityAt: Date.now()
     })
     const notice: ItemPatch = { id: randomUUID(), kind: 'notice', tone: 'info', text: `Suite avec ${PROVIDER_LABELS[provider]} · ${account.label}. Le contexte utile du fil sera transmis au prochain message.` }
-    if (provider === 'antigravity') this.deps.journal.append(id, [notice])
+    if (provider === 'antigravity' || isGrokProvider(provider)) this.deps.journal.append(id, [notice])
     this.deps.emit({ type: 'session', sessionId: id, event: { type: 'items', patches: [notice] } })
     this.deps.emit({ type: 'session', sessionId: id, event: { type: 'limit', limit: null } })
     this.deps.changed()
   }
 
   async continueOn(id: string, accountId: string): Promise<void> {
-    if (this.provider(id) !== 'codex' && this.provider(id) !== 'antigravity' && providerOf(this.deps.accounts.get(accountId)) === this.provider(id)) return this.deps.claude.continueOn(id, accountId)
+    if (this.provider(id) !== 'codex' && this.provider(id) !== 'antigravity' && !isGrokProvider(this.provider(id)) && providerOf(this.deps.accounts.get(accountId)) === this.provider(id)) return this.deps.claude.continueOn(id, accountId)
     await this.update(id, { accountId })
   }
 
